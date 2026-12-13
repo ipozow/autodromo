@@ -1,0 +1,6 @@
+# Apple's metal-cpp explicitly supports retain/release on nil. Clang also
+# instruments the inlined call in NSObject.hpp from NS::SharedPtr, despite
+# SharedPtr's own no_sanitize attribute. Only suppress null checks in that
+# vendor header. No Autodromo source file or other sanitizer is excluded.
+# https://github.com/apple/metal-cpp#nullptr
+null:*metal-cpp/*Foundation/NSObject.hpp

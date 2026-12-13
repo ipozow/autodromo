@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem in the app, build or tools.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: For security issues, please use [private reporting](https://github.com/ipozow/autodromo/security/advisories/new).
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include commit or tag, Apple chip, macOS, Xcode, build preset and input device. Omit serial numbers and personal paths.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include track, session, lap, camera and relevant commands.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Attach a minimal sanitized log or screenshot. For performance, state internal and output sizes, power state and whether frames were presented.

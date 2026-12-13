@@ -1,0 +1,21 @@
+Autódromo
+Copyright 2026 Autódromo contributors
+
+The original source code, shaders, documentation, tools and original game
+assets are licensed under the Apache License, Version 2.0. This includes the
+procedural Bruma S6 and the original icon artwork. See LICENSE. Section 6
+covers use of names and trademarks. This project is independent.
+
+Third-party works retain their own terms and notices.
+
+Apple metal-cpp, Copyright © 2024 Apple Inc., Apache License, Version 2.0.
+See third_party/metal-cpp/LICENSE.txt (LICENSE.txt in the app resources).
+
+Poly Haven images are available under CC0 1.0.
+Contains data from © State of New South Wales (NSW Department of Customer
+Service, Spatial Services). Crown copyright. Creative Commons Attribution
+4.0. Road geometry and elevation samples have been selected and adapted.
+Contains modified Copernicus Sentinel data 2025.
+
+See assets/NOTICE.md (NOTICE.md in the app resources) for attribution,
+license links, data sources and changes, including in rendered images.

@@ -1,0 +1,54 @@
+# Time trials and corner analysis
+
+Start at Mount Panorama or choose Bahía Clara from the pause menu. Time trial is on by default. The [control table](../README.md#drive-your-first-two-laps) covers driving and cameras. The game displays Spanish labels.
+
+## Three clocks
+
+1. **Lap time.** Cross the line to start recording. On lap two the cyan ghost follows the previous valid recording at equal elapsed time. It can be ahead, behind or outside the view. Orange marks your position on the map. The cyan marker follows the reference. Use the cockpit mirror, the automatic exterior rear view or hold **V**. The ghost fades near your silhouette and has no physical contact or sound.
+2. **Distance delta.** The main clock compares the first time both cars reached the same position. Green negative values mean time gained. Orange positive values mean time lost. A ghost can finish and disappear while its timing data remains available.
+3. **Corner time.** The right panel compares just the last completed corner. Each recording starts at its own crossing of the corner entry. The live inset plays up to 3.25 seconds around the apex at normal speed. Driving continues. **I** toggles the inset. Rear view, telemetry and pause hide it.
+
+![Cockpit at The Esses with the replay above the windshield](cabina-contrarreloj.png)
+
+Here the driver took 3.630 s through turn 12 against 3.692 s previously. That gained 62 ms in the corner, while the car was still 825 ms behind for the lap.
+
+**G** cycles previous lap, personal best and hidden. Hiding the car keeps comparison against the previous lap. Selecting a saved best allows comparison from the first crossing in a later session. With no record the first run has no ghost.
+
+**H** hides the HUD. The cockpit timer still shows lap, sector, time and delta. For keyboard corrections the first 125 ms of steering are gentle, then the available angle grows to full input at 625 ms. Reversing direction restarts the ramp. The stick is analog. Reverse brakes the car if it is still moving forward.
+
+## Review a braking zone
+
+- **E** opens the last timed corner, including the last one from the previous lap before you have completed another. **F** opens the timing sheet. **Tab** switches between the current lap and the most recent complete result. The latter retains the references available at that finish.
+- **W / S** or **↑ / ↓** select a corner. **A / D** or **← / →** jump to the largest gain or loss among corners completed in both runs. Ties at millisecond precision select the first. If no candidate qualifies, the selection stays where it is. The white point in the elevation profile marks the selected apex.
+- The green and orange bars scale to the largest absolute difference. The active sector is cyan. Closed sectors show their final times and deltas.
+- **Space** plays, freezes or continues a looping replay. Hold **A / D** to seek. **C** cycles trackside, chase, cockpit, quarter, hood and front views. **G** changes reference while preserving your replay position. The stationary trackside microphone produces a delayed pitch shift as the car passes. Seeking while paused is silent.
+- **T** opens graphs for speed, brake, throttle and lateral offset at 65 evenly spaced stations. White is your lap and cyan is the reference. Rightward displacement is positive. The plan view labeled **TRAZADAS** uses equal horizontal and vertical scales. The orange bar marks the apex. Each dot follows its recording's time from entry. The table compares entry, apex and exit speeds.
+- **F** returns to the sheet. **P** or **Esc** resumes driving. The simulation and lap clock stop during analysis. Replay has its own clock.
+
+## Example at The Dipper
+
+![Second lap timing sheet with the largest loss selected](tiempos-sector.png)
+
+The [reference run](../tests/fixtures/panorama/parciales.csv) took 3:17.903 and 3:18.917. The second lap lost 1,014 ms, including 919 ms in sector one. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
+
+![Track plan and speed comparison for turn 14](analisis-dipper.png)
+
+The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 60 ms by the exit. These add to 147 ms. The 96 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
+
+## Extended gamepad
+
+On track, **X** opens timing, **D-pad up** replays the last corner, **right** toggles the inset and **Y** changes the ghost. In pause, **left / right** switch track, **LB** switches mode, **RB** changes lighting and **A** starts a new session.
+
+In the sheet use **up / down** to select, **left / right** for the largest gain or loss, **X** to change lap and **A** to play. During replay **A** pauses or continues, **left / right** seek, **X** toggles graphs, **RB** cycles cameras and **B** returns. **Menu** resumes driving.
+
+## Lap validity and records
+
+The timer interpolates crossings within 1/240 s steps on the 3D centerline. A corner spans 65 m before to 55 m after its selected apex. Overlapping windows split at the midpoint. Straights can remain outside those windows. The three sectors cover the complete lap.
+
+Reversing consumes time. First crossings remain on the graph and crossing direction prevents repeated credits at the line. **R**, a jump over 2 m in a single tick or a lap exceeding 20 minutes invalidates the recording. Timing starts over on the next forward crossing. Grass and wall contacts affect handling. The preview has no sporting track-limit penalties.
+
+Recordings contain poses at 120 Hz plus interpolated line crossings. Wheel, steering, suspension, input and contact data allow replay and audio to follow seeks. Preallocated slots retain current, previous and comparison data while a separate slot protects pending saves.
+
+A new best saves in the background under `~/Library/Application Support/Autodromo/Records/` as `mount-panorama.ghost` or `bahia-clara.ghost`. Wait for **RÉCORD PERSONAL GUARDADO** before forcing a quit. **RÉCORD SIN GUARDAR** means the record is available in memory. Normal shutdown or a circuit change retries the write. Forcing a quit may lose the latest result.
+
+The writer renames a temporary file. Loading checks version, circuit, dimensions, timing consistency, geometry and integrity. Format `ADGH0003` is local to this arm64 version. Practice, captures and benchmarks are isolated from personal records.

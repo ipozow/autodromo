@@ -1,0 +1,53 @@
+"""Check Git, offline repackaging and the public documentation together."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Distribution(unittest.TestCase):
+    def test_source_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            archive = base / "source.zip"
+            subprocess.run([sys.executable, ROOT / "tools/fuentes.py", archive], check=True, cwd=ROOT)
+            with zipfile.ZipFile(archive) as package:
+                names = {name.removeprefix("Autodromo/") for name in package.namelist()}
+                self.assertEqual(len(names), len(package.infolist()))
+                self.assertIn("NOTICE", names)
+                self.assertIn("LICENSE", names)
+                self.assertIn("tools/spot/README.md", names)
+                self.assertIn("tests/fixtures/panorama/escalas.csv.gz", names)
+                self.assertTrue(all(not s.startswith(("docs/mediciones/", ".git/", "build/", "out/"))
+                                    and not s.endswith((".ghost", ".pyc", ".key", ".p12", ".env"))
+                                    for s in names))
+                if (ROOT / ".git").exists():
+                    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+                    self.assertEqual(names, set(os.fsdecode(tracked).split("\0")) - {""})
+            subprocess.run(["/usr/bin/unzip", "-q", archive, "-d", base], check=True)
+            copied = base / "Autodromo"
+            second = base / "repacked.zip"
+            subprocess.run([sys.executable, "tools/fuentes.py", second], cwd=copied, check=True)
+            self.assertTrue(archive.read_bytes() == second.read_bytes(), "Offline source ZIP differs")
+            for name in sorted(names):
+                if name.endswith(".md") and not name.startswith("third_party/"):
+                    self.check_links(copied / name, copied)
+
+    def check_links(self, document, root):
+        for link in re.findall(r"\]\(([^)\s]+)\)", document.read_text(encoding="utf-8")):
+            path = link.split("#", 1)[0]
+            if not path or path.startswith("https://"):
+                continue
+            target = (document.parent / path).resolve()
+            self.assertTrue(target.is_relative_to(root.resolve()) and target.exists(),
+                            f"Broken link in {document.name}: {link}")
+
+
+if __name__ == "__main__":
+    unittest.main()

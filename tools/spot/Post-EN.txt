@@ -1,0 +1,3 @@
+I’ve been testing corner replays in Autódromo. With two laps synced at the entry to The Dipper, the gap was 87 ms at the apex and 147 ms at the exit.
+
+I’m building the sim for Apple silicon Macs with C++23 and Metal 4. Physics runs at 240 Hz and I record the ghost at 120 Hz.

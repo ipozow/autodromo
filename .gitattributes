@@ -1,0 +1,12 @@
+*.cover binary
+*.bht binary
+*.tif binary
+*.hdr binary
+*.jpg binary
+*.png binary
+*.gz binary
+*.sh text eol=lf
+*.zsh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+third_party/metal-cpp/** linguist-vendored

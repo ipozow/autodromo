@@ -1,0 +1,97 @@
+#include "Atmosphere.hpp"
+#include <dispatch/dispatch.h>
+#include <array>
+
+namespace autodromo {
+namespace {
+constexpr V3 rayleigh{.005802f,.013558f,.0331f}; // extinction / km
+constexpr float mie=.0048f, hr=8.f, hm=1.2f, earth=6360.f;
+constexpr V3 solar{1.27f,1.24f,1.212f}; // engineering exposure reference 100 klx
+V3 transmittance(float r,float m) {
+    V3 t=-r*rayleigh-m*mie;
+    return {std::exp(t.x),std::exp(t.y),std::exp(t.z)};
+}
+float noiseHash(int x,int y,int size) {
+    std::uint32_t v=std::uint32_t(x&(size-1))*0x31938fa9u ^ std::uint32_t(y&(size-1))*0x5bc838cdu;
+    v^=v>>16; v*=0x7feb352du;
+    v^=v>>15; v*=0x846ca68bu;
+    return float((v^(v>>16))>>8)/16777216.f;
+}
+float field(float u,float v,int period=1024) {
+    int i=int(std::floor(u)),j=int(std::floor(v));
+    float a=u-i,b=v-j;
+    a=a*a*(3-2*a); b=b*b*(3-2*b);
+    return std::lerp(std::lerp(noiseHash(i,j,period),noiseHash(i+1,j,period),a),
+                     std::lerp(noiseHash(i,j+1,period),noiseHash(i+1,j+1,period),a),b);
+}
+}
+Atmosphere buildAtmosphere(float elevation,float azimuth) {
+    Atmosphere a;
+    float angle=degrees(std::clamp(elevation,2.f,88.f));
+    a.sun=xz(direction(degrees(azimuth))*std::cos(angle),std::sin(angle));
+    float invY=1.f/a.sun.y;
+    a.direct=solar*transmittance(hr*invY,hm*invY);
+    constexpr int w=Atmosphere::width,h=Atmosphere::height;
+    a.sky.resize(w*h);
+    std::array<V3,h> irradiance{};
+    auto* texels=a.sky.data();
+    auto* sums=irradiance.data();
+    V3 sun=a.sun;
+    dispatch_apply(h,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t y) {
+        // Integrate optical depth once per elevation. The phase terms vary by azimuth.
+        float v=(float(y)+.5f)/h, mu=v*v;
+        float maxRay=std::sqrt(square(earth*mu)+(2*earth+60)*60)-earth*mu;
+        float depthR=0,depthM=0;
+        V3 rSum{},mSum{};
+        constexpr int steps=64;
+        for(int i=0;i<steps;++i) {
+            float t0=maxRay*square(float(i)/steps),t1=maxRay*square(float(i+1)/steps);
+            float t=.5f*(t0+t1);
+            float altitude=std::sqrt(square(earth)+2*earth*mu*t+t*t)-earth;
+            float rhoR=std::exp(-altitude/hr),rhoM=std::exp(-altitude/hm);
+            float dr=rhoR*(t1-t0),dm=rhoM*(t1-t0);
+            V3 path=transmittance(depthR+dr*.5f+hr*rhoR*invY,depthM+dm*.5f+hm*rhoM*invY);
+            rSum+=path*dr; mSum+=path*dm;
+            depthR+=dr; depthM+=dm;
+        }
+        V3 sum{};
+        for(int x=0;x<w;++x) {
+            float az=tau*((x+.5f)/w-.5f),c=std::sqrt(1-mu*mu);
+            V3 ray{c*std::cos(az),mu,c*std::sin(az)};
+            float cosTheta=simd_dot(ray,sun);
+            constexpr float g=.765f;
+            float phaseR=3.f/(16*pi)*(1+cosTheta*cosTheta);
+            float phaseM=(1-g*g)/(4*pi*std::pow(1+g*g-2*g*cosTheta,1.5f));
+            V3 color=solar*(rSum*rayleigh*phaseR+mSum*(mie*.90f*phaseM));
+            color+=V3{.008f,.013f,.022f}*(1.3f-mu); // approximate higher orders
+            texels[y*w+x]=simd_half4{static_cast<_Float16>(color.x),static_cast<_Float16>(color.y),static_cast<_Float16>(color.z),1};
+            sum+=color;
+        }
+        sums[y]=sum*(mu*2*v*tau/(w*h));
+    });
+    a.diffuse=V3{};
+    for(auto sum:irradiance) a.diffuse+=sum;
+    return a;
+}
+
+Noise buildNoise() {
+    Noise map;
+    constexpr int side=Noise::size;
+    map.data.resize(side*side);
+    auto* data=map.data.data();
+    dispatch_apply(side,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t y) {
+        auto byte=[](float f){return static_cast<unsigned char>(saturate(f)*255.f+.5f);};
+        for(int x=0;x<side;++x) {
+            float u=float(x)/side,v=float(y)/side;
+            float sum=0,w=.47f;
+            for(int k=8;k<=512;k*=2) {
+                sum+=w*field(u*k,v*k,k); w*=.54f;
+            }
+            float fine=noiseHash(x,int(y),side),medium=field(u*128,v*128,128);
+            float elongated=field(u*256,v*16,256);
+            data[y*side+x]=simd_uchar4{byte(fine),byte(sum),byte(medium),byte(elongated)};
+        }
+    });
+    return map;
+}
+}

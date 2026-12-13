@@ -1,0 +1,60 @@
+name: macOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Apple silicon build and CPU tests
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check environment
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+          cmake --version
+          python3 --version
+      - name: Verify source data and offline terrain reconstruction
+        run: |
+          (cd tools/geo/bathurst && shasum -a 256 --check SHA256SUMS)
+          mkdir -p build
+          python3 tools/bathurst.py tools/geo/bathurst build/MountPanorama.bht
+          cmp assets/MountPanorama.bht build/MountPanorama.bht
+      - name: Configure release
+        run: cmake --preset release
+      - name: Build native libraries and CPU tests
+        run: |
+          cmake --build --preset release --target game gpu_probe \
+            sim_tests tire_tests ride_tests maneuver_tests keyboard_tests \
+            panorama_tests trial_tests worker_tests audio_tests terrain_tests \
+            mesh_tests rig_tests specular_tests irradiance_tests camera_tests \
+            telemetry_tests gamepad_tests
+      - name: Test without a physical GPU
+        run: |
+          ctest --preset release -LE gpu --no-tests=error
+          python3 tests/test_mediciones.py -v
+      - name: Compile app when the runner has the Metal Toolchain
+        run: |
+          if xcrun --sdk macosx metal --version; then
+            cmake --build --preset release
+            codesign --verify --deep --strict build/release/Autodromo.app
+          else
+            echo "::notice::Metal compiler unavailable on this image. Run tools/check_metal.sh on a physical Mac."
+          fi
+      - name: Check the source distribution
+        run: python3 tests/test_distribution.py -v

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Verify local Autódromo packages and rebuild from the source archive."""
+import argparse
+from filecmp import cmp
+from pathlib import Path
+import struct
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def run(*args, cwd):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def identical(a, b):
+    if not cmp(a, b, shallow=False):
+        raise RuntimeError(f"Files differ between {a} and {b}")
+    print(f"Matched {a.name}", flush=True)
+
+
+def verify_app(bundle):
+    contents = bundle / "Contents"
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", bundle, cwd=bundle.parent)
+    run("/usr/bin/plutil", "-lint", contents / "Info.plist", cwd=bundle.parent)
+    exe = contents / "MacOS" / "Autodromo"
+    if subprocess.check_output(["/usr/bin/lipo", "-archs", exe], text=True).strip() != "arm64":
+        raise RuntimeError(f"Unexpected architecture in {exe}")
+    return exe
+
+
+def verify(directory, work, exact):
+    run("/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS", cwd=directory)
+    run("/usr/bin/ditto", "-x", "-k", directory / "Autodromo-arm64.zip", work, cwd=directory)
+    sources = directory / "Autodromo-fuentes.zip"
+    run("/usr/bin/unzip", "-q", sources, "-d", work, cwd=directory)
+    project = work / "Autodromo"
+    installed = work / "Autodromo.app"
+    shipped = verify_app(installed)
+    identical(shipped, verify_app(directory / "Autodromo.app"))
+    run("/usr/bin/shasum", "-a", "256", "-c", project / "assets" / "SHA256SUMS",
+        cwd=installed / "Contents" / "Resources")
+
+    run("cmake", "--preset", "release", cwd=project)
+    run("cmake", "--build", "--preset", "release", cwd=project)
+    run("ctest", "--preset", "release", "--output-on-failure", cwd=project)
+    run(sys.executable, "tests/test_mediciones.py", "-v", cwd=project)
+    rebuilt = project / "build" / "release" / "Autodromo.app"
+    built = verify_app(rebuilt)
+
+    for image, size, flags in [
+        ("mount-panorama", (1280, 800), ["--at", "108.57"]),
+        ("cabina-contrarreloj", (1280, 800), ["--at", "108.57", "--camera", "cabin"]),
+        ("tiempos-sector", (1200, 750), ["--at", "199.7", "--completed", "--times"]),
+        ("analisis-dipper", (1200, 750),
+         ["--at", "199.7", "--completed", "--review", "14", "--cursor", "4.8", "--telemetry"]),
+    ]:
+        for label, executable in [("paquete", shipped), ("fuentes", built)]:
+            target = work / f"{label}-{image}.png"
+            run(executable, "--size", f"{size[0]}x{size[1]}", "--lap", "2", "--follow",
+                *flags, "--capture", target, cwd=work)
+            with target.open("rb") as f:
+                header = f.read(24)
+            if header[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", header[16:24]) != size:
+                raise RuntimeError(f"Invalid capture in {target}")
+            if exact:
+                identical(target, project / "docs" / f"{image}.png")
+    if exact:
+        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Bruma.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient"):
+            relative = Path("Contents", "Resources", name)
+            identical(installed / relative, rebuilt / relative)
+        run(sys.executable, "tools/fuentes.py", work / sources.name, cwd=project)
+        identical(sources, work / sources.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", nargs="?", type=Path, default=Path("out"))
+    parser.add_argument("--exact", action="store_true",
+                        help="Require identical captures, resources and source ZIP on the same machine.")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1] / "build"
+    root.mkdir(exist_ok=True)
+    # A separate workspace also verifies quoting of paths with spaces.
+    with TemporaryDirectory(dir=root, prefix="Verificación ") as temp:
+        verify(args.directory.resolve(), Path(temp), args.exact)
+    print("Packages, resources and tests verified.")

@@ -1,0 +1,24 @@
+name: Engineering proposal
+description: Suggest a focused change and describe how to evaluate it.
+title: "[Proposal] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or driving scenario
+    validations:
+      required: true
+  - type: textarea
+    id: approach
+    attributes:
+      label: Proposed approach and tradeoffs
+      description: Mention supported Apple hardware, fallbacks and any new dependencies or assets.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: How would we test it?
+      description: Include a reproducible comparison or acceptance criterion.
+    validations:
+      required: true

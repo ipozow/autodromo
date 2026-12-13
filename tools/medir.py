@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Audit Autódromo CSV files using the Python 3 standard library."""
+import argparse
+import collections
+import csv
+import gzip
+import math
+import statistics
+import sys
+from pathlib import Path
+
+LENGTH = 1802.08435
+FIELDS = """frame interval_ms encode_cpu_ms physics_ms physics_steps gpu_ms footprint_mib draw_calls
+triangles_all triangles_main visible_batches internal_w internal_h output_w output_h metal4fx
+thermal presented_time_s display_interval_ms target_time_s slot_wait_ms metal_allocated_mib
+simulation_s station_m offset_m kmh rpm steer_rad throttle brake slip gear camera msaa motion_blur
+paused longitudinal_g lateral_g slip_ratio_rl slip_ratio_rr""".split()
+TIMED = FIELDS + ["callback_time_s"]
+RIDE = TIMED + """load_fl_n load_fr_n load_rl_n load_rr_n travel_fl_m travel_fr_m travel_rl_m
+travel_rr_m heave_m pitch_rad roll_rad""".split()
+TRIAL = RIDE + """circuit length_m half_width_m road_height_m road_pitch_rad road_roll_rad
+trial_phase lap sector elapsed_s last_s best_s reference_s delta_s sector1_s sector2_s sector3_s
+turn turn_s turn_delta_s ghost_mode ghost_active ghost_m ghost_draw ghost_mirror wrong_way""".split()
+REVIEW = TRIAL + "bloom review_turn sheet completed still review_s review_delta_s".split()
+
+INSET = REVIEW + "inset_turn inset_s inset_ghost".split()
+LIGHT = INSET + ["light"]
+PACED = LIGHT + ["preferred_latency"]
+GROUPED = PACED + "world_draws mirror_batches inset_batches".split()
+FILTERED = GROUPED + ["wire_batches"]
+OLD_PASSES = "visibility_ms probe_ms shadow_ms mirror_ms world_ms bloom_ms composite_ms".split()
+PASSES = "visibility_ms probe_ms shadow_ms mirror_ms inset_ms world_ms bloom_ms composite_ms".split()
+
+
+def require(value, message):
+    if not value:
+        raise ValueError(message)
+
+
+def read(path):
+    stream = gzip.open if path.suffix == ".gz" else open
+    with stream(path, "rt", encoding="utf-8", newline="") as source:
+        rows = csv.DictReader(source)
+        require(rows.fieldnames in (FIELDS, TIMED, RIDE, TRIAL, TRIAL + ["bloom"], REVIEW, REVIEW + ["gpu_hz"] + OLD_PASSES,
+                                    INSET, INSET + ["gpu_hz"] + PASSES, LIGHT, LIGHT + ["gpu_hz"] + PASSES,
+                                    PACED, PACED + ["gpu_hz"] + PASSES,
+                                    GROUPED, GROUPED + ["gpu_hz"] + PASSES,
+                                    FILTERED, FILTERED + ["gpu_hz"] + PASSES),
+                "cabecera de telemetría incompatible")
+        for i, row in enumerate(rows, start=1):
+            require(None not in row and all(row.values()), f"fila incompleta en {i}")
+            for key in rows.fieldnames:
+                if key == "thermal":
+                    continue
+                row[key] = float(row[key])
+                require(math.isfinite(row[key]), f"{key} no finito en el fotograma {i}")
+            require(row["frame"] == i, f"secuencia interrumpida en el fotograma {i}")
+            require(row["triangles_all"] >= row["triangles_main"] > 0 and row["draw_calls"] > 0,
+                    f"geometría inválida en el fotograma {i}")
+            require(0 < row["internal_w"] <= row["output_w"] and 0 < row["internal_h"] <= row["output_h"],
+                    f"tamaño inválido en el fotograma {i}")
+            if "world_draws" in row:
+                views = 1 + bool(row["mirror_batches"]) + bool(row["inset_batches"])
+                groups = 3 if "wire_batches" in row else 2
+                require(0 <= row.get("wire_batches", 0) <= row["visible_batches"] + row["mirror_batches"] + row["inset_batches"]
+                        and row["visible_batches"] > 0 and row["world_draws"] == groups * views and
+                        bool(row["inset_batches"]) == bool(row["inset_turn"]) and
+                        (not row["ghost_mirror"] or row["mirror_batches"] > 0),
+                        f"agrupación incorrecta en el fotograma {i}")
+            if "length_m" in row:
+                require(row["circuit"] in (0, 1) and abs(row["length_m"]-(6213 if row["circuit"] else LENGTH)) < .02,
+                        f"circuito inválido en el fotograma {i}")
+                require(0 <= row["station_m"] <= row["length_m"] and 4 <= row["half_width_m"] <= 8,
+                        f"sección de pista inválida en el fotograma {i}")
+                # Replay starts both recordings at the same corner, independently
+                # of the accumulated time loss before its entry.
+                review = row.get("review_turn", 0)
+                if review:
+                    require(row["paused"] and not row["sheet"] and row["turn"] == review
+                            and row["review_s"] >= 0 and (not row["still"] or not row["motion_blur"]),
+                            f"repetición inválida en el fotograma {i}")
+                require(not row["ghost_active"] or (row["reference_s"] > 0 and row["ghost_mode"] != 2
+                        and row["trial_phase"] == 2 and (review or row["elapsed_s"] <= row["reference_s"] + .001)),
+                        f"referencia imposible en el fotograma {i}")
+                require(row["ghost_active"] or not (row["ghost_draw"] or row["ghost_mirror"]),
+                        f"dibujo de fantasma sin referencia en el fotograma {i}")
+                if row.get("inset_turn", 0):
+                    require(not row["paused"] and row["trial_phase"] == 2 and row["ghost_mode"] != 2
+                            and row["turn"] == row["inset_turn"] and 0 <= row["inset_s"] <= row["turn_s"] + .001,
+                            f"miniatura inválida en el fotograma {i}")
+            if "gpu_hz" in row:
+                require(row["gpu_hz"] > 0 and all(row.get(key, 0) >= 0 for key in PASSES)
+                        and row["world_ms"] > 0 and row["composite_ms"] > 0,
+                        f"perfil de GPU inválido en el fotograma {i}")
+            yield row
+
+
+def summarize(values):
+    values = sorted(values)
+    def pct(p):
+        return values[(len(values) * p - 1) // 100]
+    return (statistics.fmean(values), pct(50), pct(95), pct(99), values[-1])
+
+
+def verify_controls(rows):
+    # Input handling may succeed while a covered window stops presenting.
+    # Count only states that reached the display, including the pause.
+    require(len(rows) == 160, "se necesitan los 160 envíos de --smoke")
+    shown = [r for r in rows if r["presented_time_s"] > 0]
+    cameras = collections.Counter(r["camera"] for r in shown)
+    require(set(cameras) == set(range(5)), "no se mostraron las cinco cámaras de --smoke")
+    for ratio in (.67, .8, 1):
+        require(any(all(abs(r["internal_" + d] - r["output_" + d] * ratio) <= .501 for d in ("w", "h"))
+                    for r in shown), f"no se presentó la escala {ratio:.0%}")
+    require([r["frame"] for r in rows if r["paused"]] == [85] and rows[84]["presented_time_s"] > 0,
+            "falta la presentación de la pausa en el envío 85")
+    require(rows[84]["simulation_s"] == rows[85]["simulation_s"] and not rows[85]["physics_steps"],
+            "la simulación avanzó durante la pausa")
+    require(any(r["throttle"] > .5 and r["kmh"] > 2 for r in shown), "no se mostró la aceleración")
+    require(any(r["steer_rad"] > .01 for r in shown), "no se mostró el giro")
+    require(any(r["brake"] > .2 for r in shown), "no se mostró la frenada")
+    require(any(r["gear"] == -1 and r["kmh"] > 1 for r in shown), "no se mostró la reversa")
+    print("  Controles visibles · cinco cámaras, tres escalas, pausa, aceleración, giro, freno y reversa")
+
+
+def verify_review(rows):
+    require(len(rows) == 170 and "review_turn" in rows[0], "se requiere un registro de --trial-smoke")
+    shown = [r for r in rows if r["presented_time_s"] > 0]
+    require({r["lap"] for r in shown if r["sheet"]} == {1, 2} and rows[17]["completed"],
+            "no se mostraron ambas hojas de tiempos")
+    play = [r for r in shown if r["review_turn"]]
+    require({r["camera"] for r in play} == {0, 1, 5}, "faltan cámaras de repetición")
+    require({r["ghost_mode"] for r in play} == {0, 1, 2} and any(r["ghost_draw"] for r in play),
+            "no se han presentado las tres referencias de repetición")
+    require(len({r["review_s"] for r in play if r["still"]}) > 1, "no se observó búsqueda manual")
+    require(all(r["paused"] and r["physics_steps"] == 0 for r in rows[17:136]),
+            "la simulación avanzó en el análisis")
+    require(rows[135]["sheet"] and rows[16]["elapsed_s"] == rows[135]["elapsed_s"] and
+            not rows[136]["paused"] and rows[-1]["elapsed_s"] > rows[16]["elapsed_s"],
+            "no se conservó la vuelta durante la revisión")
+    quick = rows[147:162]
+    require(all(r["review_turn"] == rows[146]["turn"] > 0 and r["paused"] and not r["sheet"]
+                and not r["completed"] for r in quick) and
+            all(r["physics_steps"] == 0 for r in quick[1:]) and
+            any(r["presented_time_s"] > 0 for r in quick) and quick[-1]["review_s"] > quick[0]["review_s"]
+            and not rows[162]["paused"], "no se reprodujo directamente la última curva")
+    print("  Análisis visible · ambas vueltas, tres referencias, tres cámaras, búsqueda, última curva y reanudación")
+
+
+def verify_two_laps(rows):
+    require(rows[0].get("circuit") == 1 and rows[0]["trial_phase"] == 1,
+            "se necesita una salida desde la parrilla de Mount Panorama")
+    starts = [r for r, prev in zip(rows[1:], rows) if r["lap"] != prev["lap"]]
+    require([r["lap"] for r in starts[:3]] == [1, 2, 3], "faltan dos vueltas completas")
+    for lap in (1, 2):
+        samples = [r for r in rows if r["lap"] == lap]
+        require({r["sector"] for r in samples} == {1, 2, 3} and
+                {r["turn"] for r in samples} == set(range(24)), "faltan parciales")
+        require(all(r["trial_phase"] == 2 and not r["wrong_way"] for r in samples), "vuelta inválida")
+        require(all(bool(r["ghost_active"]) == (lap == 2 and r["elapsed_s"] <= r["reference_s"])
+                    for r in samples), "el fantasma no corresponde a la vuelta anterior")
+        require(starts[lap]["reference_s"] == starts[lap]["last_s"] > samples[-1]["elapsed_s"],
+                "se perdió la referencia al cruzar meta")
+        require(starts[lap]["best_s"] == min(row["last_s"] for row in starts[1:lap+1]),
+                "la mejor vuelta del ensayo no coincide con los tiempos de meta")
+        print(f'  Vuelta {lap} · {starts[lap]["last_s"]:.3f} s · tres sectores y 23 curvas registrados')
+
+
+def timing_sheet(rows):
+    """Reconstruct the two completed laps from first passages in the CSV."""
+    def ms(x):
+        return math.floor(x * 1000 + .5)
+
+    elapsed, sectors, turns = [], [], []
+    for lap in (1, 2):
+        seq = [r for r in rows if r["lap"] == lap]
+        finish = next((r for r in rows if r["lap"] == lap + 1), None)
+        require(seq and finish, f"falta la meta de la vuelta {lap}")
+        duration = finish["last_s"]
+        a, b = seq[-1]["sector1_s"], seq[-1]["sector2_s"]
+        require(0 < a < a + b < duration, f"sectores incoherentes en la vuelta {lap}")
+        # Round accumulated marks like SectorClock in the HUD. Sector 3 is
+        # closed on the crossing tick, when the live clock already reads zero.
+        elapsed.append(ms(duration))
+        marks = (0, ms(a), ms(a + b), ms(duration))
+        sectors.append([y - x for x, y in zip(marks, marks[1:])])
+        readings = [0.]
+        for r in seq:
+            turn = int(r["turn"])
+            require(0 <= turn <= 23 and r["turn"] == turn and turn in (len(readings)-1, len(readings)),
+                    f"salto de curva en vuelta {lap}, envío {r['frame']:.0f}")
+            if turn == len(readings):
+                require(0 < r["turn_s"] <= r["elapsed_s"], f"tiempo inválido en curva {turn}")
+                readings.append(r["turn_s"])
+            require(r["turn_s"] == readings[turn], f"cambió el tiempo de la curva {turn} ya cerrada")
+            delta = readings[turn] - turns[0][turn] if lap == 2 else 0.
+            require(abs(r["turn_delta_s"] - delta) < 1.e-9,
+                    f"diferencia de curva incorrecta en vuelta {lap}, curva {turn}")
+            sector = int(r["sector"])
+            require(r["sector1_s"] == (a if sector > 1 else 0.)
+                    and r["sector2_s"] == (b if sector > 2 else 0.),
+                    f"parcial de sector inconsistente en la vuelta {lap}")
+        require(len(readings) == 24, f"faltan curvas en vuelta {lap}")
+        turns.append(readings)
+
+    def pair(label, before, after):
+        return label, before, after, after - before
+
+    result = [pair("Vuelta", *elapsed)]
+    result.extend(pair(f"S{i+1}", a, b) for i, (a, b) in enumerate(zip(*sectors)))
+    result.extend(pair(f"C{i:02}", ms(turns[0][i]), ms(turns[1][i])) for i in range(1, 24))
+    return result
+
+
+def export_sheet(path, inputs, sheet):
+    require(path.suffix.lower() == ".csv" and not path.is_symlink()
+            and not any(other and other.resolve() == path.resolve() for other in inputs),
+            "usa otro archivo .csv para los parciales")
+    with path.open("w", newline="", encoding="utf-8") as f:
+        out = csv.writer(f, lineterminator="\n")
+        out.writerow(["tramo", "vuelta_1_ms", "vuelta_2_ms", "diferencia_ms"])
+        out.writerows(sheet)
+
+
+def verify_insets(rows):
+    require("inset_turn" in rows[0], "faltan los datos de repetición automática")
+    require(not any(r["inset_turn"] for r in rows if r["lap"] < 2), "hay miniaturas sin vuelta anterior")
+    active = [r for r in rows if r["lap"] == 2 and r["inset_turn"]]
+    require({r["inset_turn"] for r in active} == set(range(1, 24)), "faltan repeticiones de la segunda vuelta")
+    for turn in range(1, 24):
+        sequence = [r for r in active if r["inset_turn"] == turn]
+        require(any(r["inset_ghost"] for r in sequence), f"sin envío de fantasma en la curva {turn}")
+        require(len(sequence) > 2 and all(a["inset_s"] <= b["inset_s"] for a, b in zip(sequence, sequence[1:])),
+                f"reproducción discontinua en la curva {turn}")
+        if rows[0]["target_time_s"] > 0:
+            require(any(r["presented_time_s"] > 0 for r in sequence), f"sin presentación de la curva {turn}")
+    print("  Se verificaron las 23 repeticiones automáticas de la segunda vuelta con su referencia")
+
+
+MATCH_FIELDS = """frame simulation_s physics_steps station_m offset_m kmh rpm steer_rad throttle brake slip gear
+              longitudinal_g lateral_g slip_ratio_rl slip_ratio_rr load_fl_n load_fr_n load_rl_n load_rr_n
+              travel_fl_m travel_fr_m travel_rl_m travel_rr_m heave_m pitch_rad roll_rad
+              circuit length_m half_width_m road_height_m road_pitch_rad road_roll_rad trial_phase
+              lap sector elapsed_s last_s best_s reference_s delta_s sector1_s sector2_s sector3_s turn
+              turn_s turn_delta_s ghost_mode ghost_active ghost_m wrong_way inset_turn inset_s inset_ghost""".split()
+
+
+def verify_matching(rows, path):
+    """Compare fixed-step runs including warmup. Display cadence can vary independently."""
+    keys = MATCH_FIELDS
+    sequence = iter(read(path))
+    for index, current in enumerate(rows, 1):
+        other = next(sequence, None)
+        require(other is not None, f"la referencia termina antes del envío {index}")
+        if index == 1:
+            require(all(key in current and key in other for key in keys),
+                    "la comparación requiere dos registros con datos de contrarreloj y miniaturas")
+        require(current["target_time_s"] == other["target_time_s"] == 0,
+                "la comparación exacta requiere dos recorridos sin ventana")
+        for field in keys:
+            if current[field] != other[field]:
+                raise ValueError(f"diferencia en {field}, envío {index}, {current[field]} frente a {other[field]}")
+    require(next(sequence, None) is None, "la referencia contiene más envíos")
+    print(f"  Mismo recorrido · {len(rows)} envíos, incluido el calentamiento · {len(keys)} campos iguales")
+
+
+def measure(args):
+    rows = list(read(args.csv))
+    if args.frames:
+        require(len(rows) == args.frames + args.warmup, f"se recibieron {len(rows)} filas en total")
+    require(0 <= args.warmup < len(rows), "el calentamiento no deja muestras")
+    if args.match:
+        verify_matching(rows, args.match)
+    data = rows[args.warmup:]
+    screen = any(row["target_time_s"] > 0 for row in data)
+    if args.screen:
+        require(screen, "la secuencia se generó fuera de pantalla")
+    if args.controls:
+        require(screen and args.warmup == 0, "--controls requiere una ventana sin calentamiento")
+        verify_controls(rows)
+    if args.review:
+        require(screen and args.warmup == 0, "--review requiere una ventana sin calentamiento")
+        verify_review(rows)
+    if args.all_turns:
+        verify_insets(rows)
+    if args.two_laps or args.all_turns or args.splits:
+        verify_two_laps(rows)
+        sheet = timing_sheet(rows)
+        print(f"  Diferencia de vuelta {sheet[0][3]:+} ms · sectores "
+              + " / ".join(f"{s[3]:+}" for s in sheet[1:4]) + " ms · 23 curvas comprobadas")
+        args.trial = args.lap = True
+    sizes = collections.Counter(f'{int(r["internal_w"])}x{int(r["internal_h"])} -> '
+                                f'{int(r["output_w"])}x{int(r["output_h"])}' for r in data)
+    if args.output:
+        require(all(f'{int(r["output_w"])}x{int(r["output_h"])}' == args.output for r in data),
+                "la resolución de salida cambió o no coincide")
+    mode = "ventana" if screen else "fuera de pantalla"
+    print(f"{args.csv.name} · {mode} · {len(data)} envíos después de {args.warmup} iniciales")
+    print(f"  {dict(sizes)}")
+    for key in ("msaa", "camera", "motion_blur", "bloom", "metal4fx", "thermal", "light", "preferred_latency", "world_draws"):
+        if key not in rows[0]:
+            continue
+        print(f"  {key:20} {dict(collections.Counter(r[key] for r in data))}")
+    print(f'  {"ms":20} {"media":>9} {"p50":>9} {"p95":>9} {"p99":>9} {"máx.":>9} {"n":>7}')
+    for key in ("interval_ms", "encode_cpu_ms", "slot_wait_ms", "physics_ms", "gpu_ms", "display_interval_ms"):
+        valid = [r[key] for r in data if r[key] >= 0 and (r[key] > 0 or key in ("slot_wait_ms", "physics_ms"))]
+        if valid:
+            print(f"  {key:20}" + "".join(f"{x:10.4f}" for x in summarize(valid)) + f"{len(valid):8}")
+    if "gpu_hz" in data[0]:
+        print("  Tiempos entre marcas de Metal 4 · instrumentación que puede alterar el solapamiento")
+        for key in PASSES:
+            if key not in data[0]:
+                continue
+            values = [r[key] for r in data if r[key] > 0]
+            if values:
+                print(f"  {key:20}" + "".join(f"{x:10.4f}" for x in summarize(values)) + f"{len(values):8}")
+    require(all(r["gpu_ms"] > 0 for r in data), "hay envíos sin medida de GPU")
+    stamps = [r["presented_time_s"] for r in data]
+    if screen:
+        skipped, pending = stamps.count(0), sum(t < 0 for t in stamps)
+        shown = len(stamps) - skipped - pending
+        print(f"  Presentados {shown}/{len(data)} · descartados {skipped} · pendientes {pending}")
+        last = None
+        for r in rows:
+            if r["presented_time_s"] > 0:
+                if last is not None:
+                    diff = (r["presented_time_s"] - last) * 1000
+                    require(diff > 0 and abs(r["display_interval_ms"] - diff) < .001,
+                            f'intervalo de presentación inválido en {int(r["frame"])}')
+                last = r["presented_time_s"]
+        require(shown > 1 and not pending, "muestra sin suficientes presentaciones confirmadas")
+        intervals = [r["display_interval_ms"] for r in data if r["display_interval_ms"] > 0]
+        if "callback_time_s" in data[0]:
+            delay = [1000 * (r["presented_time_s"] - r["callback_time_s"])
+                     for r in data if r["presented_time_s"] > 0]
+            require(min(delay) > 0, "la marca de presentación precede al callback")
+            print(f'  {"callback → panel":20}' + "".join(f"{x:10.4f}" for x in summarize(delay)) + f"{len(delay):8}")
+        print(f"  {1000 / statistics.fmean(intervals):.3f} FPS presentados · "
+              f"{sum(x > 20 for x in intervals)} intervalos >20 ms · "
+              f"{sum(x > 33.34 for x in intervals)} >33,34 ms")
+    else:
+        require(all(t < 0 for t in stamps), "marcas de presentación inesperadas")
+        print("  Sin medición de FPS de pantalla")
+    def maximum(key):
+        return max(r[key] for r in data)
+    print(f'  Pico del proceso {maximum("footprint_mib"):.1f} MiB · Metal {maximum("metal_allocated_mib"):.1f} MiB')
+    print(f'  Máximos de draw calls {int(maximum("draw_calls"))} y triángulos '
+          f'{int(maximum("triangles_main"))} de vista / {int(maximum("triangles_all"))} totales')
+    route = rows[max(0, args.warmup - 1):]
+    length = route[0].get("length_m", LENGTH)
+    require(all(row.get("length_m", LENGTH) == length for row in route), "cambio de pista durante la medición")
+    distance = sum(math.remainder(b["station_m"] - a["station_m"], length) for a, b in zip(route, route[1:]))
+    ticks = sum(r["physics_steps"] for r in data)
+    offset = max(abs(r["offset_m"]) for r in data)
+    print(f'  {int(ticks)} pasos · avance {distance:.2f} m · desvío máx. {offset:.2f} m · {maximum("kmh"):.2f} km/h máx.')
+    if "load_fl_n" in data[0]:
+        forces = [r[f"load_{side}_n"] for r in data for side in ("fl", "fr", "rl", "rr")]
+        require(min(forces) >= 0, "se obtuvo una carga de contacto negativa")
+        travel = [r[f"travel_{side}_m"] * 1000 for r in data for side in ("fl", "fr", "rl", "rr")]
+        roll = max(abs(math.degrees(r["roll_rad"])) for r in data)
+        print(f"  Carga por rueda {min(forces):.1f}–{max(forces):.1f} N · recorrido {min(travel):.1f} a "
+              f"{max(travel):.1f} mm · balanceo máx. {roll:.2f}°")
+    if "trial_phase" in data[0]:
+        heights = [r["road_height_m"] for r in data]
+        title = "Mount Panorama" if data[0]["circuit"] == 1 else "Bahía Clara"
+        print(f"  {title} · {length:.2f} m · rango vertical registrado {max(heights)-min(heights):.2f} m")
+        best = min((row["best_s"] for row in data if row["best_s"] > 0), default=None)
+        label = f"{best:.3f} s" if best else "sin registrar"
+        print(f'  Vueltas {int(data[0]["lap"])} a {int(data[-1]["lap"])} · mejor {label}')
+        print(f'  Fantasma · {sum(int(r["ghost_active"]) for r in data)} muestras · '
+              f'{sum(int(r["ghost_draw"]) for r in data)} envíos en vista · '
+              f'{sum(int(r["ghost_mirror"]) for r in data)} en espejo')
+    if "inset_turn" in data[0]:
+        turns = [r["inset_turn"] for r in data if r["inset_turn"]]
+        print(f'  Repetición en miniatura · {len(set(turns))} curvas · {len(turns)} imágenes · '
+              f'{sum(int(r["inset_ghost"]) for r in data)} con envío de fantasma')
+    if args.trial:
+        require("trial_phase" in data[0], "faltan los datos de contrarreloj")
+        completed = [r for r in data if r["lap"] >= 2 and r["trial_phase"] == 2 and r["ghost_active"]]
+        require(completed and all(r["last_s"] == r["reference_s"] > 0 and r["ghost_mode"] == 0
+                                  and 0 < r["best_s"] <= r["last_s"] for r in completed),
+                "falta la referencia de vuelta anterior")
+        require(any(r["ghost_draw"] or r["ghost_mirror"] for r in completed), "el fantasma no llegó al renderizador")
+    if args.lap:
+        require(distance >= length and all(abs(r["offset_m"]) < r.get("half_width_m", 6.2) for r in data),
+                "no se completó una vuelta dentro del asfalto")
+        require(all(r["paused"] == 0 for r in data), "la vuelta incluye pausas")
+        if not screen:
+            require(all(r["physics_steps"] == 4 for r in data), "reproducción no determinista")
+        else:
+            require(shown >= .99 * len(data), "menos del 99 % de presentaciones verificadas")
+    if args.splits:
+        export_sheet(args.splits, (args.csv, args.match), sheet)
+    if args.svg:
+        from grafico import plot
+        plot(args.svg, data)
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("csv", type=Path, help="Input .csv or .csv.gz")
+    cli.add_argument("--warmup", type=int, required=True, help="Initial rows to discard")
+    cli.add_argument("--frames", type=int, help="Expected rows after warmup")
+    cli.add_argument("--output", help="Expected output resolution, e.g. 3456x2234")
+    cli.add_argument("--screen", action="store_true", help="Require presentation timestamps")
+    cli.add_argument("--controls", action="store_true", help="Check visible states during --smoke")
+    cli.add_argument("--lap", action="store_true", help="Check lap progress and continuity")
+    cli.add_argument("--trial", action="store_true", help="Check previous-lap ghost submission")
+    cli.add_argument("--review", action="store_true", help="Check the --trial-smoke sequence")
+    cli.add_argument("--all-turns", action="store_true", help="Check two laps and 23 insets with --follow from the grid")
+    cli.add_argument("--two-laps", action="store_true", help="Audit two full Mount Panorama laps from the grid")
+    cli.add_argument("--splits", type=Path, help="Export split differences in milliseconds for the two laps from the grid")
+    cli.add_argument("--match", type=Path, help="Check physics and timing against a second offscreen run")
+    cli.add_argument("--svg", type=Path, help="Plot timing and telemetry with or without display data")
+    try:
+        measure(cli.parse_args())
+    except (OSError, ValueError, csv.Error) as error:
+        sys.exit(f"Medición incompleta o inválida. {error}")

@@ -1,0 +1,280 @@
+// Offline, deterministic capture. No window or audio output device is opened.
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#include "app/DriveSound.hpp"
+#include "sim/LapRun.hpp"
+#include "render/Renderer.hpp"
+#include "render/Device.hpp"
+#include <array>
+#include <charconv>
+#include <cstdio>
+#include <future>
+#include <thread>
+
+using namespace autodromo;
+namespace {
+constexpr int width=1920,height=1080,fps=60,samples=Synth::sampleRate/fps;
+static_assert(Synth::sampleRate%fps==0 && FixedClock::hz%fps==0);
+
+void check(bool ok,AVAssetWriter* writer,const char* stage) {
+    if(!ok) throw std::runtime_error(std::string(stage)+(writer.error?writer.error.localizedDescription.UTF8String:""));
+}
+template<class T> struct Reference {
+    T ref=nullptr;
+    ~Reference(){ if(ref) CFRelease(ref); }
+};
+struct Movie {
+    AVAssetWriter* writer;
+    AVAssetWriterInput* video;
+    AVAssetWriterInput* audio;
+    AVAssetWriterInputPixelBufferAdaptor* frames;
+    Reference<CMAudioFormatDescriptionRef> pcm;
+    explicit Movie(const char* path) {
+        NSError* error=nil;
+        auto url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+        writer=[[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:&error];
+        if(!writer) throw std::runtime_error(error.localizedDescription.UTF8String);
+        NSDictionary* videoFormat=@{AVVideoCodecKey:AVVideoCodecTypeH264,
+            AVVideoWidthKey:@(width),AVVideoHeightKey:@(height),
+            AVVideoCompressionPropertiesKey:@{AVVideoAverageBitRateKey:@(27'000'000),
+                AVVideoExpectedSourceFrameRateKey:@(fps),AVVideoMaxKeyFrameIntervalKey:@(fps*2),
+                AVVideoProfileLevelKey:AVVideoProfileLevelH264HighAutoLevel}};
+        video=[AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:videoFormat];
+        auto source=@{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA),
+                      (id)kCVPixelBufferWidthKey:@(width),(id)kCVPixelBufferHeightKey:@(height),
+                      (id)kCVPixelBufferIOSurfacePropertiesKey:@{}};
+        frames=[AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:video
+                                                                                sourcePixelBufferAttributes:source];
+        auto channels=@{AVFormatIDKey:@(kAudioFormatMPEG4AAC),AVSampleRateKey:@(Synth::sampleRate),
+            AVNumberOfChannelsKey:@2,AVEncoderBitRateKey:@192000};
+        AudioStreamBasicDescription format{Synth::sampleRate,kAudioFormatLinearPCM,kAudioFormatFlagsNativeFloatPacked,
+                                           8,1,8,2,32,0};
+        check(CMAudioFormatDescriptionCreate(nullptr,&format,0,nullptr,0,nullptr,nullptr,&pcm.ref)==noErr,
+              writer,"Formato PCM. ");
+        audio=[AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:channels
+                                               sourceFormatHint:pcm.ref];
+        check([writer canAddInput:video],writer,"Configuración de video. ");
+        [writer addInput:video];
+        check([writer canAddInput:audio],writer,"Configuración de audio. ");
+        [writer addInput:audio];
+        writer.shouldOptimizeForNetworkUse=YES;
+        check([writer startWriting],writer,"Inicio de grabación. ");
+        [writer startSessionAtSourceTime:kCMTimeZero];
+    }
+    void waitFor(AVAssetWriterInput* stream,int index) {
+        auto deadline=Clock::now()+std::chrono::seconds(10);
+        while(!stream.readyForMoreMediaData) {
+            if(writer.status!=AVAssetWriterStatusWriting || Clock::now()>=deadline) {
+                std::fprintf(stderr,"Secuencia %s, fotograma %d\n",stream==video?"video":"audio",index);
+                check(false,writer,"Codificación bloqueada. ");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    void frame(Renderer& renderer,int i) {
+        waitFor(video,i);
+        Reference<CVPixelBufferRef> pixel;
+        check(frames.pixelBufferPool && CVPixelBufferPoolCreatePixelBuffer(nullptr,frames.pixelBufferPool,&pixel.ref)==kCVReturnSuccess,
+              writer,"Reserva de píxeles. ");
+        check(CVPixelBufferLockBaseAddress(pixel.ref,0)==kCVReturnSuccess,writer,"Acceso a píxeles. ");
+        auto base=static_cast<std::byte*>(CVPixelBufferGetBaseAddress(pixel.ref));
+        auto stride=CVPixelBufferGetBytesPerRow(pixel.ref);
+        try { renderer.copyFrame({base,stride*height},stride); }
+        catch (...) {CVPixelBufferUnlockBaseAddress(pixel.ref,0);throw;}
+        CVPixelBufferUnlockBaseAddress(pixel.ref,0);
+        check([frames appendPixelBuffer:pixel.ref withPresentationTime:CMTimeMake(i,fps)],writer,"Fotograma. ");
+    }
+    void sound(const std::array<float,samples*2>& input,int i) {
+        waitFor(audio,i);
+        Reference<CMBlockBufferRef> buffer;
+        check(CMBlockBufferCreateWithMemoryBlock(nullptr,nullptr,sizeof(input),nullptr,nullptr,0,sizeof(input),0,&buffer.ref)==noErr,
+              writer,"Carga de audio. ");
+        check(CMBlockBufferReplaceDataBytes(input.data(),buffer.ref,0,sizeof(input))==noErr,writer,"Copia de audio. ");
+        CMSampleTimingInfo timing{CMTimeMake(1,Synth::sampleRate),CMTimeMake(i*samples,Synth::sampleRate),kCMTimeInvalid};
+        Reference<CMSampleBufferRef> block;
+        size_t bytesPerFrame=sizeof(float)*2;
+        check(CMSampleBufferCreateReady(nullptr,buffer.ref,pcm.ref,samples,1,&timing,1,&bytesPerFrame,&block.ref)==noErr,
+              writer,"Conversión de audio. ");
+        check([audio appendSampleBuffer:block.ref],writer,"Audio. ");
+    }
+    void finish(int count) {
+        [writer endSessionAtSourceTime:CMTimeMake(count,fps)];
+        auto done=dispatch_semaphore_create(0);
+        [writer finishWritingWithCompletionHandler:^{dispatch_semaphore_signal(done);}];
+        check(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC))==0 &&
+              writer.status==AVAssetWriterStatusCompleted,writer,"Final de grabación. ");
+    }
+};
+struct Shot {
+    Request view;
+    float gain{1};
+};
+using Reel=std::vector<Shot>;
+Request baseView(const Track& track) {
+    Request request;
+    request.width=width; request.height=height;
+    request.hints=false; request.performance=false;
+    request.selected=track.id();
+    return request;
+}
+Reel bay(const Track& track,int duration) {
+    Vehicle vehicle(track);
+    auto request=baseView(track);
+    Reel result;
+    result.reserve(duration*fps);
+    for(int i=0;i<duration*fps;++i) {
+        float t=float(i)/fps;
+        for(int j=0;j<FixedClock::hz/fps;++j)
+            vehicle.step(t<.65f?Controls{}:vehicle.benchmarkInput());
+        request.time=t;
+        request.camera=t<5.f?Camera::chase:t<8.6f?Camera::quarter:t<11.3f?Camera::front:
+                       t<16.2f?Camera::cabin:t<19.4f?Camera::nose:Camera::chase;
+        request.hud=request.camera==Camera::chase;
+        request.pose=vehicle.state();
+        result.push_back({request,saturate((duration-t)*2)});
+    }
+    return result;
+}
+// The driver, timing line, ghost, timesheet and local replay are the same as
+// in the app. Every cut advances the simulation or the read-only replay cursor.
+Reel panorama(const Track& track) {
+    LapRun run(track);
+    run.seek(0,0,true);
+    Reel result;
+    result.reserve(45*fps);
+    Light lighting=Light::sunset;
+    auto snapshot=[&] {
+        auto req=baseView(track);
+        req.selectedLight=lighting;
+        req.time=float(run.ticks)/FixedClock::hz;
+        req.pose=run.car.state();
+        req.trail=run.wake();
+        req.trial=run.trial.read();
+        return req;
+    };
+    auto cut=[&](int frames,auto record) {
+        for(int i=0;i<frames;++i) {
+            float fade=saturate(std::min(i,frames-i)/5.f);
+            Request req=record(i);
+            result.push_back({req,req.sheet?0.f:fade});
+        }
+    };
+    auto drive=[&](int frames,Camera camera,bool hud) {
+        cut(frames,[&](int) {
+            for(int j=0;j<FixedClock::hz/fps;++j) run.step();
+            auto req=snapshot();
+            req.camera=camera;
+            req.hud=hud;
+            return req;
+        });
+    };
+    auto advance=[&](unsigned lap,double seconds) {
+        const unsigned limit=run.ticks+FixedClock::hz*300;
+        while(run.trial.lap()<lap && run.ticks<limit) run.step();
+        if(run.trial.lap()!=lap || run.trial.read().elapsed>seconds)
+            throw std::runtime_error("Se perdió el punto de corte");
+        while(run.trial.lap()==lap && run.trial.read().elapsed<seconds && run.ticks<limit) run.step();
+        if(run.ticks>=limit || run.trial.lap()!=lap || run.trial.read().phase!=TrialPhase::timed)
+            throw std::runtime_error("La simulación no alcanzó el corte en una vuelta válida");
+    };
+    drive(114,Camera::front,false);
+    drive(190,Camera::chase,true);
+    lighting=Light::afternoon;
+    advance(1,12.4);
+    drive(162,Camera::quarter,false);
+    lighting=Light::day;
+    advance(1,47.1);
+    drive(209,Camera::cabin,false);
+    advance(1,195.4);
+    cut(432,[&](int i) {
+        for(int j=0;j<FixedClock::hz/fps;++j) run.step();
+        auto req=snapshot();
+        if(i==240 && (!req.trial.hasGhost || req.trial.lap!=2))
+            throw std::runtime_error("Falta el fantasma al pasar por meta");
+        return req;
+    });
+    advance(2,90.6);
+    drive(210,Camera::cabin,true);
+    advance(2,104.5);
+    drive(448,Camera::chase,true);
+    advance(2,116.0);
+    drive(148,Camera::chase,true);
+    auto paused=snapshot();
+    if(paused.trial.corner!=14) throw std::runtime_error("Se perdió The Dipper");
+    cut(438,[&](int i) {
+        auto replay=run.trial.review(GhostMode::previous,false,14,double(i)/fps,i>=146);
+        if(!replay || replay->clip.duration<=double(i)/fps)
+            throw std::runtime_error("Falta la comparación de The Dipper");
+        return turnView(paused,*replay,track,Camera::trackside,false);
+    });
+    advance(2,196.7);
+    drive(165,Camera::chase,true);
+    auto sheet=snapshot();
+    sheet.trial=run.trial.read(GhostMode::previous,true);
+    sheet.paused=sheet.sheet=true;
+    if(sheet.trial.lap!=2 || !sheet.trial.completed)
+        throw std::runtime_error("Falta el resultado de la segunda vuelta");
+    cut(184,[&](int){return sheet;});
+    return result;
+}
+void record(const char* assets,const char* output,int duration) {
+    auto device=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
+    queryDevice(device.get()).print();
+    Track track(duration?Circuit::bahia:Circuit::panorama,assets);
+    auto shots=duration?bay(track,duration):panorama(track);
+    int count=int(shots.size());
+    std::unique_ptr<Renderer> renderer;
+    Light lighting=Light::day;
+    Movie movie(output);
+    // Audio and video encoders exert backpressure at different timestamps.
+    // Feed independent streams from the same immutable sequence of positions.
+    auto soundtrack=std::async(std::launch::async,[&] {
+        @autoreleasepool {
+            Synth motor;
+            for(int i=0;i<count;++i) @autoreleasepool {
+                const auto& view=shots[i].view;
+                std::array<float,samples> left{},right{};
+                std::array<float,samples*2> interleaved{};
+                auto sound=driveSound(view);
+                sound.gain*=shots[i].gain;
+                motor.render(left.data(),right.data(),samples,sound);
+                for(int j=0;j<samples;++j) {interleaved[2*j]=left[j]; interleaved[2*j+1]=right[j];}
+                movie.sound(interleaved,i);
+            }
+            [movie.audio markAsFinished];
+        }
+    });
+    for(int i=0;i<count;++i) @autoreleasepool {
+        const auto& shot=shots[i].view;
+        if(!renderer || lighting!=shot.selectedLight) {
+            renderer.reset();
+            lighting=shot.selectedLight;
+            renderer=std::make_unique<Renderer>(device.get(),track,assets,0,4,lighting);
+        }
+        renderer->draw(shot);
+        movie.frame(*renderer,i);
+    }
+    [movie.video markAsFinished];
+    soundtrack.get();
+    movie.finish(count);
+    std::printf("%d frames, %d samples per channel. %s\n",count,count*samples,output);
+}
+}
+int main(int argc,char** argv) {
+    if(argc!=4) {std::fprintf(stderr,"make_preview resources salida.mp4 --panorama | segundos\n");return 1;}
+    @autoreleasepool {
+        try {
+            std::string_view arg=argv[3];
+            int seconds{};
+            if(arg!="--panorama") {
+                auto result=std::from_chars(arg.data(),arg.data()+arg.size(),seconds);
+                if(result.ec!=std::errc{} || result.ptr!=arg.end() || seconds<1 || seconds>180)
+                    throw std::runtime_error("Duración esperada entre 1 y 180 s");
+            }
+            if(std::filesystem::exists(argv[2])) throw std::runtime_error("La salida ya existe");
+            record(argv[1],argv[2],seconds);
+            return 0;
+        } catch(const std::exception& e) {std::fprintf(stderr,"Captura. %s\n",e.what());return 2;}
+    }
+}
