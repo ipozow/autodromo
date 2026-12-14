@@ -35,24 +35,27 @@ jobs:
           mkdir -p build
           python3 tools/bathurst.py tools/geo/bathurst build/MountPanorama.bht
           cmp assets/MountPanorama.bht build/MountPanorama.bht
+          python3 tools/spa.py tools/geo/spa build/Spa.bht
+          cmp assets/Spa.bht build/Spa.bht
       - name: Configure release
         run: cmake --preset release
       - name: Build native libraries and CPU tests
         run: |
           cmake --build --preset release --target game gpu_probe \
-            sim_tests tire_tests ride_tests maneuver_tests keyboard_tests \
-            panorama_tests trial_tests worker_tests audio_tests terrain_tests \
+            garage_tests records_tests fleet_tests phone_tests sim_tests tire_tests ride_tests maneuver_tests keyboard_tests \
+            panorama_tests spa_tests race_tests rival_geometry_tests trial_tests worker_tests audio_tests terrain_tests \
             mesh_tests rig_tests specular_tests irradiance_tests camera_tests \
             telemetry_tests gamepad_tests
       - name: Test without a physical GPU
         run: |
           ctest --preset release -LE gpu --no-tests=error
           python3 tests/test_mediciones.py -v
-      - name: Compile app when the runner has the Metal Toolchain
+      - name: Compile apps when the runner has the Metal Toolchain
         run: |
           if xcrun --sdk macosx metal --version; then
             cmake --build --preset release
             codesign --verify --deep --strict build/release/Autodromo.app
+            ./tools/iphone.sh build
           else
             echo "::notice::Metal compiler unavailable on this image. Run tools/check_metal.sh on a physical Mac."
           fi

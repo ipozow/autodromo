@@ -1,6 +1,6 @@
 # Architecture decision record
 
-The initial playable build established decisions 001–009. Mount Panorama, record keeping and replay work extended them through 030. See the [dependency review](references.md), [measurement protocol](performance.md) and [tests](testing.md) for the evidence behind the choices.
+The initial playable build established decisions 001–009. Mount Panorama, record keeping and replay work extended them through 030. Entries 031–034 cover the phone target, per-driver timing, the vehicle lineup and the garage. Decisions 035–038 cover Spa, race dynamics, field rendering and timing. See the [dependency review](references.md), [measurement protocol](performance.md) and [tests](testing.md) for the evidence behind the choices.
 
 ## 001 · Platform boundary
 
@@ -88,7 +88,7 @@ Align the HDR sun and exposure across driving, mirrors, probes and review. Accep
 
 ## 016 · Durable personal records
 
-Reserve four recording slots for active, previous and comparison data and a fifth when saving to disk. Exchange indices to avoid copying whole laps. The background writer uses a temporary file and rename. Keep an unsaved best in memory and retry at normal exit or track change. Validate data before reuse.
+Reserve four recording slots for active, previous and comparison data and a fifth when saving to disk. Exchange indices to avoid copying whole laps. The original single-ghost format uses a temporary file and rename. Entry 032 supersedes that storage format for interactive driving. Keep an unsaved best in memory and retry at normal exit or track change. Validate data before reuse.
 
 ## 017 · Display pacing
 
@@ -145,3 +145,53 @@ Render to a private Metal texture without a drawable or visible window to test s
 ## 030 · Manual scale changes
 
 Use the [same recorded trajectory](render-scales.md) to evaluate native, MetalFX and MSL output. Key **4** selects the lower-cost 80% MSL option from the measured run. Pause shows requested scale and internal size. Telemetry reports the path actually used. Changing resolution preserves the trial.
+
+## 031 · Native iPhone target
+
+Keep macOS as the default CMake build. [The iPhone build](../cmake/iPhone.cmake) reuses the C++ simulation, trial state, renderer, HUD, audio synthesis and Metal shaders. Run asset generators on the build Mac and compile the shader library separately against the iPhoneOS SDK. A [UIKit scene](../src/iphone/Main.mm) owns the display link, motion manager, haptics and audio session. Core Audio uses RemoteIO on iOS.
+
+Use one [layout in UIKit points](../src/iphone/Wheel.hpp) for Metal drawing and touch hit testing. Each finger retains its initial control until release or cancellation. Sample the latest gravity vector on the display callback and reject samples older than 200 ms. Touch steering takes priority. Submit normalized controls to the existing 240 Hz simulation. Scene deactivation pauses the drive, silences audio and drains GPU work. The [device test plan](iphone.md) separates offscreen coverage from hardware validation.
+
+## 032 · Driver identity and persistence
+
+Use the system SQLite library on both targets. A stable integer driver ID, a car ID and a circuit ID scope history and best-lap lookup. A profile name is editable display data and never a path component. The unique folded key prevents duplicate names regardless of letter case. Remember the current driver and each driver's committed car and circuit in the same database.
+
+The [record book](../src/sim/Records.cpp) appends every valid result, including Unix completion time and the unrounded lap, sectors and corner windows. Only the fastest trajectory for each combination occupies a blob. Its checksum covers identity, geometry, timing and sample bytes. A write transaction protects the lap and the matching personal best. The writer serializes outstanding work on a utility queue with its own connection. It can coalesce best-ghost writes while retaining each finish. Save status changes only after the transaction completes. Pausing for the garage, deactivating the iPhone scene and normal exit drain pending saves. The regular draw path never queries the database.
+
+Import a validated older file once per circuit for the original Bruma and driver 1, preserving the file. A partial failure leaves the import retryable. An unavailable store falls back to guest mode with an explicit warning. Profiles are local to the app container. The game has no identity service or cloud synchronization.
+
+## 033 · Three cars on one rig
+
+Keep the [car specifications](../src/sim/Cars.hpp) in immutable SI tables. Interpolate crank torque against rpm and include interval extrema when computing peak power. Integrate suspension, tire force, aerodynamic load and the transmission at 240 Hz, using the same input controller to check the [relative performance](garage.md#choosing-a-car) of all three cars. The active specification also controls the rev limit, firing sequence and intake and exhaust response.
+
+Generate separate indexed meshes for the three bodies. Share a fixed hierarchy of suspension, wheels, steering, cockpit and driver parts. A replay uses the active car's mesh and never crosses car IDs. The wheel baker stores rest-space distances in tire and rotor UVs, so material details rotate with the wheel. The scene owns all three meshes. Swapping driver or car reuses Metal resources when the circuit and lighting remain unchanged.
+
+## 034 · Garage rendering and input
+
+A [single layout](../src/render/GarageLayout.hpp) maps safe-area insets and drawable dimensions to logical controls for both Metal output and hit testing. The application thread owns menu state and lends a view to the renderer for one draw. Mouse and touch drag change the orbit of an off-axis perspective camera. The simulation stays parked. The display link can pause after a selection animation ends.
+
+The [studio](../shaders/Studio.h) draws the car and its planar reflection as two instances in a single HDR pass with reverse depth. Analytic area-light reflections, a ground shadow and a separate tinted glazing pass frame the empty interior. The garage skips road visibility, world shadows and probe updates. The regular compositor draws text at output resolution after scene scaling. The circuit outline comes from the simulation centerline.
+
+## 035 · Stable circuit IDs and geography
+
+Store a circuit's key independently from the garage order. Keep Bahía Clara at 0, Mount Panorama at 1 and append Spa-Francorchamps at 2. A transactional [SQLite upgrade](../src/sim/Records.cpp) widens the original circuit constraints while retaining driver and lap IDs, then checks foreign keys before commit. A database with an unrecognised version remains untouched. The garage reads track outlines and elevation profiles from the driving data. The [Spa baker](spa.md) preserves numeric source samples and runs offline. Both elevated tracks share the binary road reader, relief sampling and geometry tools. Each has independent scenery, markers, lighting data and timing gates.
+
+## 036 · Race decisions and contact
+
+[SessionConfig](../src/sim/Race.hpp) selects one of three disciplines and describes the immutable rules of the current run. A pending configuration remains independent while the garage is open. [LapRun](../src/sim/LapRun.hpp) drives scripted and live sessions through the same physics code. In a race the player remains entry zero and the field owns five other vehicles. The simulation thread computes all inputs before advancing any vehicle. An immutable per-model squared-speed table propagates braking constraints backward around the lap. Traffic decisions run every eighth step, staggered by driver. Each steering controller updates at the full physics rate.
+
+Resolve close pairs in stable ID order. The narrow phase uses oriented car footprints and applies normal and friction impulses, including angular response. The simulation continues without an external rigid-body dependency. Recovery tests the approach of other cars and searches backwards. A stopped or reversed AI driver can use this process after five seconds. Tests count contacts and recoveries separately.
+
+## 037 · Render the field with shared geometry
+
+[Opponent index lists](../src/world/RivalGeometry.cpp) are generated on the asset worker. Each car shares the original vertex buffer across full, medium and distant draws. Reduction clusters by material and rigid part with deterministic tie-breaking. Wheels remain independent of body panels. Projected size, visibility and shadow coverage determine work for each camera. Every in-flight slot has distinct transforms for the field. Near vehicles can invalidate a local probe even when the player is stationary. Leaving a race clears the traffic mask.
+
+The stands on the two elevated tracks also use shared geometry. Each [seating block](../src/world/Crowd.cpp) stores its own facing direction and bounds plus a contiguous slice of 48-byte seat records. The camera discards out-of-view and back-facing sections. Three levels of an instanced seated mesh keep silhouettes in distant views. Head and forearm motion comes from the simulation clock. Time trials and practice leave the stands empty. These figures receive scene lighting. They do not enter the reflection or shadow-caster passes.
+
+The simulation samples tyre contact at 40 Hz. Only active histories within 205 m are copied into the published traffic state. The renderer packs the visible effects into a bounded per-slot buffer before a single instanced draw per participating camera. The same driver IDs index the directional engine voices. The race clock supplies light stages to the gantry, HUD and audio count-in. No gameplay decision relies on renderer timing or audio completion.
+
+## 038 · Classification and records
+
+A signed unwrapped distance preserves backwards travel across the seam. Every completed lap has an interpolated line-crossing timestamp. Only reaching the next full distance can award a new lap. Measured gaps use a fixed table of ten-metre gates shared by all entries. Distance is displayed when timings would be ambiguous. A finish timestamp takes precedence over station in classification. The player's finish freezes this order and shows remaining distances for any unfinished opponents.
+
+The [time-trial recorder](../src/sim/TimeTrial.cpp) stays inactive in practice and races. A race lap begins at a standing start and allows contact and recovery. Keeping the modes separate preserves the meaning of the saved personal best and its ghost.

@@ -4,6 +4,7 @@ import argparse
 import collections
 import csv
 import gzip
+import itertools
 import math
 import statistics
 import sys
@@ -28,6 +29,9 @@ LIGHT = INSET + ["light"]
 PACED = LIGHT + ["preferred_latency"]
 GROUPED = PACED + "world_draws mirror_batches inset_batches".split()
 FILTERED = GROUPED + ["wire_batches"]
+RACING = FILTERED + "race_phase race_position race_laps difficulty rivals_main rivals_rear rivals_shadow rival_triangles".split()
+GRID = RACING + "car mixed_grid full_grid rivals_reflected".split()
+GRANDSTANDS = GRID + "spectators_main spectator_triangles".split()
 OLD_PASSES = "visibility_ms probe_ms shadow_ms mirror_ms world_ms bloom_ms composite_ms".split()
 PASSES = "visibility_ms probe_ms shadow_ms mirror_ms inset_ms world_ms bloom_ms composite_ms".split()
 
@@ -45,7 +49,9 @@ def read(path):
                                     INSET, INSET + ["gpu_hz"] + PASSES, LIGHT, LIGHT + ["gpu_hz"] + PASSES,
                                     PACED, PACED + ["gpu_hz"] + PASSES,
                                     GROUPED, GROUPED + ["gpu_hz"] + PASSES,
-                                    FILTERED, FILTERED + ["gpu_hz"] + PASSES),
+                                    FILTERED, FILTERED + ["gpu_hz"] + PASSES,
+                                    RACING, RACING + ["gpu_hz"] + PASSES, GRID, GRID + ["gpu_hz"] + PASSES,
+                                    GRANDSTANDS, GRANDSTANDS + ["gpu_hz"] + PASSES),
                 "cabecera de telemetría incompatible")
         for i, row in enumerate(rows, start=1):
             require(None not in row and all(row.values()), f"fila incompleta en {i}")
@@ -68,7 +74,7 @@ def read(path):
                         (not row["ghost_mirror"] or row["mirror_batches"] > 0),
                         f"agrupación incorrecta en el fotograma {i}")
             if "length_m" in row:
-                require(row["circuit"] in (0, 1) and abs(row["length_m"]-(6213 if row["circuit"] else LENGTH)) < .02,
+                require(row["circuit"] in (0, 1, 2) and abs(row["length_m"]-(LENGTH, 6213, 7004)[int(row["circuit"])]) < .02,
                         f"circuito inválido en el fotograma {i}")
                 require(0 <= row["station_m"] <= row["length_m"] and 4 <= row["half_width_m"] <= 8,
                         f"sección de pista inválida en el fotograma {i}")
@@ -88,6 +94,30 @@ def read(path):
                     require(not row["paused"] and row["trial_phase"] == 2 and row["ghost_mode"] != 2
                             and row["turn"] == row["inset_turn"] and 0 <= row["inset_s"] <= row["turn_s"] + .001,
                             f"miniatura inválida en el fotograma {i}")
+            if "race_phase" in row:
+                cars = [row[k] for k in ("rivals_main", "rivals_rear", "rivals_shadow")]
+                require(all(k in range(6) for k in cars) and 0 <= row["rival_triangles"] <= row["triangles_all"]
+                        and bool(sum(cars)) == bool(row["rival_triangles"]), f"tráfico inválido en el fotograma {i}")
+                if "car" in row:
+                    require(row["car"] in range(3) and row["mixed_grid"] in (0, 1) and row["full_grid"] in (0, 1)
+                            and row["rivals_reflected"] in range(6) and
+                            (row["race_phase"] or not (row["rivals_reflected"] or row["mixed_grid"] or row["full_grid"])),
+                            f"parrilla inválida en el fotograma {i}")
+                if "spectators_main" in row:
+                    require(0 <= row["spectators_main"] * 24 <= row["spectator_triangles"]
+                            and row["spectator_triangles"] + row["rival_triangles"] <= row["triangles_all"]
+                            and (row["race_phase"] or row["spectator_triangles"] == 0),
+                            f"gradas inválidas en el fotograma {i}")
+                if row["race_phase"]:
+                    require(row["race_phase"] in (1, 2, 3) and row["race_laps"] in (1, 3, 5)
+                            and 1 <= row["lap"] <= row["race_laps"] and row["race_position"] in range(1, 7)
+                            and row["difficulty"] in range(3) and row["trial_phase"] == 0
+                            and not row["ghost_active"] and not row["inset_turn"]
+                            and (row["elapsed_s"] < 0) == (row["race_phase"] == 1),
+                            f"carrera inválida en el fotograma {i}")
+                else:
+                    require(not any(cars) and not row["race_laps"] and not row["race_position"],
+                            f"rivales fuera de carrera en el fotograma {i}")
             if "gpu_hz" in row:
                 require(row["gpu_hz"] > 0 and all(row.get(key, 0) >= 0 for key in PASSES)
                         and row["world_ms"] > 0 and row["composite_ms"] > 0,
@@ -253,6 +283,10 @@ def verify_matching(rows, path):
         other = next(sequence, None)
         require(other is not None, f"la referencia termina antes del envío {index}")
         if index == 1:
+            if current.get("race_phase") or other.get("race_phase"):
+                keys = keys + ["race_phase", "race_position", "race_laps", "difficulty"]
+                if "mixed_grid" in current or "mixed_grid" in other:
+                    keys += ["car", "mixed_grid"]
             require(all(key in current and key in other for key in keys),
                     "la comparación requiere dos registros con datos de contrarreloj y miniaturas")
         require(current["target_time_s"] == other["target_time_s"] == 0,
@@ -262,6 +296,27 @@ def verify_matching(rows, path):
                 raise ValueError(f"diferencia en {field}, envío {index}, {current[field]} frente a {other[field]}")
     require(next(sequence, None) is None, "la referencia contiene más envíos")
     print(f"  Mismo recorrido · {len(rows)} envíos, incluido el calentamiento · {len(keys)} campos iguales")
+
+
+def verify_race(rows):
+    """Require an uninterrupted run from the grid through the player's finish."""
+    require(rows and "race_phase" in rows[0], "faltan las fases de carrera")
+    stages = [key for key, _ in itertools.groupby(r["race_phase"] for r in rows)]
+    require(stages == [1, 2, 3], "secuencia incompleta de salida, carrera y meta")
+    for key in ("circuit", "car", "race_laps", "difficulty", "mixed_grid", "full_grid"):
+        require(all(r.get(key) == rows[0].get(key) for r in rows), f"cambio de {key} durante la carrera")
+    require(rows[0]["race_position"] == 4 and rows[0]["lap"] == 1, "parrilla de salida incorrecta")
+    require(all(not r["paused"] and not r["wrong_way"] for r in rows), "carrera en pausa o sentido contrario")
+    require(all(b["elapsed_s"] >= a["elapsed_s"] and 0 <= b["lap"] - a["lap"] <= 1
+                for a, b in zip(rows, rows[1:])), "retroceso del reloj o salto de vuelta")
+    active = [r for r in rows if r["race_phase"] == 2]
+    require(any(r["rivals_main"] for r in active), "no se dibujaron los rivales")
+    last = rows[-1]
+    require(last["lap"] == last["race_laps"] and 0 < last["best_s"] <= last["last_s"] <= last["elapsed_s"],
+            "tiempos de meta incorrectos")
+    require(all((r["elapsed_s"], r["race_position"]) == (last["elapsed_s"], last["race_position"])
+                for r in rows if r["race_phase"] == 3), "la clasificación cambió después de la meta")
+    return active
 
 
 def measure(args):
@@ -275,6 +330,12 @@ def measure(args):
     screen = any(row["target_time_s"] > 0 for row in data)
     if args.screen:
         require(screen, "la secuencia se generó fuera de pantalla")
+    if args.race:
+        active = verify_race(rows)
+        require(args.warmup < active[0]["frame"], "el calentamiento incluye la salida")
+        data = active
+        print(f'  Desde la salida hasta la meta · {rows[-1]["elapsed_s"]:.3f} s · '
+              f'P{int(rows[-1]["race_position"])}/6 · {len(active)} envíos de carrera')
     if args.controls:
         require(screen and args.warmup == 0, "--controls requiere una ventana sin calentamiento")
         verify_controls(rows)
@@ -295,7 +356,8 @@ def measure(args):
         require(all(f'{int(r["output_w"])}x{int(r["output_h"])}' == args.output for r in data),
                 "la resolución de salida cambió o no coincide")
     mode = "ventana" if screen else "fuera de pantalla"
-    print(f"{args.csv.name} · {mode} · {len(data)} envíos después de {args.warmup} iniciales")
+    selection = "en pista" if args.race else f"después de {args.warmup} iniciales"
+    print(f"{args.csv.name} · {mode} · {len(data)} envíos {selection}")
     print(f"  {dict(sizes)}")
     for key in ("msaa", "camera", "motion_blur", "bloom", "metal4fx", "thermal", "light", "preferred_latency", "world_draws"):
         if key not in rows[0]:
@@ -346,7 +408,7 @@ def measure(args):
     print(f'  Pico del proceso {maximum("footprint_mib"):.1f} MiB · Metal {maximum("metal_allocated_mib"):.1f} MiB')
     print(f'  Máximos de draw calls {int(maximum("draw_calls"))} y triángulos '
           f'{int(maximum("triangles_main"))} de vista / {int(maximum("triangles_all"))} totales')
-    route = rows[max(0, args.warmup - 1):]
+    route = rows[max(0, int(data[0]["frame"]) - 2):int(data[-1]["frame"])]
     length = route[0].get("length_m", LENGTH)
     require(all(row.get("length_m", LENGTH) == length for row in route), "cambio de pista durante la medición")
     distance = sum(math.remainder(b["station_m"] - a["station_m"], length) for a, b in zip(route, route[1:]))
@@ -362,15 +424,23 @@ def measure(args):
               f"{max(travel):.1f} mm · balanceo máx. {roll:.2f}°")
     if "trial_phase" in data[0]:
         heights = [r["road_height_m"] for r in data]
-        title = "Mount Panorama" if data[0]["circuit"] == 1 else "Bahía Clara"
+        title = ("Bahía Clara", "Mount Panorama", "Spa-Francorchamps")[int(data[0]["circuit"])]
         print(f"  {title} · {length:.2f} m · rango vertical registrado {max(heights)-min(heights):.2f} m")
         best = min((row["best_s"] for row in data if row["best_s"] > 0), default=None)
         label = f"{best:.3f} s" if best else "sin registrar"
-        print(f'  Vueltas {int(data[0]["lap"])} a {int(data[-1]["lap"])} · mejor {label}')
-        print(f'  Fantasma · {sum(int(r["ghost_active"]) for r in data)} muestras · '
-              f'{sum(int(r["ghost_draw"]) for r in data)} envíos en vista · '
-              f'{sum(int(r["ghost_mirror"]) for r in data)} en espejo')
-    if "inset_turn" in data[0]:
+        if not args.race:
+            print(f'  Vueltas {int(data[0]["lap"])} a {int(data[-1]["lap"])} · mejor {label}')
+        if data[0].get("race_phase"):
+            laps = int(data[0]["race_laps"])
+            distance_label = "1 vuelta" if laps == 1 else f"{laps} vueltas"
+            print(f'  Carrera · P{int(data[-1]["race_position"])}/6 · {distance_label} · '
+                  f'IA {int(data[0]["difficulty"])} · {statistics.fmean(r["rival_triangles"] for r in data):.0f} '
+                  'triángulos de rivales por fotograma')
+        else:
+            print(f'  Fantasma · {sum(int(r["ghost_active"]) for r in data)} muestras · '
+                  f'{sum(int(r["ghost_draw"]) for r in data)} envíos en vista · '
+                  f'{sum(int(r["ghost_mirror"]) for r in data)} en espejo')
+    if "inset_turn" in data[0] and not data[0].get("race_phase"):
         turns = [r["inset_turn"] for r in data if r["inset_turn"]]
         print(f'  Repetición en miniatura · {len(set(turns))} curvas · {len(turns)} imágenes · '
               f'{sum(int(r["inset_ghost"]) for r in data)} con envío de fantasma')
@@ -403,6 +473,7 @@ if __name__ == "__main__":
     cli.add_argument("--frames", type=int, help="Expected rows after warmup")
     cli.add_argument("--output", help="Expected output resolution, e.g. 3456x2234")
     cli.add_argument("--screen", action="store_true", help="Require presentation timestamps")
+    cli.add_argument("--race", action="store_true", help="Verify the grid, race and finish, then measure racing frames only")
     cli.add_argument("--controls", action="store_true", help="Check visible states during --smoke")
     cli.add_argument("--lap", action="store_true", help="Check lap progress and continuity")
     cli.add_argument("--trial", action="store_true", help="Check previous-lap ghost submission")

@@ -5,10 +5,10 @@
 namespace autodromo {
 enum class Key : std::uint8_t {
     up,down,left,right,reverse,handbrake,camera,lookBack,reset,pause,hud,details,mute,low,medium,high,efficient,
-    ghost,track,mode,confirm,times,replay,inset,light,count
+    ghost,track,mode,confirm,times,replay,inset,light,garage,drivers,add,erase,count
 };
 enum class Button : std::uint8_t { a,b,x,y,menu,leftShoulder,rightShoulder,up,down,left,right,count };
-enum class Panel { driving,pause,times,replay };
+enum class Panel { driving,pause,times,replay,garage };
 
 constexpr Key binding(Button button,Panel panel) {
     constexpr Key layout[][unsigned(Button::count)]={
@@ -19,6 +19,8 @@ constexpr Key binding(Button button,Panel panel) {
         {Key::handbrake,Key::times,Key::track,Key::ghost,Key::pause,Key::track,Key::count,
          Key::up,Key::down,Key::left,Key::right},
         {Key::handbrake,Key::times,Key::details,Key::ghost,Key::pause,Key::details,Key::camera,
+         Key::up,Key::down,Key::left,Key::right},
+        {Key::confirm,Key::pause,Key::times,Key::mode,Key::garage,Key::track,Key::light,
          Key::up,Key::down,Key::left,Key::right}
     };
     return layout[unsigned(panel)][unsigned(button)];

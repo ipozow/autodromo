@@ -28,3 +28,12 @@ The project retains 27 selected road segments and two elevation crops obtained D
 ## Bathurst valley reflectance
 
 Contains modified Copernicus Sentinel data 2025. See the [Copernicus legal notice](https://cds.climate.copernicus.eu/licences/ec-sentinel). Source product S2C_MSIL2A_20250930T000241_N0511_R030_T55HGD_20250930T023913.SAFE, September 30, 2025, via [Element 84 Earth Search](https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a/items/S2C_55HGD_20250930_0_L2A). The project crops and resamples bands B02, B03, B04 and B08 to derive ground reflectance and NDVI in Bathurst.cover. The game combines this layer with NSW terrain and procedural materials. Individual trees are approximate. The European Union and data providers do not endorse the adaptation.
+
+## Spa-Francorchamps and the Ardennes
+
+Includes modified geographic data from the Service public de Wallonie (SPW), Belgium, used under [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/).
+
+- Source : Service public de Wallonie (SPW) – [Orthophotos 2024](https://geoportail.wallonie.be/catalogue/a12b5915-e56e-4827-8e4c-1f774934a2b1.html) (2026-01-15). [Dataset identifier](https://geodata.wallonie.be/id/a12b5915-e56e-4827-8e4c-1f774934a2b1).
+- Source : Service public de Wallonie (SPW) – [Relief de la Wallonie - Modèle Numérique de Terrain (MNT) 2021-2022](https://geoportail.wallonie.be/catalogue/a004e570-99d6-4fe5-b83d-49b774409278.html) (2024-01-23). [Dataset identifier](https://geodata.wallonie.be/id/a004e570-99d6-4fe5-b83d-49b774409278).
+
+The project traces and smooths a road centreline, resamples bare-earth elevations, scales horizontal distances, filters terrain contours and derives a local vegetation-density estimate. The adaptations include the numerical inputs under tools/geo/spa, Spa.bht and the sky visibility in Spa.ambient. Trackside structures, barriers, widths, camber, kerbs, foliage and signs are original approximations. No SPW photograph is used as a game texture. This independent interpretation is unsuitable for navigation or real driving. Neither the data providers nor the circuit endorse the game.

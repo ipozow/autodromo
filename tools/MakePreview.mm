@@ -3,6 +3,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #include "app/DriveSound.hpp"
+#include "app/Garage.hpp"
 #include "sim/LapRun.hpp"
 #include "render/Renderer.hpp"
 #include "render/Device.hpp"
@@ -109,6 +110,12 @@ struct Movie {
 struct Shot {
     Request view;
     float gain{1};
+    // A frame may outlive the menu or the worker that produced it. Both
+    // borrowed pointers must remain valid through video and audio encoding.
+    std::unique_ptr<GarageView> menu;
+    std::unique_ptr<RivalTrails> trails;
+    std::optional<Sound> sound;
+    Shot(const Request& request,float volume):view(request),gain(volume) {}
 };
 using Reel=std::vector<Shot>;
 Request baseView(const Track& track) {
@@ -218,11 +225,124 @@ Reel panorama(const Track& track) {
     cut(184,[&](int){return sheet;});
     return result;
 }
-void record(const char* assets,const char* output,int duration) {
+Reel spaRace(const Track& track,const char* assets) {
+    Reel result;
+    result.reserve(30*fps);
+    Options selected;
+    selected.resources=assets;
+    selected.light=Light::afternoon;
+    selected.circuit=Circuit::spa;
+    selected.circuitExplicit=true;
+    selected.records=std::filesystem::temp_directory_path()/NSUUID.UUID.UUIDString.UTF8String;
+    if(!std::filesystem::create_directory(selected.records)) throw std::runtime_error("Falta la carpeta de captura");
+    struct Scratch {
+        std::filesystem::path path;
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path,ignored);
+        }
+    } scratch{selected.records};
+    Garage::prepare(selected);
+    if(!selected.driver) throw std::runtime_error("Falta el perfil temporal");
+    Garage garage(selected,track,false);
+    garage.key(Key::right);
+    Vehicle idling(track,garage.view().driver.car);
+    auto menu=[&](int frames,float orbit) {
+        for(int i=0;i<frames;++i) {
+            garage.rotate(orbit/frames);
+            auto req=baseView(track);
+            req.paused=true;
+            req.car=garage.view().driver.car;
+            req.selectedLight=selected.light;
+            req.time=float(result.size())/fps;
+            // Bring the selected car's idle in under the opening orbit.
+            float gain=saturate(req.time*3.f)*(.54f+.33f*saturate(req.time-3.5f));
+            auto& shot=result.emplace_back(req,gain);
+            shot.sound=driveSound(idling.state(),false,false,req.car);
+            shot.menu=std::make_unique<GarageView>(garage.view());
+            shot.view.garage=shot.menu.get();
+        }
+    };
+    // Use an isolated local profile and the game's own input path.
+    garage.rotate(-.051f);
+    menu(78,.102f);
+    garage.choose({GarageAction::track});
+    menu(91,0);
+    garage.key(Key::confirm);
+    garage.key(Key::mode);
+    garage.key(Key::right);
+    garage.choose({GarageAction::lapCount,1});
+    garage.key(Key::ghost);
+    menu(101,0);
+    garage.key(Key::confirm);
+    if(garage.key(Key::confirm)!=Garage::Result::drive)
+        throw std::runtime_error("No se pudo iniciar la carrera");
+    garage.apply(selected);
+    if(selected.circuit!=Circuit::spa || selected.view.car!=Car::filo ||
+       selected.session!=SessionConfig{Discipline::race,1,1,true})
+        throw std::runtime_error("Configuración inesperada desde el garaje");
+    LapRun run(track,-43,false,{},selected.view.car,0,selected.session);
+    RivalTrails traffic;
+    std::optional<Vehicle> coast;
+    auto drive=[&](int frames,Camera camera,bool hud,bool fadeIn,bool fadeOut) {
+        for(int i=0;i<frames;++i) {
+            for(int j=0;j<FixedClock::hz/fps;++j) run.step();
+            auto req=baseView(track);
+            req.camera=camera;
+            req.hud=hud;
+            req.selectedLight=selected.light;
+            req.session=selected.session;
+            req.car=run.car.model();
+            req.time=float(run.ticks)/FixedClock::hz;
+            req.pose=run.car.state();
+            req.race=run.field();
+            req.trial=run.trial.read();
+            req.trail=run.wake();
+            req.paused=req.race.complete();
+            std::snprintf(req.driver.data(),req.driver.size(),"%s",selected.driverName.c_str());
+            float envelope=(fadeIn?saturate(i/5.f):1)*(fadeOut?saturate((frames-i)/5.f):1);
+            auto& shot=result.emplace_back(req,envelope);
+            if(req.race.complete()) {
+                // Continue the engine sound over the frozen classification
+                // with a coasting copy. Race positions and times stay final.
+                if(!coast) coast.emplace(run.car);
+                for(int j=0;j<FixedClock::hz/fps;++j) coast->step({});
+                shot.sound=driveSound(coast->state(),false,false,req.car);
+                shot.gain*=square(saturate((frames-1-i)/float(2.66*fps)));
+            }
+            run.race->readTrails(traffic);
+            if(std::any_of(traffic.begin(),traffic.end(),[](auto& t){return t.has_value();})) {
+                shot.trails=std::make_unique<RivalTrails>(traffic);
+                shot.view.traffic=shot.trails.get();
+            }
+        }
+    };
+    auto seek=[&](double seconds) {
+        unsigned next=unsigned(std::lround(seconds*FixedClock::hz));
+        if(next<run.ticks) throw std::runtime_error("Se perdió el punto de corte de Spa");
+        while(run.ticks<next) run.step();
+    };
+    // All cuts follow a single forward simulation. Keep every intermediate
+    // physics step, including the intervals outside the finished edit.
+    drive(394,Camera::chase,true,false,false);
+    drive(146,Camera::front,false,false,true);
+    seek(16);
+    drive(180,Camera::chase,true,true,true);
+    seek(27.75);
+    drive(230,Camera::chase,true,true,false);
+    drive(190,Camera::cabin,true,false,true);
+    seek(211.78);
+    drive(390,Camera::chase,true,true,false);
+    if(result.size()!=30*fps || !result.back().view.race.complete() ||
+       result[26*fps].view.race.complete() || !result[28*fps].view.race.complete())
+        throw std::runtime_error("No se alcanzó la meta en la secuencia de Spa");
+    return result;
+}
+void record(const char* assets,const char* output,int duration,bool spa) {
     auto device=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
     queryDevice(device.get()).print();
-    Track track(duration?Circuit::bahia:Circuit::panorama,assets);
-    auto shots=duration?bay(track,duration):panorama(track);
+    Track track(spa?Circuit::spa:duration?Circuit::bahia:Circuit::panorama,assets);
+    auto shots=spa?spaRace(track,assets):duration?bay(track,duration):panorama(track);
     int count=int(shots.size());
     std::unique_ptr<Renderer> renderer;
     Light lighting=Light::day;
@@ -236,7 +356,7 @@ void record(const char* assets,const char* output,int duration) {
                 const auto& view=shots[i].view;
                 std::array<float,samples> left{},right{};
                 std::array<float,samples*2> interleaved{};
-                auto sound=driveSound(view);
+                auto sound=shots[i].sound.value_or(driveSound(view));
                 sound.gain*=shots[i].gain;
                 motor.render(left.data(),right.data(),samples,sound);
                 for(int j=0;j<samples;++j) {interleaved[2*j]=left[j]; interleaved[2*j+1]=right[j];}
@@ -262,18 +382,18 @@ void record(const char* assets,const char* output,int duration) {
 }
 }
 int main(int argc,char** argv) {
-    if(argc!=4) {std::fprintf(stderr,"make_preview resources salida.mp4 --panorama | segundos\n");return 1;}
+    if(argc!=4) {std::fprintf(stderr,"make_preview resources output.mp4 --panorama | --spa-race | seconds\n");return 1;}
     @autoreleasepool {
         try {
             std::string_view arg=argv[3];
             int seconds{};
-            if(arg!="--panorama") {
+            if(arg!="--panorama" && arg!="--spa-race") {
                 auto result=std::from_chars(arg.data(),arg.data()+arg.size(),seconds);
                 if(result.ec!=std::errc{} || result.ptr!=arg.end() || seconds<1 || seconds>180)
                     throw std::runtime_error("Duración esperada entre 1 y 180 s");
             }
             if(std::filesystem::exists(argv[2])) throw std::runtime_error("La salida ya existe");
-            record(argv[1],argv[2],seconds);
+            record(argv[1],argv[2],seconds,arg=="--spa-race");
             return 0;
         } catch(const std::exception& e) {std::fprintf(stderr,"Captura. %s\n",e.what());return 2;}
     }

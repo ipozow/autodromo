@@ -15,7 +15,7 @@ project = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project / "tools"))
 from grafico import plot
 from escalas import TRIAL, audit, quality, trial_check
-from medir import export_sheet, read, timing_sheet, verify_matching
+from medir import export_sheet, read, timing_sheet, verify_matching, verify_race
 
 
 class Reports(unittest.TestCase):
@@ -38,6 +38,27 @@ class Reports(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             verify_matching(self.cabin, self.source)
         self.assertIn("54 campos", output.getvalue())
+
+    def test_race_phases(self):
+        base = dict(circuit=2, car=2, race_laps=1, lap=1, difficulty=1, mixed_grid=1,
+                    full_grid=0, race_position=4, paused=False, wrong_way=False, rivals_main=2)
+        rows = [dict(base, race_phase=1, elapsed_s=-2),
+                dict(base, race_phase=2, elapsed_s=0),
+                dict(base, race_phase=2, elapsed_s=94, race_position=3),
+                dict(base, race_phase=3, elapsed_s=205, best_s=205, last_s=205, race_position=2)]
+        rows.append(dict(rows[-1]))
+        self.assertEqual(verify_race(rows), rows[1:3])
+        for index, key, value in ((0, "race_phase", 2), (0, "race_position", 5),
+                                  (1, "car", 1), (1, "mixed_grid", 0), (1, "difficulty", 0),
+                                  (2, "elapsed_s", -1), (2, "paused", True), (2, "wrong_way", True),
+                                  (3, "race_position", 3), (4, "best_s", 250)):
+            with self.subTest(index=index, field=key):
+                altered = [dict(row) for row in rows]
+                altered[index][key] = value
+                with self.assertRaises(ValueError):
+                    verify_race(altered)
+        with self.assertRaises(ValueError):
+            verify_race(rows[:3])
 
     def test_changed_signals(self):
         for channel in ("load_rl_n", "travel_rr_m", "ghost_m", "elapsed_s", "delta_s"):

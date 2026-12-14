@@ -1,5 +1,6 @@
 #include "View.hpp"
 #include "DriverRig.hpp"
+#include "GarageView.hpp"
 namespace autodromo {
 namespace {
 void frustum(FrameData& frame) {
@@ -43,6 +44,15 @@ void placeCar(FrameData& f,const Pose& p) {
     f.vehicle=vec4(center,1);
     f.forward=vec4(xz(direction(p.heading)*std::cos(p.roadPitch),std::sin(p.roadPitch)),0);
     f.brake=p.brake;
+}
+Pose atShutterOpen(const Pose& p,float shutter) {
+    Pose open=p;
+    auto forward=direction(p.heading-.5f*shutter*p.yawRate);
+    open.position-=shutter*(p.speed*forward+p.lateral*rightOf(forward));
+    open.height-=shutter*(p.speed*std::sin(p.roadPitch)+p.lateral*std::sin(p.roadRoll));
+    open.heading-=shutter*p.yawRate;
+    for(auto& wheel:open.wheels) wheel.angle-=shutter*wheel.speed;
+    return open;
 }
 // Keep a chase lens on the track side of concrete and catch fencing. Ease
 // the last metre, and gain height when a spin leaves little room to follow.
@@ -106,6 +116,27 @@ M4 reviewProjection(const Request& req,const FrameData& frame,const M4& view,flo
     return result;
 }
 void positionCamera(FrameData& f,const Request& req,const Pose& p,const Track& track,int segment) {
+    if(req.garage) {
+        GarageCanvas layout(req.width,req.height,req.touch.screen);
+        const float turn=req.garage->orbit;
+        const float blend=req.garage->transition;
+        const float angle=degrees(-53.f)+turn+blend*.19f;
+        float distance=7.65f+std::abs(blend)*.33f;
+        V3 eye{distance*std::sin(angle),1.86f,-distance*std::cos(angle)};
+        V3 look{0,.625f,0};
+        Pose parked{};
+        parked.wheels[0].steer=parked.wheels[1].steer=.105f;
+        placeCar(f,parked);
+        float aspect=float(req.width)/req.height;
+        float slope=std::max(2.49f*req.width/(layout.w*layout.scale*aspect*.622f),
+                             1.19f*req.height/(layout.h*layout.scale*.54f))/7.65f;
+        auto lens=reversePerspective(2*std::atan(slope),aspect,.1f,80.f);
+        lens.columns[2].x=1.f-2.f*(layout.x+layout.w*.647f)*layout.scale/req.width;
+        lens.columns[2].y=2.f*(layout.y+layout.h*.436f)*layout.scale/req.height-1.f;
+        f.vp=lens*lookAt(eye,look);
+        f.eyeTime=vec4(eye,0);
+        return;
+    }
     placeCar(f,p);
     V3 center=xyz(f.vehicle),forward=xyz(f.forward),right=xz(rightOf(direction(p.heading)));
     constexpr V3 up{0,1,0};
@@ -174,17 +205,12 @@ FrameData makeFrame(const Request& req,const Atmosphere& atmosphere,V3 probe,uns
     FrameData f{};
     positionCamera(f,req,p,track,segment);
     f.inverseVP=simd_inverse(f.vp);
-    if(req.motion && (!req.paused || (req.clip.turn && !req.clip.still))) {
+    if(!req.garage && req.motion && (!req.paused || (req.clip.turn && !req.clip.still))) {
         // A short, fixed exposure is independent of display cadence. Approximate
         // the twist as constant across this interval, even on a single photo.
         constexpr float shutter=1.f/144;
         f.shutterSeconds=shutter;
-        Pose open=p;
-        auto forward=direction(p.heading-.5f*shutter*p.yawRate);
-        open.position-=shutter*(p.speed*forward+p.lateral*rightOf(forward));
-        open.height-=shutter*(p.speed*std::sin(p.roadPitch)+p.lateral*std::sin(p.roadRoll));
-        open.heading-=shutter*p.yawRate;
-        for(auto& wheel:open.wheels) wheel.angle-=shutter*wheel.speed;
+        Pose open=atShutterOpen(p,shutter);
         FrameData start{};
         positionCamera(start,req,open,track,segment);
         for(unsigned i=0;i<PartCount;++i) f.shutterOpen[i]=start.vp*start.model[i];
@@ -205,18 +231,46 @@ FrameData makeFrame(const Request& req,const Atmosphere& atmosphere,V3 probe,uns
     f.probe=vec4(probe,1);
     f.inCabin=req.camera==Camera::cabin;
     f.speedKmh=p.kmh();
-    f.revFraction=p.rpm/Vehicle::redline;
+    f.revFraction=p.rpm/spec(req.car).redline;
     f.gear=p.gear;
     f.heave=p.heave;
     f.timing=V4{float(std::lround(req.trial.elapsed*1000.)),float(req.trial.lap),
                 req.trial.phase==TrialPhase::timed?1.f:0.f,float(std::lround(req.trial.last*1000.))};
-    f.photometry=V4{atmosphere.exposure,1,1,1};
+    f.photometry=V4{req.garage?.31f:atmosphere.exposure,1,1,1};
     f.comparison=V4{float(std::lround(req.trial.delta*1000.)),
                     float(std::lround(req.trial.reference*1000.)),float(req.trial.sector+1),
                     float(unsigned(req.trial.phase))};
+    static_assert(rivals==RivalCapacity);
+    if(req.race.active()) {
+        auto& entry=req.race.entries[0];
+        f.race={float(req.race.seconds),float(req.race.position),float(req.race.laps),1};
+        f.timing={float(std::lround(1000*std::max(0.,req.race.seconds))),float(entry.lap),
+                  req.race.countdown()?0.f:1.f,float(std::lround(entry.last*1000))};
+        for(unsigned i=0;i<rivals;++i) {
+            auto& pose=req.race.opponents[i];
+            auto dir=direction(pose.heading);
+            f.traffic[i]={pose.position.x,pose.position.y,dir.x,dir.y};
+        }
+    }
     f.sizes=V4{float(internalW),float(internalH),float(req.width),float(req.height)};
     frustum(f);
     return f;
+}
+void placeRival(FrameData& out,const FrameData& camera,const Pose& pose,unsigned id,Car car) {
+    out=camera;
+    placeCar(out,pose);
+    out.inCabin=0;
+    out.heave=pose.heave;
+    out.speedKmh=pose.kmh();
+    out.gear=pose.gear;
+    out.revFraction=pose.rpm/spec(car).redline;
+    unsigned rgb=entrants[id].paint;
+    V3 c=V3{float((rgb>>16)&255),float((rgb>>8)&255),float(rgb&255)}/255.f;
+    out.livery=vec4(c*(c*(c*.305306f+.682171f)+.012523f),float(entrants[id].number));
+    if(camera.shutterSeconds>0) {
+        placeParts(out.shutterOpen,atShutterOpen(pose,camera.shutterSeconds));
+        for(auto& m:out.shutterOpen) m=camera.shutterOpen[Static]*m;
+    }
 }
 FrameData mirrorFrame(const FrameData& main) {
     FrameData f=main;
@@ -224,6 +278,7 @@ FrameData mirrorFrame(const FrameData& main) {
     const auto eye=xyz(main.vehicle)+back*(main.inCabin?1.45f:.22f)+V3{0,1.13f,0};
     f.eyeTime=vec4(eye,main.eyeTime.w);
     f.inCabin=0;
+    f.shutterSeconds=0;
     f.sizes=V4{mirrorWidth,mirrorHeight,mirrorWidth,mirrorHeight};
     float aperture=main.inCabin?.32f:.169f;
     f.vp=reversePerspective(2.f*std::atan(aperture),float(mirrorWidth)/mirrorHeight,.1f,14500.f)*lookAt(eye,eye+back);

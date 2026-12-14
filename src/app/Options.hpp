@@ -4,6 +4,9 @@
 namespace autodromo {
 struct Options {
     Request view;
+    DriverID driver{};
+    std::string driverName;
+    bool profiles{},startInGarage{},carExplicit{},circuitExplicit{};
     std::filesystem::path resources,capture,csv,records;
     Circuit circuit{Circuit::panorama};
     Light light{Light::day};
@@ -13,8 +16,9 @@ struct Options {
     unsigned review{};
     double cursor{};
     bool completed{};
-    bool timed{true},follow{};
-    bool offscreen{},smoke{},trialSmoke{},sessionSmoke{},scripted{},help{},fullscreen{},panel{},explicitSize{};
+    SessionConfig session{};
+    bool follow{};
+    bool offscreen{},smoke{},trialSmoke{},sessionSmoke{},garageSmoke{},scripted{},help{},fullscreen{},panel{},explicitSize{};
     float startDistance{-43}, leadSeconds{};
 };
 Options arguments(int argc,char** argv);

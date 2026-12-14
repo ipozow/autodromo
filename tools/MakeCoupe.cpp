@@ -1,4 +1,5 @@
-// Source of the original Bruma S6 model. All dimensions in metres.
+// Shared cabin and running gear, and the original Bruma S6 body. Dimensions in metres.
+#include "Bodywork.hpp"
 #include "world/Mesh.hpp"
 #include "BakeOcclusion.hpp"
 #include "sim/Vehicle.hpp"
@@ -148,6 +149,8 @@ void coachwork(Builder& m) {
                    V3{side*.853f*width(z),upper(.853f,z)+.003f,z},.038f,.015f,graphite);
         }
     }
+}
+void greenhouse(Builder& m) {
     // Glazed greenhouse, separate pillars and roof.
     sealsAndWipers(m);
     m.patch(24,18,[](float u,float v){
@@ -343,10 +346,11 @@ void tailSection(Builder& m) {
     }
 }
 
-void wheels(Builder& m) {
+void wheels(Builder& m,Car model) {
     for(int i=0;i<4;++i) {
         float s=i%2==0?-1.f:1.f;
         Part part=Part(FrontLeft+i);
+        auto first=m.mesh.vertices.size();
         SurfaceStyle tire{Rubber,0x222327,part}, alloy{Rim,0x636368,part};
         SurfaceStyle cut{Polished,0xADB1B3,part}, disk{Rotor,0xAAA6A1,part};
         V3 axis=s*axisX;
@@ -365,13 +369,49 @@ void wheels(Builder& m) {
         m.ring(offset(t+.021f),axis,.262f,.003f,cut,56,5);
         m.tube(offset(t+.003f),offset(t+.006f),.182f,disk,48);
         m.ring(offset(t+.007f),axis,.177f,.004f,cut,48,4);
+        m.tube(offset(t+.0065f),offset(t+.009f),.094f,{Rim,0x373C43,part},40);
+        m.ring(offset(t+.0092f),axis,.088f,.0031f,cut,40,4);
         m.tube(offset(t+.01f),offset(t+.036f),.066f,alloy,28);
         m.tube(offset(t+.035f),offset(t+.039f),.035f,cut,24);
-        for(int j=0;j<10;++j) {
-            float angle=j*tau/10;
+        m.tube(offset(t+.039f),offset(t+.041f),.031f,{Matte,0x171B23,part},24);
+        for(float k:{-1.f,0.f,1.f}) {
+            V3 a=offset(t+.042f)+V3{0,-.011f,s*k*.011f-.005f*s};
+            m.beam(a,a+V3{0,.022f,.01f*s},.0066f,.0026f,cut,axis);
+        }
+        // Wheel coordinates in metres stay attached to the unsprung part.
+        // This gives tread, wall moulding and disc holes the correct spin.
+        for(auto n=first;n<m.mesh.vertices.size();++n) {
+            auto& v=m.mesh.vertices[n];
+            auto mat=v.tag&65535;
+            if(mat!=Rotor && mat!=Rubber) continue;
+            v.u=v.y-center.y;
+            v.v=s*(v.z-center.z);
+        }
+        int spokes=model==Car::bruma?10:model==Car::cala?5:7;
+        if(model==Car::cala) alloy.color=0xBECAD8;
+        if(model==Car::filo) alloy.color=0x53535A;
+        for(int j=0;j<spokes;++j) {
+            float angle=j*tau/spokes;
             auto radial=[&](float a,float r0,float radius) {
                 return offset(t+r0)+V3{0,std::cos(a),std::sin(a)}*radius;
             };
+            if(model==Car::cala) {
+                auto p=[&](float a,float r){return radial(angle+a,.028f-.019f*r/.25f,r);};
+                m.quad(p(-.43f,.052f),p(.43f,.052f),p(.095f,.252f),p(-.146f,.252f),alloy,axis);
+                m.beam(p(-.015f,.054f),p(-.032f,.249f),.035f,.023f,cut,axis);
+                m.tube(radial(angle,.035f,.042f),radial(angle,.047f,.042f),.0085f,shadow,9);
+                continue;
+            }
+            if(model==Car::filo) {
+                for(float a:{-1.f,1.f}) {
+                    auto p=radial(angle+.115f*a,.041f,.056f);
+                    auto q=radial(angle+.205f*a+.059f,.012f,.254f);
+                    m.beam(p,q,.019f,.028f,alloy,axis);
+                    m.beam(p+axis*.011f,q+axis*.011f,.005f,.006f,cut,axis);
+                }
+                m.tube(radial(angle,.041f,.037f),radial(angle,.046f,.037f),.006f,graphite,7);
+                continue;
+            }
             V3 inner=radial(angle,.019f,.051f),elbow=radial(angle-.055f,.032f,.151f);
             m.beam(inner,elbow,.028f,.03f,alloy,axis);
             for(float spread:{.04f,-.149f}) {
@@ -382,7 +422,7 @@ void wheels(Builder& m) {
             if(j%2==0) m.tube(radial(angle,.036f,.05f),radial(angle,.046f,.05f),.0075f,cut,7);
         }
         Part hub=Part(HubFrontLeft+i);
-        SurfaceStyle caliper{Brake,0xD74516,hub};
+        SurfaceStyle caliper{Brake,model==Car::filo?0xF5B515u:0xD74516u,hub};
         V3 mount=offset(t+.012f)+V3{0,.012f,.158f};
         m.box(mount,V3{.017f,.124f,.073f},caliper);
         for(float dir:{-1.f,1.f}) {
@@ -629,15 +669,45 @@ void interior(Builder& m) {
 }
 }
 int main(int argc, char** argv) {
-    if(argc!=2) return 1;
+    if(argc<2 || argc>3) return 1;
+    Car design=Car::bruma;
+    if(argc==3) {
+        auto found=std::find_if(cars.begin(),cars.end(),[&](Car c){return std::string_view(argv[2])==spec(c).id;});
+        if(found==cars.end()) return 1;
+        design=*found;
+    }
     try {
         Builder model;
-        windows(model); coachwork(model); nose(model); tailSection(model); wheels(model);
+        windows(model);
+        if(design==Car::bruma) {
+            coachwork(model);
+            greenhouse(model);
+            nose(model);
+            tailSection(model);
+        } else {
+            // Raise the Cala's greenhouse from its belt line. The wheel hubs,
+            // instrument panel and articulated driver keep their own frames.
+            greenhouse(model);
+            if(design==Car::cala) for(auto& v:model.mesh.vertices) {
+                if(v.y>.76f) {
+                    v.y=.76f+(v.y-.76f)*1.205f;
+                    auto n=unit(V3{v.nx,v.ny/1.205f,v.nz});
+                    v.nx=n.x;v.ny=n.y;v.nz=n.z;
+                }
+            }
+            buildSkin(model,design);
+        }
+        wheels(model,design);
         model.mesh.cabinFirst=U32(model.mesh.indices.size());
         interior(model);
         makeDriver(model);
         // Round off the fascia returns. Use the inverse transpose of the bend for normals.
         for(auto& v:model.mesh.vertices) {
+            if(design!=Car::bruma) {
+                auto mat=v.tag&65535;
+                if((mat==Paint || mat==Seat) && (v.rgb==enamel.color || v.rgb==0xB95928 ||
+                   v.rgb==0xFF6A22 || v.rgb==0xFF6125 || v.rgb==0xDE723E)) v.rgb=paintColor(design);
+            }
             if((v.tag>>16)!=Body) continue;
             float amount=saturate((std::abs(v.z)-1.86f)/.28f);
             float side=saturate((std::abs(v.x)-.65f)/.265f);
@@ -650,7 +720,7 @@ int main(int argc, char** argv) {
         }
         bakeOcclusion(model.mesh);
         model.mesh.save(argv[1]);
-        std::printf("Bruma S6 | %zu vertices | %u exterior | %zu total triangles\n",
+        std::printf("%s | %zu vertices | %u exterior | %zu total triangles\n",spec(design).name,
                     model.mesh.vertices.size(),model.mesh.cabinFirst/3,model.mesh.indices.size()/3);
     } catch(const std::exception& e) {
         std::fprintf(stderr,"%s\n",e.what()); return 2;

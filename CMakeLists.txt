@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.27)
 set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "Only Apple Silicon")
 set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "Metal 4")
-project(Autodromo VERSION 0.2.0 LANGUAGES CXX OBJCXX)
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"
+project(Autodromo VERSION 0.4.0 LANGUAGES CXX OBJCXX)
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|iOS)$" OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"
     OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 26.0 OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  message(FATAL_ERROR "Autódromo requires macOS 26+, arm64 and Clang")
+  message(FATAL_ERROR "Autódromo requires macOS 26+ or iOS 26+, arm64 and Clang")
 endif()
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
@@ -15,13 +15,16 @@ set(CMAKE_OBJCXX_EXTENSIONS NO)
 set(CMAKE_XCODE_ATTRIBUTE_CLANG_CXX_LANGUAGE_STANDARD "c++23")
 set(CMAKE_XCODE_GENERATE_SCHEME ON)
 add_compile_options(-Wall -Wextra -Wpedantic -Wshadow -Werror=return-type)
+include(cmake/Engine.cmake)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  include(cmake/iPhone.cmake)
+  return()
+endif()
+
+target_sources(game PRIVATE src/app/Offscreen.cpp src/app/Options.cpp)
+set_property(SOURCE src/app/Options.cpp APPEND PROPERTY COMPILE_DEFINITIONS "AUTODROMO_VERSION=\"${PROJECT_VERSION}\"")
 include(CTest)
 
-add_library(apple_gpu STATIC src/render/Device.cpp)
-target_include_directories(apple_gpu PUBLIC src)
-target_include_directories(apple_gpu SYSTEM PUBLIC third_party/metal-cpp)
-target_link_libraries(apple_gpu PUBLIC "-framework Foundation" "-framework QuartzCore"
-    "-framework Metal" "-framework MetalFX")
 add_executable(gpu_probe tools/gpu_probe.cpp)
 target_link_libraries(gpu_probe PRIVATE apple_gpu)
 if(BUILD_TESTING)
@@ -29,10 +32,10 @@ if(BUILD_TESTING)
   set_tests_properties(metal4.device PROPERTIES LABELS gpu)
 endif()
 
-add_library(dynamics STATIC src/sim/Track.cpp src/sim/MountPanorama.cpp src/sim/Vehicle.cpp
-    src/sim/Suspension.cpp src/sim/TimeTrial.cpp)
-target_include_directories(dynamics PUBLIC src)
 if(BUILD_TESTING)
+  add_executable(phone_tests tests/phone_tests.cpp)
+  target_include_directories(phone_tests PRIVATE src)
+  add_test(NAME input.phone COMMAND phone_tests)
   add_executable(sim_tests tests/sim_tests.cpp)
   target_link_libraries(sim_tests PRIVATE dynamics)
   add_test(NAME dynamics.drive COMMAND sim_tests)
@@ -56,25 +59,39 @@ if(BUILD_TESTING)
   add_test(NAME dynamics.trial COMMAND trial_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 endif()
 
-add_library(motor_audio STATIC src/audio/Synth.cpp src/audio/Output.cpp)
-target_include_directories(motor_audio PUBLIC src)
-target_link_libraries(motor_audio PUBLIC "-framework AudioToolbox" "-framework CoreAudio" "-framework AudioUnit")
 if(BUILD_TESTING)
+  add_executable(race_tests tests/race_tests.cpp)
+  target_link_libraries(race_tests PRIVATE dynamics)
+  add_test(NAME dynamics.race COMMAND race_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  add_executable(spa_tests tests/spa_tests.cpp)
+  target_link_libraries(spa_tests PRIVATE dynamics)
+  add_test(NAME dynamics.spa COMMAND spa_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  add_executable(records_tests tests/records_tests.cpp)
+  target_link_libraries(records_tests PRIVATE dynamics)
+  add_test(NAME dynamics.records COMMAND records_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  add_executable(fleet_tests tests/fleet_tests.cpp)
+  target_link_libraries(fleet_tests PRIVATE dynamics motor_audio)
+  add_test(NAME dynamics.fleet COMMAND fleet_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
   add_executable(audio_tests tests/audio_tests.cpp)
   target_link_libraries(audio_tests PRIVATE motor_audio)
   add_test(NAME audio.synthesis COMMAND audio_tests)
 endif()
 
-add_library(mesh STATIC src/world/Mesh.cpp)
-target_include_directories(mesh PUBLIC src)
 
-add_executable(make_coupe tools/MakeCoupe.cpp tools/MakeDriver.cpp tools/BakeOcclusion.cpp)
+add_executable(make_coupe tools/MakeCoupe.cpp tools/Bodywork.cpp tools/MakeDriver.cpp tools/BakeOcclusion.cpp)
+target_compile_options(make_coupe PRIVATE -O3)
 target_link_libraries(make_coupe PRIVATE mesh dynamics)
 set(GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${GENERATED}")
 set(COUPE "${GENERATED}/Bruma.admesh")
-add_custom_command(OUTPUT "${COUPE}" COMMAND make_coupe "${COUPE}" DEPENDS make_coupe VERBATIM)
-add_custom_target(car_asset ALL DEPENDS "${COUPE}")
+set(CAR_ASSETS)
+foreach(model Cala Bruma Filo)
+  string(TOLOWER "${model}" car_key)
+  set(asset "${GENERATED}/${model}.admesh")
+  add_custom_command(OUTPUT "${asset}" COMMAND make_coupe "${asset}" "${car_key}" DEPENDS make_coupe VERBATIM)
+  list(APPEND CAR_ASSETS "${asset}")
+endforeach()
+add_custom_target(car_asset ALL DEPENDS ${CAR_ASSETS})
 add_executable(make_icon tools/MakeIcon.cpp)
 target_link_libraries(make_icon PRIVATE "-framework CoreGraphics" "-framework ImageIO" "-framework CoreFoundation")
 set(ICON "${GENERATED}/Autodromo.icns")
@@ -84,9 +101,6 @@ add_custom_command(OUTPUT "${ICON}"
     DEPENDS make_icon VERBATIM)
 add_custom_target(icon_asset ALL DEPENDS "${ICON}")
 
-add_library(scenery STATIC src/world/Foliage.cpp src/world/Textures.cpp src/world/Scenery.cpp
-  src/world/Atmosphere.cpp src/world/Specular.cpp src/world/Ambient.cpp src/world/Bathurst.cpp src/world/BathurstLand.cpp src/world/MountDetails.cpp)
-target_link_libraries(scenery PUBLIC mesh dynamics "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO")
 
 add_executable(make_ambient tools/MakeAmbient.cpp tools/BakeOcclusion.cpp)
 target_link_libraries(make_ambient PRIVATE scenery)
@@ -96,12 +110,20 @@ set(AMBIENT "${GENERATED}/Bathurst.ambient")
 add_custom_command(OUTPUT "${AMBIENT}"
     COMMAND make_ambient "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${AMBIENT}"
     DEPENDS make_ambient assets/MountPanorama.bht assets/Bathurst.cover VERBATIM)
-add_custom_target(track_asset ALL DEPENDS "${AMBIENT}")
+set(SPA_AMBIENT "${GENERATED}/Spa.ambient")
+add_custom_command(OUTPUT "${SPA_AMBIENT}"
+    COMMAND make_ambient "${CMAKE_CURRENT_SOURCE_DIR}/assets" "${SPA_AMBIENT}" spa
+    DEPENDS make_ambient assets/Spa.bht VERBATIM)
+add_custom_target(track_asset ALL DEPENDS "${AMBIENT}" "${SPA_AMBIENT}")
 
 if(BUILD_TESTING)
   add_executable(terrain_tests tests/terrain_tests.cpp)
   target_link_libraries(terrain_tests PRIVATE scenery)
   add_test(NAME world.terrain COMMAND terrain_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  add_executable(rival_geometry_tests tests/rival_geometry_tests.cpp)
+  target_link_libraries(rival_geometry_tests PRIVATE mesh dynamics)
+  add_dependencies(rival_geometry_tests car_asset)
+  add_test(NAME world.rival_geometry COMMAND rival_geometry_tests "${GENERATED}")
   add_executable(mesh_tests tests/mesh_tests.cpp)
   add_executable(rig_tests tests/rig_tests.cpp)
   target_link_libraries(rig_tests PRIVATE mesh)
@@ -119,11 +141,9 @@ add_custom_command(OUTPUT "${METALLIB}"
         "-I${CMAKE_CURRENT_SOURCE_DIR}/src" -c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/Race.metal" -o "${AIR}"
     COMMAND "${XCRUN}" --sdk macosx metallib "${AIR}" -o "${METALLIB}"
     BYPRODUCTS "${AIR}"
-    DEPENDS shaders/Race.metal src/render/Frame.h src/render/Materials.h src/render/Irradiance.h VERBATIM)
+    DEPENDS shaders/Race.metal shaders/Studio.h src/render/Frame.h src/render/Materials.h src/render/Irradiance.h VERBATIM)
 add_custom_target(race_shaders ALL DEPENDS "${METALLIB}")
 
-add_library(visuals STATIC src/render/Renderer.cpp src/render/Pipelines.cpp src/render/Capture.cpp src/render/Hud.cpp src/render/Metrics.cpp src/render/View.cpp)
-target_link_libraries(visuals PUBLIC scenery apple_gpu "-framework CoreText" "-framework CoreGraphics" "-framework ImageIO")
 
 if(BUILD_TESTING)
   add_executable(specular_tests tests/specular_tests.cpp)
@@ -135,6 +155,25 @@ if(BUILD_TESTING)
   add_executable(camera_tests tests/camera_tests.cpp)
   target_link_libraries(camera_tests PRIVATE visuals)
   add_test(NAME world.cameras COMMAND camera_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+  add_executable(garage_gpu_tests tests/garage_gpu_tests.cpp)
+  target_link_libraries(garage_gpu_tests PRIVATE game)
+  add_dependencies(garage_gpu_tests car_asset race_shaders track_asset)
+  add_test(NAME metal4.garage COMMAND garage_gpu_tests "${GENERATED}")
+  set_tests_properties(metal4.garage PROPERTIES LABELS gpu TIMEOUT 150 RESOURCE_LOCK gpu
+    ENVIRONMENT "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1")
+  add_executable(race_gpu_tests tests/race_gpu_tests.cpp)
+  target_link_libraries(race_gpu_tests PRIVATE visuals)
+  add_dependencies(race_gpu_tests car_asset race_shaders track_asset)
+  add_test(NAME metal4.race COMMAND race_gpu_tests "${GENERATED}")
+  set_tests_properties(metal4.race PROPERTIES LABELS gpu TIMEOUT 150 RESOURCE_LOCK gpu
+    ENVIRONMENT "MTL_DEBUG_LAYER=1;MTL_SHADER_VALIDATION=1"
+    FAIL_REGULAR_EXPRESSION "validation failed;Validation Error;Shader Validation Error;failed assertion"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/validation")
+  add_executable(phone_gpu_tests tests/phone_gpu_tests.cpp)
+  target_link_libraries(phone_gpu_tests PRIVATE visuals)
+  add_dependencies(phone_gpu_tests car_asset race_shaders track_asset)
+  add_test(NAME metal4.phone COMMAND phone_gpu_tests "${GENERATED}")
+  set_tests_properties(metal4.phone PROPERTIES LABELS gpu TIMEOUT 150 RESOURCE_LOCK gpu)
   add_executable(gpu_tests tests/gpu_tests.cpp)
   target_link_libraries(gpu_tests PRIVATE visuals)
   add_dependencies(gpu_tests car_asset race_shaders)
@@ -161,15 +200,15 @@ if(BUILD_TESTING)
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/validation")
 endif()
 
-target_sources(dynamics PRIVATE src/sim/Simulation.cpp)
 if(BUILD_TESTING)
   add_executable(worker_tests tests/worker_tests.cpp)
   target_link_libraries(worker_tests PRIVATE dynamics)
   add_test(NAME dynamics.worker COMMAND worker_tests)
 endif()
-add_library(game STATIC src/app/Drive.cpp src/app/Offscreen.cpp src/app/Options.cpp)
-target_link_libraries(game PUBLIC visuals motor_audio)
 if(BUILD_TESTING)
+  add_executable(garage_tests tests/garage_tests.cpp)
+  target_link_libraries(garage_tests PRIVATE game)
+  add_test(NAME input.garage COMMAND garage_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
   add_executable(telemetry_tests tests/telemetry_tests.cpp)
   target_link_libraries(telemetry_tests PRIVATE game)
   add_test(NAME diagnostics.telemetry COMMAND telemetry_tests)
@@ -183,31 +222,17 @@ if(BUILD_TESTING)
   add_dependencies(session_tests car_asset race_shaders track_asset)
   add_test(NAME input.session COMMAND session_tests "${GENERATED}")
   set_tests_properties(input.session PROPERTIES LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ENVIRONMENT "MTL_DEBUG_LAYER=0")
+  add_test(NAME world.spa_samples COMMAND /usr/bin/shasum -a 256 --check SHA256SUMS)
+  set_tests_properties(world.spa_samples PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools/geo/spa")
   add_test(NAME world.integrity COMMAND /usr/bin/shasum -a 256 --check SHA256SUMS)
   set_tests_properties(world.integrity PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 endif()
 
-set(TEXTURES
-    assets/MountPanorama.bht
-    assets/Bathurst.cover
-    assets/rock_face_diff_1k.jpg
-    assets/rock_face_nor_gl_1k.jpg
-    assets/concrete_wall_005_diff_1k.jpg
-    assets/aerial_asphalt_01_diff_1k.jpg
-    assets/aerial_grass_rock_diff_1k.jpg
-    assets/asphalt_track_diff_1k.jpg
-    assets/asphalt_track_nor_gl_1k.jpg
-    assets/asphalt_track_rough_1k.jpg
-    assets/gravel_concrete_diff_1k.jpg
-    assets/kloofendal_38d_partly_cloudy_puresky_2k.hdr
-    assets/qwantani_late_afternoon_puresky_2k.hdr
-    assets/lonely_road_afternoon_puresky_2k.hdr
-    assets/sandy_gravel_diff_1k.jpg)
 foreach(resource IN LISTS TEXTURES)
   get_filename_component(filename "${resource}" NAME)
   configure_file("${resource}" "${GENERATED}/${filename}" COPYONLY)
 endforeach()
-set(RESOURCES ${TEXTURES} LICENSE NOTICE assets/NOTICE.md "${AMBIENT}" "${COUPE}" "${METALLIB}" "${ICON}" third_party/metal-cpp/LICENSE.txt)
+set(RESOURCES ${TEXTURES} LICENSE NOTICE assets/NOTICE.md "${AMBIENT}" "${SPA_AMBIENT}" ${CAR_ASSETS} "${METALLIB}" "${ICON}" third_party/metal-cpp/LICENSE.txt)
 set_source_files_properties(${RESOURCES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 add_executable(Autodromo MACOSX_BUNDLE src/app/Main.mm ${RESOURCES})
 add_dependencies(Autodromo race_shaders car_asset icon_asset track_asset)
@@ -227,8 +252,12 @@ set_target_properties(Autodromo PROPERTIES
     XCODE_ATTRIBUTE_CODE_SIGN_STYLE Manual)
 if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
   foreach(item IN LISTS RESOURCES)
-    get_filename_component(resource_path "${item}" ABSOLUTE)
-    set_property(TARGET Autodromo APPEND PROPERTY LINK_DEPENDS "${resource_path}")
+    # In parallel Makefile builds the bundle copy and linker are siblings.
+    # Signing the link result must wait for the copied resource, even if its
+    # source was generated before linking started.
+    get_filename_component(resource_name "${item}" NAME)
+    set_property(TARGET Autodromo APPEND PROPERTY LINK_DEPENDS
+        "$<TARGET_BUNDLE_CONTENT_DIR:Autodromo>/Resources/${resource_name}")
   endforeach()
   set_property(TARGET Autodromo APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in")
   add_custom_command(TARGET Autodromo POST_BUILD
@@ -246,7 +275,7 @@ target_link_libraries(compare_scale PRIVATE visuals)
 add_executable(make_preview EXCLUDE_FROM_ALL tools/MakePreview.mm)
 add_dependencies(make_preview race_shaders car_asset track_asset)
 target_compile_options(make_preview PRIVATE -fobjc-arc)
-target_link_libraries(make_preview PRIVATE visuals motor_audio "-framework AVFoundation"
+target_link_libraries(make_preview PRIVATE game "-framework AVFoundation"
     "-framework CoreMedia" "-framework CoreVideo" "-framework AVFAudio")
 
 # Off-line social trailer. No editorial code or extra frameworks in the app.

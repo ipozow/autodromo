@@ -18,9 +18,9 @@ inline constexpr MTL::PixelFormat motionFormat=MTL::PixelFormatRG8Snorm;
 struct Pipelines {
     Owned<MTL4::Compiler> compiler;
     Owned<MTL::Library> library;
-    Owned<MTL::RenderPipelineState> shadow,reflection,world,sky,resolve,present,hud;
+    Owned<MTL::RenderPipelineState> shadow,reflection,world,sky,resolve,present,hud,studio,cyclorama,studioGlass;
     Owned<MTL::RenderPipelineState> worldMotion,skyMotion,resolveMotion;
-    Owned<MTL::RenderPipelineState> coupe[2],deck[2];
+    Owned<MTL::RenderPipelineState> coupe[2],deck[2],crowd[2];
     Owned<MTL::RenderPipelineState> ghostDepth[2],ghostColor[2],windows[2],masked[2],wire[2],trails[2];
     Owned<MTL::ComputePipelineState> visibility,gather,convolve,highlights,bloomX,bloomY;
     Owned<MTL::DepthStencilState> depthWrite,sceneWrite,sceneRead,frontSurface;

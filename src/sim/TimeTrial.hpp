@@ -1,5 +1,6 @@
 #pragma once
 #include "TireTrail.hpp"
+#include "Records.hpp"
 #include "Trackside.hpp"
 #include <optional>
 
@@ -7,7 +8,6 @@ namespace autodromo {
 enum class TrialPhase : unsigned { practice, approach, timed, invalid };
 enum class RecordStatus : unsigned { memory, saving, saved, failed };
 enum class GhostMode : unsigned { previous, best, hidden };
-using CornerTimes=std::array<double,32>;
 // Live, entry-aligned replay after a turn. "offset" is relative to each
 // recording's first crossing of that corner's entry, not to the lap clock.
 struct CornerInset {
@@ -64,7 +64,10 @@ struct TurnReplay {
 // snapshot with the two interpolated poses and the corresponding timing data.
 class TimeTrial {
 public:
-    explicit TimeTrial(const Track&,bool enabled=true,std::filesystem::path records={});
+    explicit TimeTrial(const Track&,bool enabled=true,std::filesystem::path records={},
+                       DriverID driver=0,Car model=Car::bruma);
+    static void importLegacy(const Track&,const std::filesystem::path&,RecordBook&);
+    void flush();
     ~TimeTrial();
     TimeTrial(const TimeTrial&)=delete;
     TimeTrial& operator=(const TimeTrial&)=delete;

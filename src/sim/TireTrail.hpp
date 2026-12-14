@@ -23,6 +23,7 @@ public:
         if(w.surface==Surface::kerb) return 0;
         return motion*load*saturate((w.slip-.68f)/.29f);
     }
+    bool active() const {return active_!=0;}
     void clear() {head_=size_=active_=0;}
     void push(const Pose& p,const Track& track,int hint) {
         auto& mark=marks_[head_];

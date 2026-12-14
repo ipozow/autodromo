@@ -145,9 +145,50 @@ vertex Raster meshVertex(uint id [[vertex_id]],device const Vertex* vertices [[b
                       .499f-(v.uv.y-.54f)*((1.f/6.f-.002f)/.48f));
     }
     float3 albedo=v.tag==Road ? float3((v.rgb>>16)&255,(v.rgb>>8)&255,v.rgb&255)/255.f:unpackColor(v.rgb);
+    if(frame.livery.w>0.f && ((v.tag&65535)==Paint || (v.tag&65535)==Deck)) {
+        albedo=frame.livery.xyz;
+        finish=local.xz;
+    }
     Raster result={frame.vp*p,p.xyz,n,v.uv,finish,half4(half3(albedo),ao),v.tag&65535};
     if(node==Helmet && frame.inCabin) result.clip=float4(0,0,-1,1);
     if(writesMotion) result.opened=frame.shutterOpen[node]*local;
+    return result;
+}
+
+// One mesh per level of detail and one read-only seat record per spectator.
+// A seated pose faces local +Z. Articulate the head and forearm independently
+// of the rest of the body. The far mesh omits arms and the cap bill.
+vertex Raster spectatorVertex(uint id [[vertex_id]],uint index [[instance_id]],
+                              device const Vertex* vertices [[buffer(0)]],
+                              constant FrameData& frame [[buffer(1)]],
+                              device const Spectator* seats [[buffer(3)]]) {
+    Vertex v=vertices[id];
+    Spectator fan=seats[index];
+    float3 local=v.position,n=v.normal;
+    float phase=fan.facing.z,time=frame.eyeTime.w;
+    float amount=abs(fan.facing.w);
+    if(v.uv.y>.5f) {
+        if(v.uv.y>1.5f && fan.facing.w<0) local.z-=.122f;
+        float nod=sin(phase+time*(1.3f+amount))*.045f;
+        local.z+=nod;
+        local.x+=.021f*cos(phase+time*1.6f);
+    }
+    if(v.uv.x>0.f) {
+        // Bend the elbow to bring the hands towards the chest. The
+        // shoulders stay fixed to the torso and the arm lengths stay fixed.
+        float angle=amount*(1.08f+.45f*sin(time*6.f+phase));
+        float2x2 turn=float2x2(float2(cos(angle),-sin(angle)),float2(sin(angle),cos(angle)));
+        float2 elbow=float2(.205f,.129f);
+        local.yz=elbow+turn*(local.yz-elbow);
+        n.yz=turn*n.yz;
+    }
+    float3 forward=float3(fan.facing.x,0,fan.facing.y);
+    float3x3 basis=float3x3(float3(forward.z,0,-forward.x),float3(0,1,0),forward);
+    float4 world=float4(fan.seat.xyz+basis*(local*fan.seat.w),1.f);
+    float3 albedo=unpackColor(fan.palette[v.rgb]);
+    float shade=.72f-.52f*saturate(1.53f*local.y);
+    Raster result={frame.vp*world,world.xyz,basis*n,float2(0),float2(0),half4(half3(albedo),half(shade)),Matte};
+    if(writesMotion) result.opened=frame.shutterOpen[Static]*world;
     return result;
 }
 
@@ -330,7 +371,14 @@ vertex CubeVertex probeVertex(uint id [[vertex_id]], uint face [[instance_id]],
                                device const Vertex* vertices [[buffer(0)]],
                                constant FrameData& f [[buffer(1)]]) {
     Vertex v=vertices[id];
-    float3 d=vertexPoint(v,f)-f.probe.xyz;
+    uint node=v.tag>>16,mat=v.tag&65535u;
+    float3 d=vertexPoint(v,f);
+    float3 n=float3(v.normal);
+    if(node!=Static) {
+        d=(f.model[node]*float4(d,1)).xyz;
+        n=(f.model[node]*float4(n,0)).xyz;
+    }
+    d-=f.probe.xyz;
     float3 p;
     switch(face) {
         case 0: p=float3(-d.z,d.y,d.x);break;
@@ -340,16 +388,23 @@ vertex CubeVertex probeVertex(uint id [[vertex_id]], uint face [[instance_id]],
         case 4: p=float3(d.x,d.y,d.z);break;
         default:p=float3(-d.x,d.y,-d.z);break;
     }
-    float3 irradiance=f.sky.rgb+f.direct.rgb*saturate(dot(float3(v.normal),f.sun.xyz));
     // The road carries line and wear parameters in place of a colour.
-    float3 color=(v.tag==Road?float3(.073f,.071f,.075f):unpackColor(v.rgb))*irradiance/pi;
-    if(v.tag==BuildingGlass) color+=.09f;
+    float3 surface=mat==Road?float3(.073f,.071f,.075f):unpackColor(v.rgb);
+    if(node!=Static && (mat==Paint || mat==Deck)) surface=f.livery.rgb;
+    float3 irradiance=f.sky.rgb*(1.f-.78f*float(v.rgb>>24)/255.f)+f.direct.rgb*saturate(dot(n,f.sun.xyz));
+    float3 color=surface*irradiance/pi;
+    if(mat==BuildingGlass) color+=.09f;
+    if(node!=Static) {
+        if(mat==RearLight || mat==StopLight)
+            color+=float3(1.f,.013f,.001f)*((mat==RearLight?.31f:0.f)+(f.brake>.08f?1.7f:0.f));
+        if(mat==HeadLight) color+=float3(.72f,.83f,.97f);
+    }
     if(f.probe.w==0) {
         float haze=exp(-length(d)*mix(.00053f,.000224f,f.sun.w));
         color=mix(f.sky.rgb*float3(.47f,.61f,.73f),color,haze);
-        return {float4(p.xy,p.z*1.0006f-8.f,p.z),face,half3(color),v.tag,v.uv};
+        return {float4(p.xy,p.z*1.0006f-8.f,p.z),face,half3(color),mat,v.uv};
     }
-    return {float4(p.xy,p.z*1.0005f-.05f,p.z),face,half3(color),v.tag,v.uv};
+    return {float4(p.xy,p.z*1.0005f-.05f,p.z),face,half3(color),mat,v.uv};
 }
 fragment half4 probeFragment(CubeVertex in [[stage_in]],texture2d<half> trees [[texture(11)]]) {
     if(in.mat==Wire || ((in.mat==Leaves || in.mat==Bough) && !leafMask(in.uv,trees))) discard_fragment();
@@ -370,20 +425,29 @@ float sunlight(float3 pos,float3 n,constant FrameData& f,depth2d<float> depth,de
     float edge=max(abs(q.x),abs(q.y));
     float coarse=edge>.835f?distantLight(pos,n,f,atlas):1.f;
     if(edge>=1.f || q.z<=0.f || q.z>=1.f) return coarse;
-    float shade=0;
-    float texel=1.f/depth.get_width();
+    float size=float(depth.get_width());
+    float texel=1.f/size;
     // Evaluate depth on the same tangent plane at each tap. At grazing
     // incidence reusing the centre depth prints the shadow texels on the road.
     // lightVP maps normal.xy to 1/radius; the texture's Y axis is reversed.
     float2 nLight=(f.lightVP*float4(n,0)).xy;
     float2 slope=nLight*float2(1,-1)*(2.f*float(SunRadius)*float(SunRadius)*texel/float(SunDepth))
                 / max(.071f,dot(f.sun.xyz,n));
-    for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
-        float2 tap=float2(x,y);
-        float z=q.z-.00010f+dot(tap,slope);
-        shade+=depth.sample_compare(shadowSampler,uv+tap*texel,z);
-    }
-    return mix(shade/9.f,coarse,smoothstep(.835f,.995f,edge));
+    // Three linear comparisons per axis give weights [1-t, 1, 1, t].
+    // Pair neighbouring texels and ask the hardware to interpolate their
+    // ratio. Four comparisons cover the original 4x4 footprint. Apply
+    // receiver plane correction at each new weighted sample location.
+    float2 t=fract(uv*size-.5f);
+    float2 w0=2.f-t,w1=1.f+t;
+    float2 lo=1.f/w0-1.f-t,hi=1.f+t/w1-t;
+    float2 a=uv+lo*texel,b=uv+hi*texel;
+    float2 nearZ=lo*slope,farZ=hi*slope;
+    float z=q.z-.00010f;
+    float upper=w0.x*depth.sample_compare(shadowSampler,a,z+nearZ.x+nearZ.y)
+               +w1.x*depth.sample_compare(shadowSampler,float2(b.x,a.y),z+farZ.x+nearZ.y);
+    float lower=w0.x*depth.sample_compare(shadowSampler,float2(a.x,b.y),z+nearZ.x+farZ.y)
+               +w1.x*depth.sample_compare(shadowSampler,b,z+farZ.x+farZ.y);
+    return mix((upper*w0.y+lower*w1.y)/9.f,coarse,smoothstep(.835f,.995f,edge));
 }
 float3 fresnel(float3 f0,float cosine) { return f0+(1.f-f0)*powr(1.f-saturate(cosine),5.f); }
 float ggx(float ndh,float ndl,float ndv,float roughness,float variance) {
@@ -425,6 +489,13 @@ fragment half4 wireFragment(Raster in [[stage_in]],constant FrameData& f [[buffe
 }
 float3 reflected(float3 dir,constant FrameData& f,texture2d<half> sky,texturecube<half> probe,
                  texturecube<half> mountains,bool farOnly,float lod) {
+    // The cube is centred on the player. Mask directions that would
+    // project a competitor back onto its own glazing or paint.
+    if(f.livery.w>0.f) {
+        float3 local=f.vehicle.xyz-f.probe.xyz;
+        float t=dot(dir,local);
+        farOnly=farOnly || (t>0.f && length_squared(local)-t*t<8.41f);
+    }
     half4 sample=farOnly?half4(0):probe.sample(cubeTex,dir,level(lod));
     half4 terrain=mountains.sample(cubeTex,dir,level(lod));
     float3 background=float3(terrain.rgb)+dome(dir,f,sky)*(1.f-float(terrain.a));
@@ -565,7 +636,7 @@ float3 lapDisplay(float2 uv,constant FrameData& f,texture2d<half> face) {
     float3 black=float3(.0013f,.0032f,.0048f);
     uint phase=uint(f.comparison.w),lap=uint(f.timing.y);
     uint value=uint(f.timing.x);
-    if(phase==0) value=uint(fmod(max(0.f,f.eyeTime.w),3600.f)*1000.f);
+    if(phase==0 && !f.race.w) value=uint(fmod(max(0.f,f.eyeTime.w),3600.f)*1000.f);
     float3 color=black;
     float2 p=uv;
     float2 dx=dfdx(uv),dy=dfdy(uv);
@@ -597,6 +668,12 @@ float3 lapDisplay(float2 uv,constant FrameData& f,texture2d<half> face) {
                           value/100%10,value/10%10,value%10};
             glyph=chars[col];
         }
+    } else if(f.race.w>0) {
+        // Race position and field size replace the ghost delta.
+        float2 q=(uv-float2(.5f,.834f))/float2(.053f,-.102f);
+        float division=1.f-smoothstep(.046f,.19f,abs(q.x-q.y*.43f));
+        color+=mint*(digit(q+float2(1.67f,0),uint(f.race.y))+division*.54f+
+                     digit(q-float2(1.67f,0),uint(RivalCapacity+1)));
     } else if(phase==2 && f.comparison.y>0) {
         int diff=int(f.comparison.x);
         uint t=uint(abs(diff));
@@ -625,6 +702,29 @@ float3 lapDisplay(float2 uv,constant FrameData& f,texture2d<half> face) {
         color+=float(face.sample(branches,at,gradient2d(dx*scale*.77f,dy*scale*.77f)).r)*tint;
     }
     return color;
+}
+// Wheels carry their rest coordinates in metres. Mask high frequencies
+// as the projected footprint approaches the diameter of a drilled hole.
+float wheelFinish(float2 xy,bool rotor) {
+    float radius=length(xy);
+    float pixel=max(fwidth(radius),.0001f);
+    float resolved=1.f-smoothstep(.006f,.024f,pixel);
+    float angle=atan2(xy.y,xy.x+.000001f);
+    if(rotor) {
+        float ring=round(clamp((radius-.108f)/.015f,0.f,4.f));
+        float stepRadius=.108f+.015f*ring;
+        float t=angle*(17.f/tau)+ring*.212f;
+        float2 d=float2(radius-stepRadius,(fract(t+.5f)-.5f)*stepRadius*(tau/17.f));
+        float perforation=1.f-smoothstep(.0015f,.0052f+pixel*.13f,length(d));
+        float steel=cos(radius*2412.f)*(.146f*(1.f-smoothstep(.00045f,.0023f,pixel)));
+        float inner=1.f-smoothstep(.089f,.109f,radius);
+        return (.75f-.38f*inner+steel-.63f*perforation*resolved);
+    }
+    float stamp=abs(radius-.291f);
+    float bars=1.f-smoothstep(.28f,.46f,abs(fract(angle*(42.f/tau)+.5f)-.5f));
+    float arcs=bars*(1.f-smoothstep(.006f,.011f,stamp));
+    float ribs=1.f-smoothstep(.0003f,.0026f,abs(stamp-.015f));
+    return 1.f+resolved*(.51f*ribs+.218f*arcs);
 }
 float letterCoverage(texture2d<half> sheet,float2 uv) {
     // At grazing angles a long strip covers many more texels along its
@@ -699,9 +799,9 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
                               texture2d<half> lcd [[texture(19)]],
                               texture2d<half> response [[texture(20)]]) {
     uint mat=in.material;
-    if(vehicleSurface && usesCoverage && mat==Deck) {
+    if(vehicleSurface && mat==Deck) {
         float2 local=in.materialPoint;
-        if(local.y>-.64f && local.y<1.345f && abs(local.x)<.735f) discard_fragment();
+        if(usesCoverage && local.y>-.64f && local.y<1.345f && abs(local.x)<.735f) discard_fragment();
         mat=Paint;
     }
     if(vehicleSurface && mat==LapDisplay) return outputColor(half4(half3(lapDisplay(in.uv,f,lcd)),1),float2(0),float4(0),f);
@@ -762,10 +862,12 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
         base*=1.f-deposits;
         // Launch marks behind staggered grid boxes. This is part of the road
         // material and adds no overlapping polygons in the depth buffer.
-        if(f.sun.w>.5f && uv.y>6070.f) {
-            float box=(6213.f-8.3f-uv.y)/5.61f;
-            float distance=(ceil(box+.19f)-box)*5.61f;
-            float center=fract(ceil(box+.19f)*.5f)>.25f?3.4f:-3.4f;
+        bool ardennes=f.sun.w>.5f && f.sun.w<.9f;
+        if(f.sun.w>.5f && uv.y>(ardennes?6848.f:6070.f)) {
+            float gridStep=ardennes?7.25f:5.61f;
+            float box=((ardennes?7004.f:6213.f)-8.3f-uv.y)/gridStep;
+            float distance=(ceil(box+.19f)-box)*gridStep;
+            float center=(fract(ceil(box+.19f)*.5f)>.25f?1.f:-1.f)*(ardennes?2.65f:3.4f);
             float stripe=abs(abs(uv.x-center+.08f*(grooves.g-.5f))-.825f);
             float tire=(1.f-smoothstep(.065f,.166f+width,stripe))*min(1.f,.25f/width);
             float falloff=smoothstep(.31f,1.36f,distance)*(1.f-smoothstep(1.46f,4.48f,distance));
@@ -875,19 +977,44 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
         }
         if(mat==Gravel) base=float3(stones.sample(wrapTex,uv/2.8f).rgb)*.75f;
         if(mat==Concrete) base=float3(concrete.sample(wrapTex,uv/2.f).rgb)*1.16f;
-        if(mat==Grass) base=float3(ground.sample(wrapTex,coords/13.7f).rgb)*.91f;
-        if(mat==Grass) base*=mix(float3(.39f,.6f,.37f),float3(1.19f,1.f,.66f),saturate(farTex.g*2.9f-.87f));
+        if(mat==Grass && f.sun.w>.5f && f.sun.w<.9f) {
+            float3 blades=float3(ground.sample(wrapTex,coords/13.7f).rgb);
+            base*=.39f+blades*float3(1.96f,2.18f,2.3f);
+            base*=.79f+.32f*nearTex.g;
+        } else if(mat==Grass) {
+            base=float3(ground.sample(wrapTex,coords/13.7f).rgb)*.91f;
+            base*=mix(float3(.39f,.6f,.37f),float3(1.19f,1.f,.66f),saturate(farTex.g*2.9f-.87f));
+        }
         n=normalize(n+float3(nearTex.r-.5f,0,nearTex.b-.5f)*(mat==Concrete?.09f:.42f));
         rough=.89f;
     } else if(vehicleSurface && mat==Paint) {
         float3 grain=float3(noise.sample(wrapTex,in.materialPoint*1.53f).rbg)-.5f;
         float angle=saturate(dot(n,V));
-        // A warm metallic base changes hue at grazing angles. The clear
-        // dielectric film below retains its own unperturbed specular normal.
-        base*=mix(float3(.45f,.31f,.56f),float3(1.065f,.89f,.79f),sqrt(angle));
+        // Pigment-dependent flake tint under a neutral clear film. Preserve
+        // the S6's warm reflectance while keeping the R4's blue highlights.
+        if(f.livery.w>0) {
+            float x=in.materialPoint.x;
+            float width=max(.001f,fwidth(x));
+            float stripe=abs(x-(f.livery.w<40.f?-.41f:.41f));
+            float line=1.f-smoothstep(.056f,.063f+width,stripe);
+            line+=1.f-smoothstep(.008f,.011f+width,abs(stripe-.092f));
+            float visibility=1.f-smoothstep(.024f,.094f,width);
+            base=mix(base,base.g>.48f?float3(.019f,.024f,.04f):float3(.77f,.82f,.88f),
+                     saturate(line)*visibility*.94f);
+        }
+        float cold=smoothstep(.01f,.23f,base.b-base.r);
+        float3 edge=mix(float3(.45f,.31f,.56f),float3(.36f,.49f,.64f),cold);
+        float3 face=mix(float3(1.065f,.89f,.79f),float3(.81f,.987f,1.044f),cold);
+        base*=mix(edge,face,sqrt(angle));
         base*=1.f+.26f*grain.r+.079f*grain.b;
         rough=.258f+.051f*grain.g;
         metal=.46f+.19f*grain.r;
+    } else if(vehicleSurface && mat==Glass) {
+        // Only the index-reduced opponents reach this path. Full models
+        // still use the separate transmissive layer and physical cabin.
+        base=float3(.0019f,.0031f,.0042f);
+        rough=.116f;
+        metal=.07f;
     } else if(vehicleSurface?mat==Mirror:mat==BuildingGlass) {
         rough=mat==BuildingGlass?.135f:.066f;
         if (mat==Mirror) metal=.98f;
@@ -896,6 +1023,7 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
         float grain=float(noise.sample(wrapTex,in.materialPoint*1.36f).r)-.5f;
         base*=1.f+.34f*grain;
         if(mat==Cockpit) occlusion=.69f;
+        if(mat==Rubber) base*=wheelFinish(in.uv,false);
         if(mat==Carbon) {
             float2 weave=float2(in.materialPoint.x+in.materialPoint.y,
                                 in.materialPoint.x-in.materialPoint.y)*137.f;
@@ -933,6 +1061,7 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
         rough=.53f;
         metal=.38f;
     } else if(vehicleSurface && mat==Rotor) {
+        base*=wheelFinish(in.uv,true);
         rough=.43f;
         metal=.64f;
     } else if(vehicleSurface && mat==Brake) {
@@ -942,7 +1071,11 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
         rough=mat==Polished?.158f:.35f; metal=.85f;
     } else if(!vehicleSurface && mat==Lamp) {
         rough=.24f;
-        if(base.g>base.r && base.g>.13f) emission=float3(.041f,1.91f,.493f);
+        bool held=f.race.w>0 && f.race.x<0;
+        if(uv.x<.5f) {
+            if(held) base=float3(.006f,.012f,.008f);
+            else emission=float3(.041f,1.91f,.493f);
+        } else if(held && round(uv.x)<=4.f+floor(f.race.x)) emission=float3(3.1f,.042f,.004f);
     } else if(!vehicleSurface && mat==PitNumber) {
         uint number=uint(uv.x);
         float2 p=float2(4.53f*fract(uv.x),2.76f*uv.y-1.38f);
@@ -958,12 +1091,25 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
     } else if(!vehicleSurface && mat==Flag) {
         n=normalize(cross(dfdy(in.p),dfdx(in.p)));
         if(dot(n,V)<0) n=-n;
+        if(f.sun.w>.5f && f.sun.w<.9f) {
+            float edge=max(.0001f,.5f*fwidth(uv.x));
+            base=mix(float3(.009f),float3(.965f,.69f,.006f),smoothstep(1.f/3-edge,1.f/3+edge,uv.x));
+            base=mix(base,float3(.68f,.013f,.047f),smoothstep(2.f/3-edge,2.f/3+edge,uv.x));
+        }
         emission=base*(.09f+.1f*abs(dot(n,L)));
     } else if(vehicleSurface?mat==Plate:(mat==Banner || mat==Sign)) {
         float2 textUV=mat==Sign?uv:(mat==Banner?uv*float2(1,1.f/6.f):float2(.27f+.46f*uv.x,(1.f+uv.y)/6.f));
         float ink=letterCoverage(banner,textUV);
         base=mix(base,float3(.94f),ink);
-        if(mat==Plate) emission=ink*.14f;
+        if(mat==Plate) {
+            if(f.livery.w>0) {
+                float2 point=(uv-.5f)*float2(7.f,-2.8f);
+                uint number=uint(f.livery.w);
+                ink=digit(point+float2(1.03f,0),number/10)+digit(point-float2(1.03f,0),number%10);
+                base=mix(float3(.008f),float3(.94f),ink);
+            }
+            emission=ink*.14f;
+        }
     } else if(!vehicleSurface && usesCoverage && (mat==Leaves || mat==Bough)) {
         float4 crown=float4(trees.sample(branches,uv));
         coverage=smoothstep(.07f,.77f,crown.a);
@@ -1009,6 +1155,17 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
         float2 local=float2(dot(offset,float2(-f.forward.z,f.forward.x)),dot(offset,f.forward.xz));
         float2 outside=max(abs(local)-float2(.82f,1.86f),float2(0));
         occlusion*=1-.83f*exp(-dot(outside,outside)*6.8f)*saturate(1-f.heave*1.4f);
+        if(f.race.w>0) {
+            for(uint i=0;i<RivalCapacity;++i) {
+                float4 car=f.traffic[i];
+                float2 delta=in.p.xz-car.xy;
+                if(dot(delta,delta)<15.f) {
+                    float2 pos=float2(dot(delta,float2(-car.w,car.z)),dot(delta,car.zw));
+                    float2 beyond=max(abs(pos)-float2(.82f,1.86f),float2(0));
+                    occlusion*=1.f-.82f*exp(-dot(beyond,beyond)*6.8f);
+                }
+            }
+        }
     }
     float3 H=normalize(L+V);
     float nl=saturate(dot(n,L)),nv=max(.022f,dot(n,V)),nh=saturate(dot(n,H)),vh=saturate(dot(V,H));
@@ -1026,7 +1183,7 @@ fragment Shaded surfaceFragment(Raster in [[stage_in]],
     // The scenery uses a sky/ground approximation. The car uses the local
     // irradiance field and directional GGX albedo integrated for each finish.
     bool reflective=vehicleSurface?
-        (mat==Paint || mat==Mirror || mat==Polished || mat==Rim || mat==Carbon || mat==Rotor):
+        (mat==Paint || mat==Glass || mat==Mirror || mat==Polished || mat==Rim || mat==Carbon || mat==Rotor):
         (mat==BuildingGlass || mat==Water);
     float3 indirect,environmentFactor;
     if(vehicleSurface) {
@@ -1193,3 +1350,5 @@ fragment half4 overlayFragment(UIOut in [[stage_in]],constant FrameData& f [[buf
     }
     return c;
 }
+
+#include "Studio.h"

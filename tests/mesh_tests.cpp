@@ -26,51 +26,54 @@ bool matchesShader(unsigned material,bool vehicle) {
 }
 int main(int argc,char** argv) {
     CHECK(argc==4);
-    auto model=assetJob([&]{return Mesh::load(argv[1]);});
+    auto folder=std::filesystem::path(argv[1]).parent_path();
     auto sky=assetJob([]{return buildAtmosphere();});
     auto noise=assetJob([]{return buildNoise();});
-    Mesh car=model.get();
-    CHECK(car.cabinFirst>0 && car.cabinFirst<car.indices.size() && car.cabinFirst%3==0);
-    unsigned screens=0;
-    for(unsigned i=0;i<car.indices.size();++i) {
-        const auto& v=car.vertices[car.indices[i]];
-        if((v.tag&65535)==Screen || (v.tag>>16)==Steering) {
-            CHECK(i>=car.cabinFirst);
-            ++screens;
+    for(const auto* name:{"Cala.admesh","Bruma.admesh","Filo.admesh"}) {
+        Mesh car=Mesh::load(folder/name);
+        CHECK(car.cabinFirst>0 && car.cabinFirst<car.indices.size() && car.cabinFirst%3==0);
+        unsigned screens=0;
+        for(unsigned i=0;i<car.indices.size();++i) {
+            const auto& v=car.vertices[car.indices[i]];
+            if((v.tag&65535)==Screen || (v.tag>>16)==Steering) {
+                CHECK(i>=car.cabinFirst);
+                ++screens;
+            }
         }
+        CHECK(screens>100);
+        U32 original=car.cabinFirst;
+        for(U32 invalid:{original+1,U32(car.indices.size()+3)}) {
+            car.cabinFirst=invalid;
+            bool bad=false;
+            try {car.validate();} catch(const std::runtime_error&) {bad=true;}
+            CHECK(bad);
+        }
+        car.cabinFirst=original;
+        std::array<unsigned,PartCount> parts{};
+        unsigned bright=0,occluded=0;
+        for(auto& v:car.vertices) {
+            CHECK(matchesShader(v.tag&65535,true));
+            ++parts[v.tag>>16];
+            unsigned ao=v.rgb>>24;
+            bright+=ao<10;
+            occluded+=ao>188;
+            if((v.tag&65535)==Screen || (v.tag&65535)==RearLight) CHECK(ao==0);
+        }
+        CHECK(bright>2000 && occluded>2000);
+        for(unsigned i=Body;i<PartCount;++i) CHECK(parts[i]>100);
+        auto deck=splitCoverage(car,car.glassCount,car.cabinFirst-car.glassCount);
+        CHECK(deck>car.glassCount && deck<car.cabinFirst);
+        for(U32 i=0;i<car.indices.size();++i)
+            CHECK(needsCoverage(car.vertices[car.indices[i]].tag)==(i>=deck && i<car.cabinFirst));
+        std::printf("%s | %zu triangles\n",name,car.indices.size()/3);
+        car.indices[1]=U32(car.vertices.size());
+        bool rejected=false;
+        try { car.validate(); } catch(const std::exception&) { rejected=true; }
+        CHECK(rejected);
     }
-    CHECK(screens>100);
-    U32 original=car.cabinFirst;
-    for(U32 invalid:{original+1,U32(car.indices.size()+3)}) {
-        car.cabinFirst=invalid;
-        bool bad=false;
-        try {car.validate();} catch(const std::runtime_error&) {bad=true;}
-        CHECK(bad);
-    }
-    car.cabinFirst=original;
-    std::array<unsigned,PartCount> parts{};
-    unsigned bright=0,occluded=0;
-    for(auto& v:car.vertices) {
-        CHECK(matchesShader(v.tag&65535,true));
-        ++parts[v.tag>>16];
-        unsigned ao=v.rgb>>24;
-        bright+=ao<10;
-        occluded+=ao>188;
-        if((v.tag&65535)==Screen || (v.tag&65535)==RearLight) CHECK(ao==0);
-    }
-    CHECK(bright>2000 && occluded>2000);
-    for(unsigned i=Body;i<PartCount;++i) CHECK(parts[i]>100);
-    auto deck=splitCoverage(car,car.glassCount,car.cabinFirst-car.glassCount);
-    CHECK(deck>car.glassCount && deck<car.cabinFirst);
-    for(U32 i=0;i<car.indices.size();++i)
-        CHECK(needsCoverage(car.vertices[car.indices[i]].tag)==(i>=deck && i<car.cabinFirst));
-    car.indices[1]=U32(car.vertices.size());
-    bool rejected=false;
-    try { car.validate(); } catch(const std::exception&) { rejected=true; }
-    CHECK(rejected);
-    auto tmp=std::filesystem::path(argv[1]).parent_path()/"truncated.test";
+    auto tmp=folder/"truncated.test";
     std::ofstream(tmp) << "ADMESH";
-    rejected=false;
+    bool rejected=false;
     try { (void)Mesh::load(tmp); } catch(const std::exception&) { rejected=true; }
     std::filesystem::remove(tmp);
     CHECK(rejected);
@@ -89,12 +92,41 @@ int main(int argc,char** argv) {
     }
     auto maps=RoadTextures::load(argv[2]);
     CHECK(maps.channels[0].size()==1024*1024);
-    for(auto layout:{Circuit::bahia,Circuit::panorama}) {
+    CrowdMesh fans;
+    fans.mesh.validate();
+    U32 cursor=0;
+    for(auto level:fans.level) {
+        CHECK(level.first==cursor && level.count>=72 && level.count%3==0);
+        cursor+=level.count;
+    }
+    CHECK(cursor==fans.mesh.indices.size() && fans.level[0].count>fans.level[1].count &&
+          fans.level[1].count>fans.level[2].count);
+    for(auto& point:fans.mesh.vertices) CHECK(point.rgb<4);
+    for(auto layout:circuits) {
         Track road(layout,argv[2]);
         auto scene=buildScenery(road,argv[2]);
         scene.mesh.validate();
         for(auto& v:scene.mesh.vertices) CHECK(v.tag<MaterialCount && matchesShader(v.tag,false));
         CHECK(scene.ridgeIndices>0);
+        auto& crowd=scene.audience;
+        CHECK(road.elevated()==!crowd.blocks.empty());
+        U32 occupied=0;
+        for(auto& section:crowd.blocks) {
+            CHECK(section.first==occupied && section.count && occupied+section.count<=crowd.seats.size());
+            for(U32 k=0;k<section.count;++k) {
+                auto& fan=crowd.seats[occupied+k];
+                CHECK(simd_distance(xyz(fan.seat),xyz(section.bounds))+1<section.bounds.w);
+                CHECK(fan.seat.w>.8f && fan.seat.w<1.15f && std::abs(fan.facing.w)<1);
+                CHECK(std::abs(std::hypot(fan.facing.x,fan.facing.y)-1)<.001f);
+            }
+            occupied+=section.count;
+        }
+        CHECK(occupied==crowd.seats.size());
+        std::printf("%s | %u spectators in %zu blocks\n",road.name(),occupied,crowd.blocks.size());
+        if(road.spa()) {
+            CHECK(scene.reflectance.empty() && occupied>6000);
+            loadAmbient(folder/belgianAmbient,scene.mesh);
+        }
         if(road.mountain()) {
             CHECK(road.stations().size()==WallSteps && road.length()==float(WallLength));
             CHECK(scene.reflectance.size()==fieldWidth*fieldHeight);
@@ -126,8 +158,8 @@ int main(int argc,char** argv) {
             for(auto& side:stencil) for(unsigned bits:side) CHECK(bits==0 || bits==15);
             CHECK(walls>1000 && light>12000 && shade>100);
         }
-        std::printf("World %zu triangles | %zu batches | car %zu triangles\n",
-                     scene.mesh.indices.size()/3,scene.batches.size(),car.indices.size()/3);
+        std::printf("World %zu triangles | %zu batches\n",
+                     scene.mesh.indices.size()/3,scene.batches.size());
         U32 total=0;
         for(const auto& b:scene.batches) {
             CHECK(b.first==total && b.count%3==0 && b.count>0 && b.maxDistance>b.minDistance);

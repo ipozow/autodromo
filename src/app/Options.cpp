@@ -17,7 +17,7 @@ template<class T>T number(std::string_view text,T lo,T hi) {
 Options arguments(int argc,char** argv) {
     Options o;
     o.view.width=1920;o.view.height=1080;
-    bool specifiedWarmup=false,specifiedCamera=false,specifiedCursor=false;
+    bool raceSettings=false,specifiedWarmup=false,specifiedCamera=false,specifiedCursor=false;
     for(int i=1;i<argc;++i) {
         std::string_view arg=argv[i];
         auto next=[&]() -> std::string_view {
@@ -51,22 +51,45 @@ Options arguments(int argc,char** argv) {
             o.samples=number<unsigned>(next(),1,4);
             if(o.samples==3) throw std::runtime_error("Muestras válidas: 1, 2, 4");
         }
-        else if(arg=="--light") {
+        else if(arg=="--car") {
+            auto id=next();
+            auto car=std::find_if(cars.begin(),cars.end(),[&](Car c){return id==spec(c).id;});
+            if(car==cars.end()) throw std::runtime_error("Usa --car cala, bruma o filo");
+            o.view.car=*car;
+            o.carExplicit=true;
+        } else if(arg=="--light") {
             auto key=next();
             if(key=="day") o.light=Light::day;
             else if(key=="afternoon") o.light=Light::afternoon;
             else if(key=="sunset") o.light=Light::sunset;
             else throw std::runtime_error("Usa --light day, afternoon o sunset");
         } else if(arg=="--track") {
+            o.circuitExplicit=true;
             auto name=next();
             if(name=="panorama") o.circuit=Circuit::panorama;
             else if(name=="bahia") o.circuit=Circuit::bahia;
+            else if(name=="spa") o.circuit=Circuit::spa;
             else throw std::runtime_error("Circuito desconocido");
         }
-        else if(arg=="--start") o.startDistance=number<float>(next(),-6213,6213);
+        else if(arg=="--start") o.startDistance=number<float>(next(),-7004,7004);
         else if(arg=="--lap") o.lap=number<unsigned>(next(),1,5);
-        else if(arg=="--practice") o.timed=false;
+        else if(arg=="--practice" || arg=="--race") {
+            if(o.session.mode!=Discipline::timeTrial) throw std::runtime_error("Elige una sola modalidad");
+            o.session.mode=arg=="--race"?Discipline::race:Discipline::practice;
+        }
+        else if(arg=="--mixed-grid") {
+            raceSettings=o.session.mixed=true;
+        }
+        else if(arg=="--laps") {
+            o.session.laps=number<unsigned>(next(),1,5);
+            if(o.session.laps%2==0) throw std::runtime_error("Usa --laps 1, 3 o 5");
+            raceSettings=true;
+        } else if(arg=="--difficulty") {
+            o.session.level=number<unsigned>(next(),0,2);
+            raceSettings=true;
+        }
         else if(arg=="--session-smoke") o.sessionSmoke=true;
+        else if(arg=="--garage-smoke") o.garageSmoke=true;
         else if(arg=="--no-inset") o.view.autoReplay=false;
         else if(arg=="--ghost") {
             auto mode=next();
@@ -90,6 +113,7 @@ Options arguments(int argc,char** argv) {
         else if(arg=="--no-hints") o.view.hints=false;
         else if(arg=="--no-hud") o.view.hud=false;
         else if(arg=="--no-fx") o.view.useFX=false;
+        else if(arg=="--full-grid") o.view.fullGrid=true;
         else if(arg=="--profile-gpu") o.view.profileGPU=true;
         else if(arg=="--blur") o.view.motion=true;
         else if(arg=="--no-bloom") o.view.bloom=false;
@@ -103,14 +127,23 @@ Options arguments(int argc,char** argv) {
         else if(arg=="-NSDocumentRevisionsDebugMode" || arg=="-ApplePersistenceIgnoreState") (void)next();
         else throw std::runtime_error("Opción desconocida: "+std::string(arg));
     }
+    if(raceSettings && !o.session.racing()) throw std::runtime_error("Usa --race con --laps, --difficulty o --mixed-grid");
+    if(o.session.racing() && (o.startDistance!=-43 || o.smoke))
+        throw std::runtime_error("Las carreras salen en la parrilla");
     if(!o.capture.empty()) {
         if(o.frames && !o.offscreen) throw std::runtime_error("--capture requiere una ejecución fuera de pantalla");
         o.offscreen=true;
         if(!o.frames) o.frames=1;
     }
+    if(o.garageSmoke) {
+        if(o.sessionSmoke || o.frames || o.trialSmoke || o.offscreen || o.lap || o.follow ||
+           o.carExplicit || o.circuitExplicit || o.leadSeconds || !o.session.timed())
+            throw std::runtime_error("--garage-smoke requiere una sesión de garaje independiente");
+        o.view.muted=true;
+    }
     if(o.sessionSmoke) {
         if(o.frames || o.offscreen || specifiedWarmup || o.smoke || o.trialSmoke || o.lap || o.follow ||
-            !o.timed || o.circuit!=Circuit::panorama || o.leadSeconds || specifiedCamera)
+            !o.session.timed() || o.circuit!=Circuit::panorama || o.leadSeconds || specifiedCamera)
             throw std::runtime_error("--session-smoke requiere su propia sesión de Mount Panorama");
         o.view.muted=true;
         o.light=Light::day;
@@ -119,7 +152,7 @@ Options arguments(int argc,char** argv) {
         o.ghost=GhostMode::previous;
     }
     if(o.trialSmoke) {
-        if(o.frames || o.offscreen || specifiedWarmup || o.smoke || !o.timed || o.circuit!=Circuit::panorama)
+        if(o.frames || o.offscreen || specifiedWarmup || o.smoke || !o.session.timed() || o.circuit!=Circuit::panorama)
             throw std::runtime_error("--trial-smoke requiere una prueba independiente de Mount Panorama");
         o.scripted=true;
         o.frames=170;
@@ -135,14 +168,15 @@ Options arguments(int argc,char** argv) {
     if(o.offscreen && o.latency>0) throw std::runtime_error("--latency requiere una ventana");
     if(o.offscreen && o.fullscreen) throw std::runtime_error("--fullscreen requiere una ventana");
     if(specifiedWarmup && !o.scripted) throw std::runtime_error("--warmup requiere un benchmark");
+    if(o.view.fullGrid && (!o.offscreen || !o.session.racing())) throw std::runtime_error("--full-grid requiere una prueba fuera de pantalla con --race");
     if(o.view.profileGPU && o.csv.empty()) throw std::runtime_error("--profile-gpu requiere --csv");
     if(!o.csv.empty() && !o.frames) throw std::runtime_error("--csv requiere una ejecución con número finito de fotogramas");
     if(!o.offscreen && !o.scripted && o.leadSeconds>0) throw std::runtime_error("--at requiere una medición o captura");
-    if(o.lap && (!o.timed || (!o.offscreen && !o.scripted)))
+    if(o.lap && (!o.session.timed() || (!o.offscreen && !o.scripted)))
         throw std::runtime_error("--lap requiere una contrarreloj en una medición o captura");
-    if(o.follow && (!o.timed || o.lap==1 || (!o.offscreen && !o.scripted)))
+    if(o.follow && (!o.session.timed() || o.lap==1 || (!o.offscreen && !o.scripted)))
         throw std::runtime_error("--follow requiere contrarreloj de prueba desde la parrilla o desde --lap 2 o superior");
-    if((o.view.sheet || o.review) && (o.capture.empty() || o.scripted || !o.timed || (o.view.sheet && o.review)))
+    if((o.view.sheet || o.review) && (o.capture.empty() || o.scripted || !o.session.timed() || (o.view.sheet && o.review)))
         throw std::runtime_error("Usa --times o --review con una captura de contrarreloj sin benchmark");
     if(!o.review && (specifiedCursor || o.view.camera==Camera::trackside))
         throw std::runtime_error("--cursor y la cámara trackside requieren --review");
@@ -153,10 +187,16 @@ Options arguments(int argc,char** argv) {
     return o;
 }
 void usage() {
-    std::puts("Autódromo 0.2 · Mount Panorama\n"
+    std::puts("Autódromo " AUTODROMO_VERSION " · Apple Silicon\n"
+              "  --car cala|bruma|filo    select vehicle (default bruma)\n"
               "  --light day|afternoon|sunset   select lighting\n"
-              "  --track panorama|bahia  select circuit\n"
+              "  --track panorama|bahia|spa    select circuit\n"
+              "  --garage-smoke          check profiles and garage input with a temporary store\n"
               "  --session-smoke         exercise virtual controller and session switching in a window\n"
+              "  --race                  race five AI drivers (one-make by default)\n"
+              "  --mixed-grid            two of each model, with their own performance\n"
+              "  --laps 1|3|5            race distance (default 3)\n"
+              "  --difficulty 0|1|2      AI pace (default 1)\n"
               "  --practice              drive without time trial timing\n"
               "  --no-inset              disable automatic corner replays\n"
               "  --ghost MODE            previous (default), best or hidden\n"
@@ -168,6 +208,7 @@ void usage() {
               "  --completed             use the last complete lap with --times or --review\n"
               "  --benchmark N           run a repeatable offscreen drive\n"
               "  --window-benchmark N    run a real-time drive in a window\n"
+              "  --full-grid             disable AI level of detail in offscreen race comparisons\n"
               "  --profile-gpu           include Metal stage timestamps in --csv\n"
               "  --warmup N --csv path   omit N rows from the summary and log every row\n"
               "  --capture image.png     save the final offscreen frame\n"
@@ -176,7 +217,7 @@ void usage() {
               "  --fullscreen            use native macOS full screen\n"
               "  --panel                 cover the main display with a borderless window\n"
               "  --latency 1|2           set preferred latency (automatic by default)\n"
-              "  --camera chase|cabin|quarter|nose|front --start meters\n"
+              "  --camera chase|cabin|quarter|nose|front|trackside --start meters\n"
               "  --scale 0.5..1 --msaa 1|2|4 --no-fx --blur --no-blur --no-bloom\n"
               "  --no-hud --telemetry --no-hints --mute\n"
               "  --trial-smoke           check time trials and replays in a window\n"

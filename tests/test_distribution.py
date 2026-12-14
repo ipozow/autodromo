@@ -21,6 +21,13 @@ class Distribution(unittest.TestCase):
                 names = {name.removeprefix("Autodromo/") for name in package.namelist()}
                 self.assertEqual(len(names), len(package.infolist()))
                 self.assertIn("NOTICE", names)
+                self.assertIn("shaders/Studio.h", names)
+                self.assertIn("src/sim/Records.cpp", names)
+                self.assertIn("src/sim/Race.cpp", names)
+                self.assertIn("assets/Spa.bht", names)
+                self.assertIn("tools/geo/spa/relief.gz", names)
+                self.assertIn("docs/spa.md", names)
+                self.assertFalse(any(".sqlite3" in name for name in names))
                 self.assertIn("LICENSE", names)
                 self.assertIn("tools/spot/README.md", names)
                 self.assertIn("tests/fixtures/panorama/escalas.csv.gz", names)

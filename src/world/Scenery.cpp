@@ -84,9 +84,9 @@ void circuit(SectorBuilder& m,const Track& track) {
                xz(b.at(left+.369f),.011f),xz(b.at(left),.011f),(k+j)%2?white:dark,up);
     }
     for(int i=0;i<22;++i) {
-        auto a=track.at(-6-i*5.5f);
-        float side=i%2==0?1.f:-1.f;
-        V3 right=xz(rightOf(a.forward)),f=xz(a.forward),center=xz(a.at(side*3.38f),.012f);
+        auto grid=startingGrid(track.id());
+        auto a=track.at(grid.bar(i));
+        V3 right=xz(rightOf(a.forward)),f=xz(a.forward),center=xz(a.at(grid.offset(i)),.012f);
         m.orientedBox(center,right*1.25f,up*.004f,f*.062f,white);
         for(float s:{-1.f,1.f}) {
             m.orientedBox(center+right*1.19f*s-f*.53f,right*.057f,up*.004f,f*.53f,white);
@@ -143,7 +143,7 @@ void pit(SectorBuilder& m) {
     m.box(V3{0,5.807f,0},V3{26.2f,.085f,1.89f},red);
     m.box(V3{0,5.39f,0},V3{3.8f,.78f,.46f},dark);
     for(int j=-2;j<=2;++j) for(int i=0;i<2;++i)
-        m.tube(V3{j*.697f,5.2f+i*.38f,.2f},V3{j*.697f,5.2f+i*.38f,.318f},.149f,{Lamp,0x214837},14);
+        m.startLamp(V3{j*.697f,5.2f+i*.38f,.2f},V3{j*.697f,5.2f+i*.38f,.318f},.149f,i?1+std::abs(j):0);
     m.finish();
 }
 
@@ -334,6 +334,7 @@ void vegetation(SectorBuilder& m,const Track& track) {
 Scenery buildScenery(const Track& track,const std::filesystem::path& assets) {
     using namespace landscape;
     if(track.mountain()) return bathurst(track,assets);
+    if(track.spa()) return spa(track,assets);
     SectorBuilder m;
     m.mesh.vertices.reserve(490000);
     m.mesh.indices.reserve(840000);
@@ -345,6 +346,6 @@ Scenery buildScenery(const Track& track,const std::filesystem::path& assets) {
     vegetation(m,track);
     m.finish();
     m.mesh.validate();
-    return {std::move(m.mesh),std::move(m.batches),ridge,ridgeSize,{}};
+    return {std::move(m.mesh),std::move(m.batches),ridge,ridgeSize,{},{}};
 }
 }

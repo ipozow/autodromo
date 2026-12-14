@@ -1,6 +1,6 @@
 # Roadmap
 
-The [0.2 preview](README.md) is a single-player engineering build. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
+The [0.4 development build](README.md) is a single-player engineering build. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
 
 ## 1. Validate the driving model
 
@@ -25,4 +25,4 @@ Build reference images with path tracing. Compare indirect illumination and hard
 
 These are engineering targets. Quality presets remain to be specified. Repeat foreground runs with an external controller on each machine, log dropped frames, thermals and latency, and publish the settings and raw records. [Earlier M1 Pro measurements](docs/performance.md) are specific to those builds.
 
-Multiplayer, competitive events, economy, progression and customization are outside the preview scope.
+The preview includes local races against five simulated drivers. Multiplayer, organized championships, economy, progression and customization remain outside its scope.

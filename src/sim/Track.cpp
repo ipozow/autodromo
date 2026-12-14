@@ -16,7 +16,7 @@ V2 curve(int k, float t) {
 }
 }
 Track::Track(Circuit id,const std::filesystem::path& assets) : id_(id) {
-    if(mountain()) { loadMount(assets); bounds(); return; }
+    if(elevated()) { loadSurvey(assets); bounds(); return; }
     constexpr int n = int(std::size(knots));
     constexpr int sub = 96;
     std::array<float, n*sub+1> arc{};
@@ -65,7 +65,7 @@ Station Track::at(float s) const {
     auto& b = stations_[(i+1)%stations_.size()];
     Station st{a.point+(b.point-a.point)*f, simd_normalize(a.forward+(b.forward-a.forward)*f),
                s, std::lerp(a.curvature,b.curvature,f)};
-    if(mountain()) {
+    if(elevated()) {
         st.height=std::lerp(a.height,b.height,f);
         st.grade=std::lerp(a.grade,b.grade,f);
         st.bank=std::lerp(a.bank,b.bank,f);
@@ -89,7 +89,7 @@ Contact Track::project(V2 p, int hint) const {
         float dist = simd_length_squared(p-a-f*delta);
         if (dist < best) { best=dist; segment=i; frac=f; }
     }
-    if (local && (segment==(hint+n-5)%n || segment==(hint+5)%n || best>square(wall+3)))
+    if (local && (segment==(hint+n-5)%n || segment==(hint+5)%n || best>square(spa()?33.f:wall+3)))
         return project(p);
     Station atPoint = at((segment+frac) * step_);
     float x = simd_dot(p-atPoint.point, rightOf(atPoint.forward));
@@ -98,6 +98,11 @@ Contact Track::project(V2 p, int hint) const {
     return {atPoint,x,segment,surface};
 }
 Surface Track::outerSurface(float s) const {
+    if(spa()) {
+        if(s<750 || s>6510 || (s>1070 && s<1290) || (s>2140 && s<2450))
+            return Surface::runoff;
+        if((s>1310 && s<2120) || (s>4700 && s<6200)) return Surface::grass;
+    }
     if(mountain()) {
         if(s>length_-150 || s<236) return Surface::runoff;
         if((s>422 && s<1348) || (s>3923 && s<5136)) return Surface::grass;

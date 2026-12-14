@@ -1,4 +1,5 @@
 #include "Output.hpp"
+#include <TargetConditionals.h>
 #include <cstdio>
 
 namespace autodromo {
@@ -25,7 +26,12 @@ void Output::stop() {
 }
 bool Output::start() {
     if (running_) return true;
-    AudioComponentDescription desc{kAudioUnitType_Output,kAudioUnitSubType_DefaultOutput,
+#if TARGET_OS_IOS
+    constexpr auto subtype=kAudioUnitSubType_RemoteIO;
+#else
+    constexpr auto subtype=kAudioUnitSubType_DefaultOutput;
+#endif
+    AudioComponentDescription desc{kAudioUnitType_Output,subtype,
                                    kAudioUnitManufacturer_Apple,0,0};
     auto component = AudioComponentFindNext(nullptr,&desc);
     auto success = [&](OSStatus result, const char* stage) {

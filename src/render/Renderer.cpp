@@ -8,6 +8,7 @@
 #include "Spatial.hpp"
 #include "core/Jobs.hpp"
 #include "world/Scenery.hpp"
+#include "world/RivalGeometry.hpp"
 #include "world/Textures.hpp"
 #include "world/Specular.hpp"
 #include "world/Foliage.hpp"
@@ -50,12 +51,37 @@ struct Feedback {
     std::string error;
     ~Feedback() {dispatch_release(semaphore);}
 };
+// A different uniform range per car, camera and in-flight frame. The cars
+// share the resident body and material assets; no vertex data is copied.
+constexpr size_t rivalStride=(sizeof(FrameData)+255)&~size_t(255);
 struct Viewport {
-    Buffer uniform,draws,runs,ghost;
+    Buffer uniform,draws,runs,ghost,traffic;
+    std::array<bool,rivals> visible{},casts{};
+    std::array<IndexRange,rivals> detail{};
+    std::array<Car,rivals> models{};
+    bool fullGrid{};
+    auto address(unsigned i) const {return traffic->gpuAddress()+rivalStride*i;}
     Texture color,multisample,depth;
     bool active{},showGhost{};
 };
+struct CarMesh {
+    GpuMesh mesh;
+    U32 exteriorCount{},glassCount{},deckStart{};
+    RivalGeometry lod;
+};
+struct VehicleAsset {
+    Mesh data;
+    U32 total{},exterior{},deck{};
+    RivalGeometry lod;
+    explicit VehicleAsset(const std::filesystem::path& path):data(Mesh::load(path)) {
+        total=U32(data.indices.size());
+        exterior=data.cabinFirst?data.cabinFirst:total;
+        deck=splitCoverage(data,data.glassCount,exterior-data.glassCount);
+        lod=RivalGeometry::append(data);
+    }
+};
 struct Slot {
+    Car model{Car::bruma};
     Owned<MTL4::CommandAllocator> allocator;
     Owned<MTL4::ArgumentTable> args;
     Owned<MTL4::CommitOptions> options;
@@ -72,9 +98,40 @@ struct Slot {
     Sample sample;
     PassTimer timer;
     V3 probe{0,-10000,0};
+    unsigned reflected{},braking{};
+    Car reflectedCar{};
+    bool reflectedMixed{};
+    std::array<V4,rivals> nearby{}; // centre in world space, heading
     bool pending{},cabin{},blur{};
     unsigned iw{},ih{},ow{},oh{};
 };
+// Each in-flight frame owns its local cube. A pass, a car braking or a
+// restart can change it even while the player is standing still.
+bool refreshProbe(Slot& slot,const Request& req,V3 position) {
+    if(req.garage) return false;
+    bool refresh=simd_distance_squared(slot.probe,position)>square(.22f);
+    unsigned mask=0,braking=0;
+    std::array<V4,rivals> current{};
+    if(req.race.active()) for(unsigned i=0;i<rivals;++i) {
+        const auto& p=req.race.opponents[i];
+        auto center=xz(p.position,p.height+.68f);
+        if(simd_distance_squared(center,position)>square(32.f)) continue;
+        mask|=1u<<i;
+        if(p.brake>.08f) braking|=1u<<i;
+        current[i]=vec4(center,p.heading);
+        refresh|=simd_distance_squared(xyz(slot.nearby[i]),center)>square(.16f) ||
+                 std::abs(p.heading-slot.nearby[i].w)>.045f;
+    }
+    if(!refresh && slot.reflected==mask && slot.braking==braking &&
+        (!mask || (slot.reflectedCar==req.car && slot.reflectedMixed==req.race.mixed))) return false;
+    slot.probe=position;
+    slot.reflected=mask;
+    slot.braking=braking;
+    slot.nearby=current;
+    slot.reflectedCar=req.car;
+    slot.reflectedMixed=req.race.mixed;
+    return true;
+}
 Owned<MTL::ResidencySet> residency(MTL::Device* gpu,const char* name) {
     auto d=NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
     d->setLabel(label(name));
@@ -140,10 +197,10 @@ void bind(Encoder* enc,Slot& slot,MTL::Buffer* vertices) {
     slot.args->setAddress(vertices->gpuAddress(),0);
     enc->setArgumentTable(slot.args.get(),both);
 }
-void drawRange(Encoder* enc,Slot& slot,const GpuMesh& mesh,U32 first,U32 count,U32 instances=1) {
+void drawRange(Encoder* enc,Slot& slot,const GpuMesh& mesh,U32 first,U32 count,U32 instances=1,U32 firstInstance=0) {
     auto offset=std::size_t(first)*sizeof(U32);
     enc->drawIndexedPrimitives(MTL::PrimitiveTypeTriangle,count,MTL::IndexTypeUInt32,
-                              mesh.indices->gpuAddress()+offset,mesh.indices->length()-offset,instances);
+                              mesh.indices->gpuAddress()+offset,mesh.indices->length()-offset,instances,0,firstInstance);
     ++slot.sample.draws;
     slot.sample.triangles+=count/3*instances;
 }
@@ -155,7 +212,7 @@ M4 fitLight(V3 sun,const Track& track) {
         V2 uv{p.x,p.y};
         lo=simd_min(lo,uv); hi=simd_max(hi,uv);
     }
-    V2 origin=(lo+hi)*.5f,width=(hi-lo)*.5f+(track.mountain()?370.f:215.f);
+    V2 origin=(lo+hi)*.5f,width=(hi-lo)*.5f+(track.elevated()?370.f:215.f);
     light.columns[3].x-=origin.x;
     light.columns[3].y-=origin.y;
     return ortho(width.x,width.y,1,7000)*light;
@@ -174,12 +231,16 @@ struct Renderer::Impl {
     Atmosphere atmosphere;
     Light lighting{};
     Atlas fonts;
-    GpuMesh world,car;
-    U32 exteriorCount{},glassCount{},deckStart{};
+    GpuMesh world,person;
+    Buffer spectators;
+    std::vector<SeatingBlock> stands;
+    std::array<CrowdMesh::Range,3> audienceMesh{};
+    std::array<CarMesh,cars.size()> vehicles;
+    std::array<Texture,cars.size()> banners;
     CoverageLayout groups{};
     std::vector<Batch> batches;
     Buffer batchBuffer,layout,compact;
-    Texture sky,noise,atlas,banner,lcd,trees,mountains,staticShadow,land,response;
+    Texture sky,noise,atlas,lcd,trees,mountains,staticShadow,land,response;
     M4 staticLight{};
     std::array<Texture,RoadTextures::count> surfaces;
     std::array<Slot,ringSize> slots;
@@ -198,6 +259,7 @@ struct Renderer::Impl {
     void draw(const Request& req,CA::MetalDrawable* drawable);
     void illumination(Slot& slot,const FrameData& frame,bool updateProbe);
     void scene(Slot& slot,Viewport& view);
+    void showroom(Slot& slot);
     void bloom(Slot& slot);
     void composite(Slot& slot,MTL::Texture* target,unsigned uiCount);
 };
@@ -214,10 +276,12 @@ Renderer::Impl::Impl(MTL::Device* d,const Track& t,const std::filesystem::path& 
     samples=d->supportsTextureSampleCount(sampleCount)?sampleCount:1;
     std::printf("World MSAA %ux | memoryless depth\n",samples);
     perf.record(capacity);
-    auto vehicle=assetJob([file=path/"Bruma.admesh"]{return Mesh::load(file);});
+    std::array<std::future<VehicleAsset>,cars.size()> models;
+    for(auto id:cars)
+        models[unsigned(id)]=assetJob([file=path/spec(id).asset]{return VehicleAsset(file);});
     auto surroundings=assetJob([circuit=t,path]{
         auto scene=buildScenery(circuit,path);
-        if(circuit.mountain()) loadAmbient(path/ambientAsset,scene.mesh);
+        if(circuit.elevated()) loadAmbient(path/(circuit.spa()?belgianAmbient:ambientAsset),scene.mesh);
         return scene;
     });
     auto sun=assetJob([path,light]{return skyFor(path,light);});
@@ -225,21 +289,26 @@ Renderer::Impl::Impl(MTL::Device* d,const Track& t,const std::filesystem::path& 
     auto maps=assetJob([path]{return RoadTextures::load(path);});
     auto forest=assetJob([]{return Foliage::grow();});
     auto asphalt=assetJob([]{return buildNoise();});
-    auto typography=assetJob([mount=t.mountain()]{
+    auto typography=assetJob([mount=t.mountain(),spa=t.spa()]{
         auto pool=NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-        return std::tuple{Atlas::build(),Atlas::banner(mount),Atlas::instruments()};
+        std::array<Mask,cars.size()> signs;
+        for(auto id:cars) signs[unsigned(id)]=Atlas::banner(mount,id,spa);
+        return std::tuple{Atlas::build(),std::move(signs),Atlas::instruments()};
     });
     queue=adopt(d->newMTL4CommandQueue(),"Queue");
     commands=adopt(d->newCommandBuffer(),"Commands");
     event=adopt(d->newSharedEvent(),"SharedEvent");
     resources=residency(d,"Autodromo permanent resources");
     pipes=std::make_unique<Pipelines>(d,path/"Race.metallib",samples);
-    {
-        auto model=vehicle.get();
-        glassCount=model.glassCount;
-        exteriorCount=model.cabinFirst?model.cabinFirst:U32(model.indices.size());
-        deckStart=splitCoverage(model,glassCount,exteriorCount-glassCount);
-        car.upload(d,resources.get(),model);
+    for(auto id:cars) {
+        auto& [car,exteriorCount,glassCount,deckStart,lod]=vehicles[unsigned(id)];
+        auto model=models[unsigned(id)].get();
+        glassCount=model.data.glassCount;
+        exteriorCount=model.exterior;
+        deckStart=model.deck;
+        lod=model.lod;
+        car.upload(d,resources.get(),model.data);
+        car.count=model.total;
     }
     U32 ridgeFirst,ridgeCount;
     {
@@ -254,6 +323,16 @@ Renderer::Impl::Impl(MTL::Device* d,const Track& t,const std::filesystem::path& 
         }
         groups=groupCoverage(trackData);
         world.upload(d,resources.get(),trackData.mesh);
+        if(!trackData.audience.seats.empty()) {
+            CrowdMesh figure;
+            person.upload(d,resources.get(),figure.mesh);
+            audienceMesh=figure.level;
+            stands=std::move(trackData.audience.blocks);
+            auto& chairs=trackData.audience.seats;
+            spectators=adopt(d->newBuffer(chairs.data(),chairs.size()*sizeof(Spectator),
+                                        MTL::ResourceStorageModeShared),"Grandstand seats");
+            resources->addAllocation(spectators.get());
+        }
         batches=std::move(trackData.batches);
         batchBuffer=adopt(d->newBuffer(batches.data(),batches.size()*sizeof(Batch),MTL::ResourceStorageModeShared),"Bounds");
         resources->addAllocation(batchBuffer.get());
@@ -289,16 +368,19 @@ Renderer::Impl::Impl(MTL::Device* d,const Track& t,const std::filesystem::path& 
             surfaces[i]=upload(RoadTextures::side,RoadTextures::side,names[i],format,textures.channels[i].data(),4,11);
         }
     }
-    auto [fontData,sign,display]=typography.get();
+    auto [fontData,signs,display]=typography.get();
     fonts=std::move(fontData);
     atlas=upload(fonts.mask.width,fonts.mask.height,"Glyphs",MTL::PixelFormatR8Unorm,fonts.mask.pixels.data(),1);
-    banner=upload(sign.width,sign.height,"Sign",MTL::PixelFormatR8Unorm,sign.pixels.data(),1,8);
+    for(auto id:cars) {
+        const auto& sign=signs[unsigned(id)];
+        banners[unsigned(id)]=upload(sign.width,sign.height,"Sign",MTL::PixelFormatR8Unorm,sign.pixels.data(),1,8);
+    }
     lcd=upload(display.width,display.height,"Timing display",MTL::PixelFormatR8Unorm,display.pixels.data(),1,6);
     fonts.mask.pixels={};
     mountains=texture(d,resources.get(),probeSize,probeSize,hdrFormat,targetRead,"Distant ridges",
                       MTL::StorageModePrivate,MTL::TextureTypeCube,probeLevels);
     staticLight=fitLight(atmosphere.sun,track);
-    unsigned mapSide=track.mountain()?4096:2048;
+    unsigned mapSide=track.elevated()?4096:2048;
     staticShadow=texture(d,resources.get(),mapSide,mapSide,depthFormat,targetRead,"Fixed daylight");
     for(auto& slot:slots) setup(slot);
     resources->commit();
@@ -306,7 +388,7 @@ Renderer::Impl::Impl(MTL::Device* d,const Track& t,const std::filesystem::path& 
     commands->beginCommandBuffer(slots[0].allocator.get());
     auto* initPass=commands->computeCommandEncoder();
     initPass->generateMipmaps(trees.get());
-    initPass->generateMipmaps(banner.get());
+    for(auto& banner:banners) initPass->generateMipmaps(banner.get());
     initPass->generateMipmaps(lcd.get());
     initPass->generateMipmaps(noise.get());
     if(land) initPass->generateMipmaps(land.get());
@@ -318,11 +400,12 @@ Renderer::Impl::Impl(MTL::Device* d,const Track& t,const std::filesystem::path& 
     FrameData vista{};
     vista.lightVP=staticLight;
     vista.model[Static]=matrix_identity_float4x4;
-    vista.sun=vec4(atmosphere.sun,track.mountain()?1.f:0.f);
+    vista.sun=vec4(atmosphere.sun,track.mountain()?1.f:track.spa()?.73f:0.f);
     vista.direct=vec4(atmosphere.direct,0);
     vista.sky=vec4(atmosphere.diffuse,atmosphere.skyShift);
     vista.probe={180.f,3.f,0,0};
     if(track.mountain()) vista.probe={-10.f,112.f,1190.f,0};
+    if(track.spa()) vista.probe={153.f,90.f,-64.f,0};
     std::memcpy(slot.main.uniform->contents(),&vista,sizeof(vista));
     auto* distant=begin(commands.get(),slot,mountains.get(),slot.reflectionDepth.get(),6);
     distant->barrierAfterQueueStages(MTL::StageBlit,MTL::StageFragment,MTL4::VisibilityOptionDevice);
@@ -377,6 +460,7 @@ void Renderer::Impl::setup(Slot& slot) {
     };
     auto camera=[&](Viewport& view,const char* name,unsigned width=0,unsigned height=0) {
         view.uniform=buffer(sizeof(FrameData),name);
+        if(&view!=&slot.inset) view.traffic=buffer(rivalStride*rivals,"Opponent transforms");
         view.ghost=buffer(sizeof(GhostData),"Ghost");
         view.draws=buffer(WorldGroups*sizeof(DrawGroup),"Camera visibility");
         view.runs=buffer(batches.size()*sizeof(CopyRun),"Visible batches");
@@ -390,11 +474,11 @@ void Renderer::Impl::setup(Slot& slot) {
     camera(slot.main,"Frame");
     camera(slot.rear,"Mirror",mirrorWidth,mirrorHeight);
     camera(slot.inset,"Corner replay",cornerWidth,cornerHeight);
-    slot.trails=buffer(sizeof(TireTrail::Segment)*TireTrail::maxSegments,"Tyre tracks and spray");
+    slot.trails=buffer(sizeof(TireTrail::Segment)*TireTrail::maxSegments*fieldSize,"Tyre tracks and spray");
     slot.irradiance=buffer(sizeof(Irradiance),"Local diffuse lighting");
     slot.overlay=buffer(maxHudVertices*sizeof(OverlayVertex),"Telemetry");
     slot.shadow=texture(d,resources.get(),shadowSize,shadowSize,depthFormat,targetRead,"Sun map");
-    slot.reflection=texture(d,resources.get(),probeSize,probeSize,hdrFormat,targetRead,"Bruma reflections",
+    slot.reflection=texture(d,resources.get(),probeSize,probeSize,hdrFormat,targetRead,"Car reflections",
                             MTL::StorageModePrivate,MTL::TextureTypeCube,probeLevels);
     slot.reflectionDepth=texture(d,resources.get(),probeSize,probeSize,depthFormat,MTL::TextureUsageRenderTarget,
                                  "Probe depth",MTL::StorageModeMemoryless,MTL::TextureType2DArray);
@@ -503,6 +587,7 @@ void Renderer::Impl::drain() {
     for(unsigned i=0;i<ringSize;++i) finish(slots[(counter+i)%ringSize]);
 }
 void Renderer::Impl::illumination(Slot& s,const FrameData& frame,bool updateProbe) {
+    const auto& [car,exteriorCount,glassCount,deckStart,lod]=vehicles[unsigned(s.model)];
     auto* cmd=commands.get();
     auto* args=s.args.get();
     args->setAddress(batchBuffer->gpuAddress(),0);
@@ -532,6 +617,23 @@ void Renderer::Impl::illumination(Slot& s,const FrameData& frame,bool updateProb
             if (b.sphere.w>310.f) continue; // procedural sky supplies the far field
             drawRange(cube,s,world,b.first,b.count,6);
         }
+        // A car usually touches one face. Include neighbours at cube
+        // edges using a conservative 2.72 m sphere against all 90° cones.
+        for(unsigned i=0;i<rivals;++i) if(s.reflected&(1u<<i)) {
+            ++s.sample.rivalsReflected;
+            V3 d=xyz(s.nearby[i])-s.probe;
+            float limit=std::max(-2.72f,simd_reduce_max(simd_abs(d))-3.85f);
+            const auto& other=vehicles[unsigned(s.main.models[i])];
+            auto range=other.lod.distant;
+            args->setAddress(s.main.address(i),1);
+            bind(cube,s,other.mesh.vertices.get());
+            for(unsigned face=0;face<6;++face) {
+                if(d[face/2]*(face%2?-1.f:1.f)<limit) continue;
+                drawRange(cube,s,other.mesh,range.first,range.count,1,face);
+                s.sample.rivalTriangles+=range.count/3;
+            }
+        }
+        args->setAddress(s.main.uniform->gpuAddress(),1);
         cube->endEncoding();
         auto* filter=cmd->computeCommandEncoder();
         filter->barrierAfterQueueStages(MTL::StageFragment,MTL::StageBlit,MTL4::VisibilityOptionDevice);
@@ -560,9 +662,45 @@ void Renderer::Impl::illumination(Slot& s,const FrameData& frame,bool updateProb
     }
     bind(depth,s,car.vertices.get());
     drawRange(depth,s,car,glassCount,car.count-glassCount);
+    for(unsigned i=0;i<rivals;++i) if(s.main.casts[i]) {
+        args->setAddress(s.main.address(i),1);
+        const auto& other=vehicles[unsigned(s.main.models[i])];
+        bind(depth,s,other.mesh.vertices.get());
+        auto range=s.main.fullGrid?IndexRange{other.glassCount,other.mesh.count-other.glassCount}:other.lod.distant;
+        drawRange(depth,s,other.mesh,range.first,range.count);
+        ++s.sample.rivalsShadow;
+        s.sample.rivalTriangles+=range.count/3;
+    }
+    args->setAddress(s.main.uniform->gpuAddress(),1);
     depth->endEncoding();
 }
+void Renderer::Impl::showroom(Slot& s) {
+    auto& view=s.main;
+    auto* color=view.color.get();
+    auto* msaa=view.multisample.get();
+    const auto& model=vehicles[unsigned(s.model)];
+    // The second instance is reflected across the floor. Both share the
+    // same memoryless depth attachment; background shading runs at far Z.
+    auto* enc=begin(commands.get(),s,msaa?msaa:color,view.depth.get(),
+                    1,false,msaa?color:nullptr,false,true);
+    enc->setDepthStencilState(pipes->sceneWrite.get());
+    enc->setRenderPipelineState(pipes->studio.get());
+    s.args->setAddress(view.uniform->gpuAddress(),1);
+    s.args->setTexture(banners[unsigned(s.model)]->gpuResourceID(),4);
+    bind(enc,s,model.mesh.vertices.get());
+    drawRange(enc,s,model.mesh,model.glassCount,model.mesh.count-model.glassCount,2);
+    enc->setRenderPipelineState(pipes->cyclorama.get());
+    enc->setDepthStencilState(pipes->sceneRead.get());
+    enc->drawPrimitives(MTL::PrimitiveTypeTriangle,NS::UInteger(0),3);
+    ++s.sample.draws;
+    ++s.sample.triangles;
+    enc->setRenderPipelineState(pipes->studioGlass.get());
+    drawRange(enc,s,model.mesh,0,model.glassCount,2);
+    s.sample.mainTriangles=2*model.mesh.count/3+1;
+    enc->endEncoding();
+}
 void Renderer::Impl::scene(Slot& s,Viewport& view) {
+    const auto& [car,exteriorCount,glassCount,deckStart,lod]=vehicles[unsigned(s.model)];
     const bool main=&view==&s.main,rear=&view==&s.rear;
     bool blur=s.blur && main;
     auto* color=view.color.get();
@@ -594,7 +732,7 @@ void Renderer::Impl::scene(Slot& s,Viewport& view) {
     args->setTexture((land?land:noise)->gpuResourceID(),15);
     args->setTexture(s.shadow->gpuResourceID(),2);
     args->setTexture(s.reflection->gpuResourceID(),3);
-    args->setTexture(banner->gpuResourceID(),4);
+    args->setTexture(banners[unsigned(s.model)]->gpuResourceID(),4);
     args->setTexture(lcd->gpuResourceID(),19);
     args->setTexture(response->gpuResourceID(),20);
     for(unsigned i=0;i<surfaces.size();++i) args->setTexture(surfaces[i]->gpuResourceID(),i<6?i+5:i+10);
@@ -617,6 +755,62 @@ void Renderer::Impl::scene(Slot& s,Viewport& view) {
         enc->setRenderPipelineState(pipes->deck[blur].get());
         drawRange(enc,s,car,deckStart,exteriorCount-deckStart);
     }
+    for(unsigned i=0;i<rivals;++i) if(view.visible[i]) {
+        const auto& rival=vehicles[unsigned(view.models[i])];
+        const auto& mesh=rival.mesh;
+        args->setAddress(view.address(i),1);
+        enc->setRenderPipelineState(pipes->coupe[blur].get());
+        bind(enc,s,mesh.vertices.get());
+        ++(main?s.sample.rivalsMain:s.sample.rivalsRear);
+        if(auto range=view.detail[i];range.count) {
+            // Opaque tinted glass and a closed engine cover at this scale.
+            drawRange(enc,s,mesh,range.first,range.count);
+            s.sample.rivalTriangles+=range.count/3;
+            if(main) s.sample.mainTriangles+=range.count/3;
+            continue;
+        }
+        drawRange(enc,s,mesh,rival.glassCount,rival.deckStart-rival.glassCount);
+        if(mesh.count>rival.exteriorCount)
+            drawRange(enc,s,mesh,rival.exteriorCount,mesh.count-rival.exteriorCount);
+        if(rival.deckStart<rival.exteriorCount) {
+            enc->setRenderPipelineState(pipes->deck[blur].get());
+            drawRange(enc,s,mesh,rival.deckStart,rival.exteriorCount-rival.deckStart);
+        }
+        if(main) s.sample.mainTriangles+=(mesh.count-rival.glassCount)/3;
+        s.sample.rivalTriangles+=mesh.count/3;
+    }
+    args->setAddress(view.uniform->gpuAddress(),1);
+    // Cull each seating block against this camera. Instance data never
+    // changes and the vertex stage animates gestures from simulation time.
+    const auto& camera=*static_cast<const FrameData*>(view.uniform->contents());
+    if(spectators && camera.race.w>0) {
+        bool bound=false;
+        float focal=.5f*camera.sizes.y*simd_length(xyz(simd_transpose(camera.vp).columns[1]));
+        for(auto& stand:stands) {
+            V3 center=xyz(stand.bounds);
+            auto relative=xyz(camera.eyeTime)-center;
+            auto distance=simd_length(relative);
+            if(distance>320.f || simd_dot(relative,stand.front)<-2.f) continue;
+            if(std::any_of(std::begin(camera.planes),std::end(camera.planes),[&](V4 plane){
+                return simd_dot(plane,vec4(center,1)) < -stand.bounds.w;
+            })) continue;
+            auto density=focal/std::max(distance,1.f);
+            if(density<4.f) continue;
+            auto range=audienceMesh[!rear && density>61.f?0:density>22.f?1:2];
+            if(!bound) {
+                enc->setRenderPipelineState(pipes->crowd[blur].get());
+                args->setAddress(spectators->gpuAddress(),3);
+                bind(enc,s,person.vertices.get());
+                bound=true;
+            }
+            drawRange(enc,s,person,range.first,range.count,stand.count,stand.first);
+            if(main) {
+                s.sample.spectators+=stand.count;
+                s.sample.mainTriangles+=range.count/3*stand.count;
+            }
+            s.sample.crowdTriangles+=range.count/3*stand.count;
+        }
+    }
     enc->setRenderPipelineState(pipes->masked[blur].get());
     indirect(MaskedWorld);
     enc->setRenderPipelineState((blur?pipes->skyMotion:pipes->sky).get());
@@ -636,6 +830,17 @@ void Renderer::Impl::scene(Slot& s,Viewport& view) {
         drawRange(enc,s,car,0,glassCount);
         if(main) s.sample.mainTriangles+=glassCount/3;
     }
+    for(unsigned i=0;i<rivals;++i) if(view.visible[i] && !view.detail[i].count) {
+        const auto& rival=vehicles[unsigned(view.models[i])];
+        if(!rival.glassCount) continue;
+        enc->setRenderPipelineState(pipes->windows[blur].get());
+        enc->setDepthStencilState(pipes->sceneWrite.get());
+        args->setAddress(view.address(i),1);
+        bind(enc,s,rival.mesh.vertices.get());
+        drawRange(enc,s,rival.mesh,0,rival.glassCount);
+        if(main) s.sample.mainTriangles+=rival.glassCount/3;
+    }
+    args->setAddress(view.uniform->gpuAddress(),1);
     if(view.showGhost) {
         // Write only depth in the first draw. The blend then shades a single
         // outside surface, with no exposed interior or accumulation behind glass.
@@ -725,6 +930,7 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
     auto beforeWait=Clock::now();
     finish(s);
     auto start=Clock::now();
+    s.model=req.car;
     resize(s,req,!drawable);
     if(counter%30==0) {
         footprint=memoryMiB();
@@ -772,6 +978,7 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
         s.sample.roll=p.roll;
         auto& t=req.trial;
         s.sample.circuit=unsigned(track.id());
+        s.sample.car=unsigned(req.car);
         s.sample.length=track.length();
         s.sample.halfWidth=hit.road.width;
         s.sample.roadHeight=p.height;
@@ -793,6 +1000,20 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
         s.sample.hasGhost=t.hasGhost;
         s.sample.ghostStation=t.ghostDistance;
         s.sample.wrongWay=t.wrongWay;
+        if(req.race.active()) {
+            auto& mine=req.race.entries[0];
+            s.sample.racePhase=unsigned(req.race.phase);
+            s.sample.racePosition=req.race.position;
+            s.sample.raceLaps=req.race.laps;
+            s.sample.difficulty=req.session.level;
+            s.sample.mixedGrid=req.race.mixed;
+            s.sample.fullGrid=req.fullGrid;
+            s.sample.lap=mine.lap;
+            s.sample.lastLap=mine.last;
+            s.sample.bestLap=mine.best;
+            s.sample.elapsed=req.race.seconds;
+            s.sample.wrongWay=req.race.wrongWay;
+        }
         s.sample.reviewTurn=req.clip.turn;
         s.sample.sheet=req.sheet;
         s.sample.completed=t.completed;
@@ -805,10 +1026,9 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
         }
     }
     V3 position=xz(req.pose.position,req.pose.height+1.09f);
-    bool updateProbe=simd_distance_squared(s.probe,position)>square(.22f);
-    if(updateProbe) s.probe=position;
+    bool updateProbe=refreshProbe(s,req,position);
     FrameData frame=makeFrame(req,atmosphere,s.probe,s.iw,s.ih,track,lastSegment);
-    frame.sun.w=track.mountain()?1.f:0.f;
+    frame.sun.w=track.mountain()?1.f:track.spa()?.73f:0.f;
     frame.direct.w=s.highlights?.097f:0.f;
     s.sample.bloom=bool(s.highlights);
     frame.staticLightVP=staticLight;
@@ -817,18 +1037,51 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
     s.sample.motion=s.blur;
     auto prepare=[&](Viewport& target,const FrameData& facing,const TrialView& timing,bool review) {
         target.active=true;
+        target.visible.fill(false);
+        target.casts.fill(false);
+        if(req.race.active() && target.traffic) {
+            V3 focus=xyz(facing.vehicle)+xyz(facing.forward)*16.f;
+            target.fullGrid=req.fullGrid;
+            float focal=.5f*facing.sizes.y*simd_length(xyz(simd_transpose(facing.vp).columns[1]));
+            for(unsigned i=0;i<rivals;++i) {
+                auto& p=req.race.opponents[i];
+                auto center=xz(p.position,p.height+.68f);
+                auto distance=simd_distance(xyz(facing.eyeTime),center);
+                bool visible=distance<=640.f;
+                for(auto& plane:facing.planes)
+                    if(simd_dot(plane,vec4(center,1)) < -2.72f) {visible=false;break;}
+                bool shadow=&target==&s.main && simd_distance_squared(focus,center)<square(82.f);
+                if(!visible && !shadow) continue;
+                auto offset=static_cast<std::byte*>(target.traffic->contents())+rivalStride*i;
+                auto model=req.race.entries[i+1].model;
+                target.models[i]=model;
+                auto& levels=vehicles[unsigned(model)].lod;
+                placeRival(*reinterpret_cast<FrameData*>(offset),facing,p,i+1,model);
+                target.visible[i]=visible;
+                target.casts[i]=shadow;
+                target.detail[i]=req.fullGrid?IndexRange{}:
+                    levels.select(focal/std::max(1.f,distance),&target==&s.rear);
+            }
+        }
         std::memcpy(target.uniform->contents(),&facing,sizeof(facing));
         auto data=timing.hasGhost?ghostFrame(facing,timing.ghost,review):std::nullopt;
         target.showGhost=data.has_value();
         if(data) std::memcpy(target.ghost->contents(),&*data,sizeof(GhostData));
     };
     prepare(s.main,frame,req.trial,req.clip.turn!=0);
-    s.segmentCount=req.trail?req.trail->encode(std::span(
-        static_cast<TireTrail::Segment*>(s.trails->contents()),TireTrail::maxSegments)):0;
+    // A single instanced draw in each view, regardless of how many tyres
+    // touched loose ground. This slot owns the segments until GPU completion.
+    std::span segments(static_cast<TireTrail::Segment*>(s.trails->contents()),TireTrail::maxSegments*fieldSize);
+    s.segmentCount=req.trail?req.trail->encode(segments):0;
+    if(req.traffic && req.race.active() && !req.garage) {
+        for(auto& trail:*req.traffic) {
+            if(trail) s.segmentCount+=trail->encode(segments.subspan(s.segmentCount));
+        }
+    }
     s.cabin=req.camera==Camera::cabin;
-    s.rear.active=s.cabin || rearOverlay(req)>0;
+    s.rear.active=!req.garage && (s.cabin || rearOverlay(req)>0);
     if(s.rear.active) prepare(s.rear,mirrorFrame(frame),req.trial,req.clip.turn!=0);
-    s.inset.active=showCorner(req);
+    s.inset.active=!req.garage && showCorner(req);
     if(s.inset.active) {
         auto shot=cornerView(req,track);
         auto mini=makeFrame(shot,atmosphere,s.probe,cornerWidth,cornerHeight,track);
@@ -852,7 +1105,7 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
     if(drawable) commands->useResidencySet(drawable->layer()->residencySet());
     auto* ticks=commands.get();
     s.timer.begin(gpu.get(),ticks,req.profileGPU);
-    illumination(s,frame,updateProbe);
+    if(!req.garage) illumination(s,frame,updateProbe);
     s.timer.mark(ticks,PassTimer::shadow);
     if(s.rear.active) {
         scene(s,s.rear);
@@ -862,7 +1115,10 @@ void Renderer::Impl::draw(const Request& req,CA::MetalDrawable* drawable) {
         scene(s,s.inset);
         s.timer.mark(ticks,PassTimer::inset);
     }
-    scene(s,s.main);
+    if(req.garage) {
+        s.main.active=false; // No indirect world batches to validate or count.
+        showroom(s);
+    } else scene(s,s.main);
     s.timer.mark(ticks,PassTimer::world);
     composite(s,drawable?drawable->texture():s.offscreen.get(),ui);
     s.timer.mark(ticks,PassTimer::composite);

@@ -5,8 +5,8 @@
 
 namespace autodromo {
 Simulation::Simulation(const Track& track,bool scripted,float startDistance,bool paused,
-                       bool timed,std::filesystem::path records,unsigned lap,double at,bool follow)
-  :session_(track,startDistance,timed,scripted?std::filesystem::path{}:std::move(records)),
+                       bool timed,std::filesystem::path records,unsigned lap,double at,bool follow,Car model,DriverID driver,SessionConfig config)
+  :session_(track,startDistance,timed,scripted?std::filesystem::path{}:std::move(records),model,driver,config),
    scripted_(scripted),paused_(paused) {
     if(scripted && (lap || at>0 || follow)) {
         session_.seek(lap,at,follow);
@@ -14,7 +14,9 @@ Simulation::Simulation(const Track& track,bool scripted,float startDistance,bool
     }
     previous_=current_=session_.car.state();
     before_=after_=session_.trial.read();
+    raceBefore_=raceAfter_=session_.field();
     trail_=session_.wake();
+    if(session_.race) session_.race->readTrails(traffic_);
     boundary_=Timer::now();
     worker_=std::thread(&Simulation::run,this);
 }
@@ -31,6 +33,10 @@ void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode,i
     controls_=state;
     steeringKeys_=steeringKeys;
     mode_=mode;
+    // Publish a changed reference while the worker is still parked. The
+    // first frame after leaving the garage can precede the first 240 Hz step.
+    if(paused_ && !paused && !stepping_ && after_.mode!=mode_)
+        before_=after_=session_.trial.read(mode_);
     reset_|=reset;
     if(paused_!=paused || reset) {
         paused_=paused;
@@ -41,13 +47,25 @@ void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode,i
     if(paused_ && stepping_) cv_.wait(lock,[&]{return !stepping_ || stop_;});
     if(paused_ && after_.mode!=mode_) before_=after_=session_.trial.read(mode_);
 }
-Snapshot Simulation::read(bool completed) {
+void Simulation::flushRecords() {
+    std::lock_guard lock(mutex_);
+    if(!paused_ || stepping_) return;
+    session_.trial.flush();
+    before_=after_=session_.trial.read(mode_);
+}
+Snapshot Simulation::read(bool completed,RivalTrails* traffic) {
     std::lock_guard lock(mutex_);
     double alpha=std::chrono::duration<double>(Timer::now()-boundary_).count()*FixedClock::hz;
     float blend=paused_ ? 1.f : saturate(float(alpha));
-    auto pose=interpolate(previous_,current_,blend);
+    if(traffic) {
+        for(unsigned i=0;i<rivals;++i) {
+            if(traffic_[i]) (*traffic)[i]=*traffic_[i];
+            else (*traffic)[i].reset();
+        }
+    }
+    auto pose=raceAfter_.complete()?current_:interpolate(previous_,current_,blend);
     auto timing=completed && paused_ && !stepping_?session_.trial.read(mode_,true):blendTrial(before_,after_,blend);
-    return {pose,leadIn_+ticks_*FixedClock::period,std::exchange(work_,0.),std::exchange(steps_,0),ticks_,discarded_,timing,trail_};
+    return {pose,leadIn_+ticks_*FixedClock::period,std::exchange(work_,0.),std::exchange(steps_,0),ticks_,discarded_,timing,trail_,interpolateRace(raceBefore_,raceAfter_,blend)};
 }
 std::optional<TurnReplay> Simulation::review(bool completed,unsigned turn,double position,bool telemetry) {
     std::lock_guard lock(mutex_);
@@ -63,11 +81,11 @@ void Simulation::run() {
     while(!stop_) {
         if(reset_) {
             steering.reset();
-            session_.car.reset(session_.car.contact().road.distance);
+            session_.recover();
+            raceBefore_=raceAfter_=session_.field();
             previous_=current_=session_.car.state();
-            session_.trail.clear();
             trail_.reset();
-            session_.trial.recover(session_.car.contact().road.distance);
+            if(session_.race) session_.race->readTrails(traffic_);
             before_=after_=session_.trial.read(mode_);
             reset_=false;
         }
@@ -76,6 +94,7 @@ void Simulation::run() {
             cv_.wait(lock,[&]{return stop_ || reset_ || !paused_;});
             last=Timer::now();
             previous_=current_;
+            raceBefore_=raceAfter_;
             before_=after_;
             continue;
         }
@@ -86,6 +105,8 @@ void Simulation::run() {
         int keys=steeringKeys_;
         auto mode=mode_;
         auto a=before_,b=after_;
+        RaceView racersA{},racersB{};
+        if(session_.race) racersB=raceAfter_;
         stepping_=true;
         lock.unlock();
         auto now=Timer::now();
@@ -98,6 +119,7 @@ void Simulation::run() {
             }
             a=b;
             b=session_.trial.read(mode);
+            if(session_.race) {racersA=racersB;racersB=session_.field();}
         });
         auto cpu=std::chrono::duration<double,std::milli>(Timer::now()-now).count();
         last=now;
@@ -109,6 +131,11 @@ void Simulation::run() {
             current_=session_.car.state();
             before_=a;
             after_=b;
+            if(session_.race) {
+                raceBefore_=racersA;
+                raceAfter_=racersB;
+                session_.race->readTrails(traffic_);
+            }
             trail_=session_.wake();
             boundary_=now-std::chrono::duration_cast<Timer::duration>(
                 std::chrono::duration<double>(clock.blend()*FixedClock::period));

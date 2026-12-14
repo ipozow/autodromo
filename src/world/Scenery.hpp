@@ -1,5 +1,5 @@
 #pragma once
-#include "Mesh.hpp"
+#include "Crowd.hpp"
 #include "sim/Track.hpp"
 
 namespace autodromo {
@@ -14,6 +14,7 @@ struct Scenery {
     std::vector<Batch> batches;
     U32 firstRidge{},ridgeIndices{};
     std::vector<simd_uchar4> reflectance;
+    Audience audience;
 };
 inline constexpr int fieldWidth=2048,fieldHeight=1536;
 Scenery buildScenery(const Track& track,const std::filesystem::path& assets={});

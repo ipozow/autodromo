@@ -49,7 +49,9 @@ void Metrics::writeCSV(const char* path) const {
          "trial_phase,lap,sector,elapsed_s,last_s,best_s,reference_s,delta_s,sector1_s,sector2_s,sector3_s,"
          "turn,turn_s,turn_delta_s,ghost_mode,ghost_active,ghost_m,ghost_draw,ghost_mirror,wrong_way,bloom,"
          "review_turn,sheet,completed,still,review_s,review_delta_s,inset_turn,inset_s,inset_ghost,light,preferred_latency,"
-         "world_draws,mirror_batches,inset_batches,wire_batches";
+         "world_draws,mirror_batches,inset_batches,wire_batches,"
+         "race_phase,race_position,race_laps,difficulty,rivals_main,rivals_rear,rivals_shadow,rival_triangles,"
+         "car,mixed_grid,full_grid,rivals_reflected,spectators_main,spectator_triangles";
     if(profile) out<<",gpu_hz,visibility_ms,probe_ms,shadow_ms,mirror_ms,inset_ms,world_ms,bloom_ms,composite_ms";
     out<<'\n';
     out.precision(15);
@@ -72,7 +74,11 @@ void Metrics::writeCSV(const char* path) const {
            <<','<<s.ghostStation<<','<<s.ghostDraw<<','<<s.ghostMirror<<','<<s.wrongWay<<','<<s.bloom
            <<','<<s.reviewTurn<<','<<s.sheet<<','<<s.completed<<','<<s.still
            <<','<<s.reviewTime<<','<<s.reviewDelta<<','<<s.insetTurn<<','<<s.insetTime<<','<<s.insetGhost<<','<<s.light<<','<<s.latency
-           <<','<<s.worldDraws<<','<<s.rearBatches<<','<<s.insetBatches<<','<<s.wireBatches;
+           <<','<<s.worldDraws<<','<<s.rearBatches<<','<<s.insetBatches<<','<<s.wireBatches
+           <<','<<s.racePhase<<','<<s.racePosition<<','<<s.raceLaps<<','<<s.difficulty
+           <<','<<s.rivalsMain<<','<<s.rivalsRear<<','<<s.rivalsShadow<<','<<s.rivalTriangles
+           <<','<<s.car<<','<<s.mixedGrid<<','<<s.fullGrid<<','<<s.rivalsReflected
+           <<','<<s.spectators<<','<<s.crowdTriangles;
         if(profile) {
             out<<','<<s.frequency;
             for(auto stage:s.stages) out<<','<<stage;

@@ -34,6 +34,10 @@ struct Sample {
     double elapsed{},lastLap{},bestLap{},reference{},delta{},cornerTime{},cornerDelta{};
     std::array<double,3> sectors{};
     bool hasGhost{},ghostDraw{},ghostMirror{},wrongWay{};
+    unsigned spectators{},crowdTriangles{};
+    unsigned racePhase{},racePosition{},raceLaps{},difficulty{},rivalsMain{},rivalsRear{},rivalsShadow{},rivalTriangles{};
+    unsigned car{},rivalsReflected{};
+    bool mixedGrid{},fullGrid{};
     unsigned reviewTurn{};
     bool sheet{},completed{},still{};
     double reviewTime{},reviewDelta{};

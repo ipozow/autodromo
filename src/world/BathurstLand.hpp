@@ -20,7 +20,7 @@ public:
     std::vector<simd_uchar4> cover;
 private:
     static constexpr int cell=40, columns=54, rows=72;
-    static constexpr V2 origin{-1200,-320};
+    const V2 origin;
     std::vector<std::vector<int>> neighbours_;
 };
 U32 valley(SectorBuilder& m,const Ground& field);

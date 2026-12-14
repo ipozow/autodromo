@@ -21,16 +21,115 @@ struct Drive::Presentation {
 Drive::Drive(MTL::Device* device,const Options& opts)
   :options_(opts),track_(opts.circuit,opts.resources),
    renderer_(device,track_,opts.resources,opts.offscreen?1:opts.frames+opts.warmup,opts.samples,opts.light),
-   simulation_(track_,opts.scripted,opts.startDistance,true,opts.timed,opts.records,opts.lap,opts.leadSeconds,opts.follow) {
-    options_.view.selected=opts.circuit;
-    options_.view.timed=opts.timed;
-    options_.view.selectedLight=opts.light;
-    options_.view.ghostMode=opts.ghost;
+   simulation_(std::make_unique<Simulation>(track_,opts.scripted,opts.startDistance,true,opts.session.timed(),opts.records,
+                                             opts.lap,opts.leadSeconds,opts.follow,opts.view.car,opts.driver,opts.session)) {
+    syncSession();
+    if(opts.startInGarage) openGarage(false);
     presented_=std::make_shared<Presentation>(opts.frames+opts.warmup);
     if(!opts.offscreen) {
         audioReady_=audio_.start();
         if(!audioReady_) options_.view.audioUnavailable=true;
     }
+}
+void Drive::syncSession() {
+    auto& opts=options_;
+    std::snprintf(opts.view.driver.data(),opts.view.driver.size(),"%s",opts.driverName.c_str());
+    options_.view.selected=opts.circuit;
+    options_.view.session=opts.session;
+    options_.view.selectedLight=opts.light;
+    options_.view.ghostMode=opts.ghost;
+}
+void Drive::resetClock() {
+    last_={};
+    std::lock_guard lock(presented_->mutex);
+    presented_->cadence={};
+    presented_->last=0;
+}
+void Drive::openGarage(bool resume) {
+    if(!options_.profiles || change_ || garage_) return;
+    auto& view=options_.view;
+    input_.clear();
+    reset_=false;
+    review_={};
+    view.paused=true;
+    view.sheet=false;
+    simulation_->controls({},true,false,options_.ghost);
+    simulation_->flushRecords();
+    if(audioReady_) audio_.publish({.gain=0});
+    Options pending=options_;
+    pending.circuit=view.selected;
+    pending.light=view.selectedLight;
+    pending.session=view.session;
+    garage_=std::make_unique<Garage>(pending,track_,resume);
+}
+void Drive::leaveGarage(Garage::Result result) {
+    if(result==Garage::Result::stay) return;
+    auto& view=options_.view;
+    if(result==Garage::Result::drive) {
+        const auto& picked=garage_->view();
+        // Keep the Metal residency set on a change of car or driver. Only
+        // a different circuit or sun requires a new scene and light probe.
+        change_=picked.driver.circuit!=options_.circuit || picked.light!=options_.light;
+        bool reset=!options_.startInGarage || picked.driver.id!=options_.driver ||
+                    picked.driver.car!=view.car || picked.session!=options_.session;
+        if(!options_.startInGarage) options_.startDistance=-43;
+        garage_->apply(options_);
+        if(!change_ && reset) {
+            simulation_.reset();
+            simulation_=std::make_unique<Simulation>(track_,false,options_.startDistance,true,options_.session.timed(),
+                options_.records,0,0,false,view.car,options_.driver,options_.session);
+        }
+        view.trial={};
+        view.race={};
+        view.pose={};
+        view.trail={};
+        view.traffic=nullptr;
+        view.time=0;
+    } else options_.driverName=garage_->view().driver.name;
+    syncSession();
+    release();
+    garage_.reset();
+    input_.clear();
+    view.paused=false;
+    resetClock();
+}
+GarageHit Drive::locate(float x,float y) const {
+    const auto& view=options_.view;
+    if(!garage_ || !view.width || !view.height) return {};
+    GarageLayout layout(garage_->view(),view.width,view.height,view.touch.screen);
+    return layout.at(x*view.width,y*view.height);
+}
+bool Drive::hover(float x,float y) {
+    return garage_ && garage_->hover(locate(x,y));
+}
+void Drive::press(float x,float y) {
+    if(change_) return;
+    if(garage_) {
+        auto hit=locate(x,y);
+        rotating_=hit.action==GarageAction::orbit;
+        if(!rotating_ && hit.action!=GarageAction::none) leaveGarage(garage_->choose(hit));
+        return;
+    }
+    const auto& v=options_.view;
+    if(v.race.complete()) {
+        ResultsLayout layout(v.width,v.height,v.touch.screen);
+        float px=x*v.width/layout.scale,py=y*v.height/layout.scale;
+        if(layout.retry.contains(px,py)) activate(Key::confirm);
+        if(layout.home.contains(px,py)) activate(Key::garage);
+        return;
+    }
+    if(!v.paused || v.sheet || !options_.profiles || v.touch.screen) return;
+    auto scale=hudScale(v.width,v.height);
+    float px=(x-.5f)*v.width/scale+362,py=(y-.5f)*v.height/scale+212;
+    if(py>365 && py<424 && px>=512) openGarage(true);
+    else if(py>365 && py<424 && px<218) activate(Key::pause);
+    else if(py>365 && py<424 && v.session.timed()) activate(Key::times);
+    else if(px>26 && px<358 && py>301 && py<345) activate(Key::confirm);
+    else if(px>26 && px<358 && py>112 && py<190) activate(Key::track);
+    else if(px>26 && px<358 && py>194 && py<218) activate(Key::mode);
+    else if(px>26 && px<358 && py>=218 && py<244) activate(Key::ghost);
+    else if(px>26 && px<358 && py>=244 && py<270) activate(Key::light);
+    else if(px>26 && px<358 && py>=270 && py<293 && v.session.racing()) activate(Key::inset);
 }
 void Drive::suspend() {
     if(options_.frames || options_.sessionSmoke) return;
@@ -39,16 +138,15 @@ void Drive::suspend() {
     options_.view.sheet=false;
     review_={};
     options_.view.selected=options_.circuit;
-    options_.view.timed=options_.timed;
+    options_.view.session=options_.session;
     options_.view.selectedLight=options_.light;
-    simulation_.controls({},true,false,options_.ghost);
+    simulation_->controls({},true,false,options_.ghost);
     audio_.publish({.gain=0});
-    last_={};
-    std::lock_guard lock(presented_->mutex);
-    presented_->cadence={};
-    presented_->last=0;
+    release();
+    resetClock();
 }
 Panel Drive::panel() const {
+    if(garage_) return Panel::garage;
     auto& view=options_.view;
     if(view.sheet) return review_.playing?Panel::replay:Panel::times;
     return view.paused?Panel::pause:Panel::driving;
@@ -59,14 +157,36 @@ void Drive::key(Key key,bool held) {
 }
 void Drive::button(Button button,bool down) {
     if(down) options_.view.padHints=true;
-    activate(input_.change(button,down,panel()));
+    auto action=input_.change(button,down,panel());
+    if(panel()==Panel::pause && options_.view.session.racing() && action==Key::times) action=Key::inset;
+    if(options_.profiles && panel()==Panel::pause && button==Button::up && action==Key::inset)
+        action=Key::garage;
+    activate(action);
 }
 void Drive::disconnect() {
     input_.clearPad();
     options_.view.padHints=false;
 }
 void Drive::activate(Key key) {
+    if(key==Key::count || change_) return;
     auto& view=options_.view;
+    if(garage_) {
+        leaveGarage(garage_->key(key,view.padHints));
+        return;
+    }
+    if(view.race.complete()) {
+        if(key==Key::garage || key==Key::pause) openGarage(false);
+        else if(key==Key::confirm && !options_.frames) {
+            simulation_.reset();
+            simulation_=std::make_unique<Simulation>(track_,false,-43,true,false,
+                options_.records,0,0,false,view.car,options_.driver,options_.session);
+            view.race={};view.paused=false;
+            input_.clear();
+            resetClock();
+        }
+        return;
+    }
+    if(key==Key::garage) {openGarage(true);return;}
     switch(key) {
         case Key::camera:
             if(view.sheet && review_.playing) {review_.lens();break;}
@@ -74,32 +194,36 @@ void Drive::activate(Key key) {
             break;
         case Key::reset: if(!view.paused) reset_=true;break;
         case Key::replay:
-            if(!options_.timed || view.paused || (options_.frames && !options_.trialSmoke)) break;
+            if(!options_.session.timed() || view.paused || (options_.frames && !options_.trialSmoke)) break;
             // Snapshot first. The next display callback resolves whether
             // the last turn belongs to this lap or the one just completed.
             if(!view.trial.corner && !view.trial.last) break;
             input_.clear();
             view.paused=view.sheet=true;
             view.selected=options_.circuit;
-            view.timed=true;
+            view.session=options_.session;
             review_={};
             review_.playing=true;
             break;
         case Key::times:
-            if(!options_.timed || (options_.frames && !options_.trialSmoke)) break;
+            if(!options_.session.timed() || (options_.frames && !options_.trialSmoke)) break;
             if(view.sheet && review_.playing) {review_.playing=false;break;}
             if(!view.paused) {
                 view.paused=true;
                 input_.clear();
                 view.selected=options_.circuit;
-                view.timed=true;
+                view.session=options_.session;
             }
             view.sheet=!view.sheet;
             review_={};
             break;
-        case Key::inset: view.autoReplay=!view.autoReplay;break;
+        case Key::inset:
+            if(view.paused && !view.sheet && view.session.racing()) view.session.length();
+            else if(!options_.session.racing()) view.autoReplay=!view.autoReplay;
+            break;
         case Key::ghost:
-            if(options_.timed || (view.paused && view.timed))
+            if(view.paused && !view.sheet && view.session.racing()) view.session.pace();
+            else if(options_.session.timed() || (view.paused && view.session.timed()))
                 view.ghostMode=options_.ghost=GhostMode((unsigned(options_.ghost)+1)%3);
             break;
         case Key::up: case Key::down:
@@ -114,10 +238,10 @@ void Drive::activate(Key key) {
         case Key::left: case Key::right:
             if(view.sheet && !review_.playing) review_.jump=key==Key::left?-1:1;
             else if(view.paused && !view.sheet && !options_.frames)
-                view.selected=view.selected==Circuit::panorama?Circuit::bahia:Circuit::panorama;
+                view.selected=cycleCircuit(view.selected,key==Key::left?-1:1);
             break;
         case Key::mode:
-            if(view.paused && !view.sheet && !options_.frames) view.timed=!view.timed;
+            if(view.paused && !view.sheet && !options_.frames) view.session.cycle();
             break;
         case Key::light:
             if(view.paused && !view.sheet && !options_.frames)
@@ -125,12 +249,18 @@ void Drive::activate(Key key) {
             break;
         case Key::confirm:
             if(!view.paused || view.sheet || options_.frames) break;
+            if(options_.profiles && options_.driver) {
+                try {
+                    RecordBook(options_.records).choose({options_.driver,view.car,view.selected});
+                } catch(const std::exception& e) {std::fprintf(stderr,"Selección: %s\n",e.what());}
+            }
             options_.circuit=view.selected;
-            options_.timed=view.timed;
+            options_.session=view.session;
             options_.light=view.selectedLight;
             options_.startDistance=-43;
             view.paused=false;
             view.trial={};
+            view.race={};
             change_=true;
             break;
         case Key::pause:
@@ -138,15 +268,10 @@ void Drive::activate(Key key) {
             view.sheet=false;
             review_={};
             view.selected=options_.circuit;
-            view.timed=options_.timed;
+            view.session=options_.session;
             view.selectedLight=options_.light;
             input_.clear();
-            if(!view.paused) {
-                last_={};
-                std::lock_guard lock(presented_->mutex);
-                presented_->last=0;
-                presented_->cadence={};
-            }
+            if(!view.paused) resetClock();
             break;
         case Key::hud: view.hud=!view.hud;if(!view.hud) view.details=false;break;
         case Key::details:
@@ -177,18 +302,25 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
         std::clamp(pad.steer,-1.f,1.f),
         pressed(Key::reverse)>0 || pad.reverse,pressed(Key::handbrake)>0 || pad.handbrake};
     int keys=int(input_.pressed(Key::right))-int(input_.pressed(Key::left));
-    simulation_.controls(input,req.paused,reset_,options_.ghost,keys);
+    simulation_->controls(input,req.paused,reset_,options_.ghost,keys);
     reset_=false;
-    auto snapshot=simulation_.read(req.sheet && review_.completed);
+    auto snapshot=simulation_->read(req.sheet && review_.completed,req.session.racing()?&traffic_:nullptr);
     if(req.sheet) {
         if(!review_.initialized && !snapshot.trial.corner && snapshot.trial.last)
-            snapshot.trial=simulation_.read(true).trial;
+            snapshot.trial=simulation_->read(true).trial;
         review_.sync(snapshot.trial);
         req.selectedTurn=review_.selected;
     }
     req.pose=snapshot.pose;
     req.trail=snapshot.trail;
     req.trial=snapshot.trial;
+    req.race=snapshot.race;
+    req.traffic=req.race.active()?&traffic_:nullptr;
+    if(req.race.complete() && !req.paused && !options_.frames) {
+        req.paused=true;
+        simulation_->controls({},true);
+        input_.clear();
+    }
     req.time=float(snapshot.elapsed);
     req.steps=snapshot.steps;
     req.physicsMs=snapshot.physicsMs;
@@ -209,9 +341,21 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
         });
     }
     std::optional<Request> alternate;
-    if(req.sheet && review_.playing) {
+    if(garage_) {
+        garage_->animate();
+        alternate=req;
+        alternate->garage=&garage_->view();
+        alternate->car=garage_->view().driver.car;
+        alternate->trial={};
+        alternate->race={};
+        alternate->trail={};
+        alternate->traffic=nullptr;
+        alternate->pose={};
+        alternate->camera=Camera::chase;
+        alternate->motion=false;
+    } else if(req.sheet && review_.playing) {
         review_.advance(req.intervalMs*.001,pressed(Key::right)-pressed(Key::left));
-        if(auto clip=simulation_.review(review_.completed,review_.selected,review_.position,review_.details)) {
+        if(auto clip=simulation_->review(review_.completed,review_.selected,review_.position,review_.details)) {
             review_.duration=clip->clip.duration;
             alternate=turnView(req,*clip,track_,review_.camera,review_.still);
         } else review_.playing=false;
@@ -225,14 +369,15 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     ++frames_;
     bool finished=options_.frames && frames_>=options_.frames+options_.warmup;
     if(finished) {
-        simulation_.controls({},true);
+        simulation_->controls({},true);
         audio_.publish({.gain=0});
     }
     return finished;
 }
 bool Drive::finish() {
     audio_.stop();
-    simulation_.controls({},true);
+    simulation_->controls({},true);
+    simulation_->flushRecords();
     renderer_.drain();
     if(!options_.frames) return true;
     auto data=renderer_.metrics();
@@ -257,7 +402,7 @@ bool Drive::finish() {
     if(!options_.csv.empty()) data.writeCSV(options_.csv.c_str());
     data.summary(options_.warmup);
     std::printf("Presentation | skipped=%u pending=%u\n",skipped,pending);
-    auto snapshot=simulation_.read();
+    auto snapshot=simulation_->read();
     std::printf("Window | submitted=%u | displayed after warmup=%u/%u | max %.2f km/h | ticks %llu | discarded %.4f s | audio callbacks=%u\n",
                 frames_,displayed,options_.frames,maxKmh_,static_cast<unsigned long long>(snapshot.ticks),
                 snapshot.discarded,audio_.callbacks());
