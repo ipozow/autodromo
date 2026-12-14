@@ -49,25 +49,26 @@ struct SessionCheck {
             case 5: check(v.selectedTurn==13);action(pad.buttonX);break;
             case 6: check(v.trial.completed && v.trial.lap==1);action(pad.buttonB);break;
             case 7: check(panel==Panel::pause);direction(1,0);break;
-            case 8: check(v.selected==Circuit::bahia && v.timed);action(pad.leftShoulder);break;
-            case 9: check(!v.timed && v.selectedLight==Light::day);action(pad.rightShoulder);break;
-            case 10: check(v.selectedLight==Light::afternoon);action(pad.buttonA);break;
-            case 11:
+            case 8: check(v.selected==Circuit::bahia && v.session.timed());action(pad.leftShoulder);break;
+            case 9: check(v.session.racing());action(pad.leftShoulder);break;
+            case 10: check(v.session.mode==Discipline::practice && v.selectedLight==Light::day);action(pad.rightShoulder);break;
+            case 11: check(v.selectedLight==Light::afternoon);action(pad.buttonA);break;
+            case 12:
                 check(panel==Panel::driving && options.circuit==Circuit::bahia &&
-                      v.trial.phase==TrialPhase::practice && !options.timed && options.light==Light::afternoon);
+                      v.trial.phase==TrialPhase::practice && !options.session.timed() && options.light==Light::afternoon);
                 action(pad.rightShoulder);break;
-            case 12: check(v.camera==Camera::cabin);action(pad.buttonMenu);break;
-            case 13: check(panel==Panel::pause);direction(-1,0);break;
-            case 14: check(v.selected==Circuit::panorama);direction(0,-1);break;
-            case 15: check(v.timed && v.selectedLight==Light::afternoon);action(pad.rightShoulder);break;
-            case 16: check(v.selectedLight==Light::sunset);action(pad.buttonA);break;
-            case 17:
-                check(panel==Panel::driving && options.circuit==Circuit::panorama && v.timed &&
+            case 13: check(v.camera==Camera::cabin);action(pad.buttonMenu);break;
+            case 14: check(panel==Panel::pause);direction(-1,0);break;
+            case 15: check(v.selected==Circuit::panorama);direction(0,-1);break;
+            case 16: check(v.session.timed() && v.selectedLight==Light::afternoon);action(pad.rightShoulder);break;
+            case 17: check(v.selectedLight==Light::sunset);action(pad.buttonA);break;
+            case 18:
+                check(panel==Panel::driving && options.circuit==Circuit::panorama && v.session.timed() &&
                       v.trial.phase==TrialPhase::approach && !v.trial.last && !v.trial.best);
                 direction(1,0);break;
-            case 18:
+            case 19:
                 check(!v.autoReplay && options.light==Light::sunset);
-                std::puts("GameController | 18 actions, replay, pause, two circuits, both modes, three light settings | PASS");
+                std::puts("GameController | 19 actions, replay, pause, two circuits, three modes, three light settings | PASS");
                 return true;
             default:check(false);
         }

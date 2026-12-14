@@ -1,6 +1,6 @@
 # Contributing to Autódromo
 
-Start with the [build instructions](README.md#build-and-run). The supported target is a native arm64 app on macOS 26 or later. Please use English for documentation, issue descriptions and changes to developer-facing help. The current in-game interface is Spanish.
+Start with the [build instructions](README.md#build-and-run). The primary target is a native arm64 app on macOS 26 or later. The experimental [iPhone target](docs/iphone.md) shares the C++ libraries and Metal shaders. Please use English for documentation, issue descriptions and changes to developer-facing help. The current in-game interface is Spanish.
 
 ## A small first change
 

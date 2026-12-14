@@ -12,6 +12,6 @@ Relevant inputs include local ghost records, meshes, terrain, images, measuremen
 
 ## Local data and distribution
 
-The game stores personal best laps in `~/Library/Application Support/Autodromo/Records/`. Benchmark CSVs and captures remain at the selected local path. Optional geospatial reconstruction can download public data. The game itself works offline.
+The game stores local driver names, lap times, dates, splits and personal best recordings under `~/Library/Application Support/Autodromo/Records/` on macOS or in Application Support inside the iPhone app container. Anyone with access to the app can switch profiles. Exclude the database, its journal files and legacy recordings from reports. Screenshots can show a driver name. Benchmark CSVs and captures remain at the selected local path. Optional geospatial reconstruction can download public data. The game itself works offline.
 
 Build from reviewed source. Local packages use ad hoc signing and carry no Developer ID notarization. SHA-256 sums check download integrity. They do not authenticate a publisher independently of GitHub.

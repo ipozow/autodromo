@@ -32,18 +32,18 @@ void saveAmbient(const std::filesystem::path& file,const Mesh& mesh,std::span<co
     out.write(reinterpret_cast<const char*>(&h),sizeof(h));
     out.write(reinterpret_cast<const char*>(shadow.data()),shadow.size());
     out.close();
-    if(!out) throw std::runtime_error("No se pudo guardar la oclusión de Bathurst");
+    if(!out) throw std::runtime_error("No se pudo guardar la oclusión del circuito");
 }
 void loadAmbient(const std::filesystem::path& file,Mesh& mesh) {
     std::ifstream in(file,std::ios::binary);
     Header h{};
     if(!in.read(reinterpret_cast<char*>(&h),sizeof(h)) || h.name!=format ||
        h.vertices!=mesh.vertices.size() || h.indices!=mesh.indices.size())
-        throw std::runtime_error("Falta Bathurst.ambient o corresponde a otra geometría");
+        throw std::runtime_error("Falta la oclusión del circuito o corresponde a otra geometría");
     std::vector<std::uint8_t> shadow(mesh.vertices.size());
     if(!in.read(reinterpret_cast<char*>(shadow.data()),shadow.size()) ||
        in.peek()!=std::char_traits<char>::eof() || h.checksum!=signature(mesh,shadow))
-        throw std::runtime_error("Los datos de luz y la geometría de Bathurst no coinciden");
+        throw std::runtime_error("Los datos de luz y la geometría del circuito no coinciden");
     for(size_t i=0;i<mesh.vertices.size();++i) {
         auto& rgb=mesh.vertices[i].rgb;
         auto authored=rgb>>24;

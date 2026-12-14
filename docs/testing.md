@@ -4,9 +4,11 @@ Start with [the prerequisites](../README.md#build-and-run). Use a physical Apple
 
 ## What runs where
 
-[GitHub Actions](../.github/workflows/ci.yml) uses an arm64 macOS 26 hosted runner with a read-only token. It verifies offline terrain reconstruction, compiles native libraries and test targets, runs CTest excluding the GPU label, audits the measurement fixtures and checks the source ZIP. It also compiles the app when the Metal Toolchain is available on the image. The workflow cannot establish physical GPU performance. No self-hosted runner or private credentials are needed.
+[GitHub Actions](../.github/workflows/ci.yml) uses an arm64 macOS 26 hosted runner with a read-only token. It verifies offline terrain reconstruction, compiles native libraries and test targets, runs CTest excluding the GPU label, audits the measurement fixtures and checks the source ZIP. It also compiles the macOS app and unsigned iPhone build when the Metal Toolchain is available on the image. The workflow cannot establish physical GPU performance. No self-hosted runner or private credentials are needed.
 
 Use `./tools/check_metal.sh out/local-check` on a trusted checkout to build the app, run all tests, create packages and repeat the build from the source ZIP. The final exact comparison requires the same GPU and toolchain as the reference images. For other environments follow the packaging instructions below without `--exact`.
+
+The [iPhone checks](iphone.md#graphics-and-measurement) include a CPU test for tilt, touch and safe areas (`input.phone`) and an offscreen Mac GPU test for the mobile HUD, timing and replay (`metal4.phone`). Physical iPhone tests are separate.
 
 ## Development builds
 
@@ -25,22 +27,34 @@ for preset in release debug xcode sanitize; do
 done
 ```
 
-After a release build, `ctest --preset release -LE gpu` selects CPU tests and `ctest --preset release -L gpu` selects the seven GPU tests. Use `python3 tests/test_mediciones.py -v` for the seven report tests and `python3 tests/test_distribution.py -v` for the offline source archive and local documentation links.
+After a release build, `ctest --preset release -LE gpu` selects CPU tests and `ctest --preset release -L gpu` selects the GPU tests. Use `python3 tests/test_mediciones.py -v` for report tests and `python3 tests/test_distribution.py -v` for the offline source archive and local documentation links.
 
 | Test family | What it exercises |
 | --- | --- |
 | dynamics.drive, contact, suspension, maneuvers | Wheel and tire forces, suspension response, driving maneuvers |
+| dynamics.fleet | Relative acceleration, braking, car-specific audio and six complete car/circuit combinations |
+| dynamics.spa, world.spa_samples | Reconstruction, projected elevations, 19 turns, gate timing, version 1 database upgrade and independent Spa records for all three models |
+| dynamics.race | Count-in, forward progress, per-vehicle contacts, AI overtakes, measured gaps, classification, pausing and recovery |
+| world.rival_geometry | Shared vertices, reduced index counts, rigid-part and material constraints |
+| metal4.race | Opponent reflections and removal, rear visibility, starting lights, LOD comparison, tyre marks, mixed field and result screens |
+| dynamics.records | Multi-driver history, per-car ghosts, legacy import, rollback, isolation and recovery |
+| input.garage | Profiles, naming, selection, history, input navigation and safe-area hit tests |
+| metal4.garage | Car selection and rotation, desktop and mobile garage pages with API and shader validation |
 | dynamics.panorama, trial | Track geometry, projection, grade, interpolated crossings, sectors, corner timing, seeking, record integrity and save failures |
 | dynamics.keyboard, worker | Digital steering, reversal, stick range, scripted laps, automatic replays, pause and resume |
-| audio.synthesis | Engine, surface response, stereo motion, Doppler and continuity across 137-sample blocks |
-| world.assets, integrity, terrain | Original car mesh, maps, materials, ambient visibility, hashes, terrain support and canopy clearance |
+| audio.synthesis | Count-in cues, surrounding engines, surface response, stereo motion, Doppler and continuity across 137-sample blocks |
+| world.assets, integrity, terrain | All three car meshes, maps, materials, ambient visibility, hashes, terrain support and canopy clearance |
 | world.specular, irradiance | Independent numerical integration and analytic lighting distributions |
 | world.cameras, driver | Camera placement, plan scale and driver articulation |
 | metal4.device, render, validation | Device capabilities, Bahía Clara rendering, MetalFX when available, API and shader validation with the [MSL fallback](architecture.md) |
 | metal4.fence | Spatial and temporal fence error over 60 frames against triple resolution on each axis |
 | metal4.mount, ghost-validation | Ghost on and off, rear view, timing inset, 23 corner cameras, braking signs and validation |
 | diagnostics.telemetry | Sector rounding, interval statistics, pacing, largest differences and CSV output |
-| input.extended, session | Controller mapping, virtual input, focus loss, scale and session changes using real simulation and a private Metal target |
+| input.extended, session | Controller mapping, virtual input, garage transitions, persistent profile selection, focus loss, scale and session changes using real simulation and a private Metal target |
+
+Run `build/release/race_tests assets all` for the extended traffic matrix. It checks every combination of three circuits, three player cars, three difficulty levels and both field compositions with a stationary player. The test checks that the other five drivers finish without a recovery and that the fastest finisher's time decreases with each step in difficulty. It also runs five-lap mixed races with a scripted player.
+
+For the 162 playable configurations, run `build/release/race_tests assets matrix`. Each run uses the real simulation with scripted player inputs, from the grid to the player’s finish. It also varies race length across 1, 3 and 5 laps. It checks lap progression, the running order, interval signs, overtakes, classification, time-trial isolation and the absence of automatic recoveries. The regular suite separately tests a player victory with the time-trial steering controller on Bahía Clara. See [race measurement commands](racing.md#repeatable-measurements).
 
 ## Sanitizers and concurrency
 
@@ -49,8 +63,8 @@ The sanitize preset combines AddressSanitizer and UndefinedBehaviorSanitizer. Th
 ```sh
 cmake -S . -B build/thread-check -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer'
-cmake --build build/thread-check -j6 --target trial_tests worker_tests
-TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/thread-check --output-on-failure -R 'dynamics\.(worker|trial)'
+cmake --build build/thread-check -j6 --target trial_tests worker_tests records_tests race_tests
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/thread-check --output-on-failure -R 'dynamics\.(worker|trial|records|race)$'
 ```
 
 ## Visible window
@@ -64,12 +78,13 @@ python3 tools/medir.py build/smoke-final.csv --screen --warmup 0 --controls
 "$APP" --trial-smoke --size 1440x900 --csv build/trial-final.csv
 python3 tools/medir.py build/trial-final.csv --screen --warmup 0 --review
 "$APP" --session-smoke --size 1440x900
+"$APP" --garage-smoke --size 1440x900
 ASAN_OPTIONS=detect_stack_use_after_return=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:suppressions="$PWD/cmake/metal-cpp.supp" \
   ./build/sanitize/Autodromo.app/Contents/MacOS/Autodromo --session-smoke --size 1440x900
 ```
 
-These checks are separate from the headless Metal tests. They do not replace a physical controller, listening on speakers and headphones, real vehicle calibration, a road survey or long foreground sessions across the [target devices](../ROADMAP.md).
+The garage window check sends AppKit key and mouse events within its own window, creates a temporary local profile, selects another car, switches tracks and validates the original profile. The temporary database is separate from Application Support. These checks are separate from the headless Metal tests. They do not replace a physical controller, listening on speakers and headphones, real vehicle calibration, a road survey or long foreground sessions across the [target devices](../ROADMAP.md).
 
 ## Captures and preview
 
@@ -78,13 +93,17 @@ APP=./build/release/Autodromo.app/Contents/MacOS/Autodromo
 "$APP" --lap 2 --follow --at 108.57 --size 1920x1080 --capture build/contrarreloj.png
 "$APP" --lap 2 --follow --at 108.57 --camera cabin --no-hud --size 1920x1080 --capture build/cabina.png
 "$APP" --light sunset --no-hud --size 1920x1080 --capture build/atardecer.png
+"$APP" --car cala --track bahia --at 6 --camera quarter --size 1920x1080 --capture build/cala.png
+mkdir -p build/studio
+build/release/garage_gpu_tests build/release/generated build/studio
 "$APP" --lap 2 --follow --at 199.7 --completed --times --size 1920x1080 --capture build/tiempos.png
 "$APP" --lap 2 --follow --at 199.7 --completed --review 14 --cursor 4.8 --telemetry --size 1920x1080 --capture build/dipper.png
 cmake --build --preset release --target make_preview
 ./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Panorama.mp4 --panorama
+./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Spa.mp4 --spa-race
 ```
 
-`--at` advances seconds from the grid or selected lap. `--follow` varies that lap's line and braking, or varies lap two from the grid. `--ghost previous|best|hidden` chooses a reference. Automated runs never use personal records. The optional export writes a new 45-second 1080p H.264 file at 60 frames per second with 48 kHz AAC stereo. It renders offline and does not capture the desktop. See [social video tools](../tools/spot/README.md) for other cuts.
+`--car cala|bruma|filo` sets the vehicle. Automated runs default to the Bruma S6. The garage GPU test creates a disposable profile and renders the three cars, two sets of menus and full history from a simulated five-lap session. `--at` advances seconds from the grid or selected lap. `--follow` varies that lap's line and braking, or varies lap two from the grid. `--ghost previous|best|hidden` chooses a reference. Automated runs never use personal records. The optional exports write new 1080p H.264 files at 60 frames per second with 48 kHz AAC stereo. The Mount Panorama edit is 45 seconds long. The 30-second Spa edit operates the garage with a disposable profile, then follows the same Filo V8 through the start, La Source, Eau Rouge and classification of a one-lap mixed race. All race cuts come from one continuous simulation. A synthesized idle under the menu and a coasting engine fade under the results are part of the edit. The export renders offline and does not capture the desktop. The encoding rate is independent of live display performance. See [social video tools](../tools/spot/README.md) for other cuts.
 
 ## Packaging
 
@@ -99,7 +118,7 @@ Use an empty destination. The packager installs the bundle, checks arm64, verifi
 
 In a Git checkout the source packager reads the working contents of tracked files. Review and stage intended additions first. It includes community files and licenses. Build products and full measurement records stay out. An offline extraction can reconstruct the archive using a restricted source file list.
 
-The verification script checks both ZIPs, installs into a temporary path with spaces, rebuilds with CMake, runs CTest and report tests, then checks four captures from each app. On the same reference machine add `--exact` to compare all eight images against the checked-in PNGs, generated assets, license files and the repacked source ZIP byte for byte. Signed executables and app ZIP metadata can differ between builds.
+The verification script checks both ZIPs, installs into a temporary path with spaces, rebuilds the app and the optional video exporter with CMake, runs CTest and report tests, then checks six captures from each app. On the same reference machine add `--exact` to compare all twelve images against the checked-in PNGs, generated assets, license files and the repacked source ZIP byte for byte. Signed executables and app ZIP metadata can differ between builds.
 
 ## Historical evidence
 

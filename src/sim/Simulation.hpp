@@ -16,19 +16,22 @@ struct Snapshot {
     double discarded{};
     TrialView trial{};
     TrailSnapshot trail;
+    RaceView race{};
 };
 
-// The render thread never owns the physical state. Only a pair of poses is published.
+// The render thread receives immutable snapshots while the physics thread steps the field.
 class Simulation {
 public:
     Simulation(const Track& track,bool scripted,float startDistance,bool paused=false,
                bool timed=true,std::filesystem::path records={},
-               unsigned lap=0,double at=0,bool follow=false);
+               unsigned lap=0,double at=0,bool follow=false,Car model=Car::bruma,DriverID driver=0,
+               SessionConfig config={});
     ~Simulation();
     Simulation(const Simulation&)=delete;
     Simulation& operator=(const Simulation&)=delete;
     void controls(Controls state,bool paused,bool reset=false,GhostMode mode=GhostMode::previous,int steeringKeys=0);
-    Snapshot read(bool completed=false);
+    void flushRecords();
+    Snapshot read(bool completed=false,RivalTrails* traffic=nullptr);
     std::optional<TurnReplay> review(bool completed,unsigned turn,double position,bool telemetry=false);
 private:
     using Timer=std::chrono::steady_clock;
@@ -38,7 +41,9 @@ private:
     LapRun session_;
     double leadIn_{};
     TrialView before_{},after_{};
+    RaceView raceBefore_{},raceAfter_{};
     TrailSnapshot trail_;
+    RivalTrails traffic_;
     GhostMode mode_{GhostMode::previous};
     Controls controls_{};
     int steeringKeys_{};

@@ -72,8 +72,8 @@ int main() {
     std::string line;
     unsigned lines=0;
     while(std::getline(data,line)) {
-        CHECK(std::count(line.begin(),line.end(),',')==93);
-        if(!lines) CHECK(line.ends_with("review_turn,sheet,completed,still,review_s,review_delta_s,inset_turn,inset_s,inset_ghost,light,preferred_latency,world_draws,mirror_batches,inset_batches,wire_batches"));
+        CHECK(std::count(line.begin(),line.end(),',')==107);
+        if(!lines) CHECK(line.ends_with("review_turn,sheet,completed,still,review_s,review_delta_s,inset_turn,inset_s,inset_ghost,light,preferred_latency,world_draws,mirror_batches,inset_batches,wire_batches,race_phase,race_position,race_laps,difficulty,rivals_main,rivals_rear,rivals_shadow,rival_triangles,car,mixed_grid,full_grid,rivals_reflected,spectators_main,spectator_triangles"));
         ++lines;
     }
     CHECK(lines==4 && thermalName(15)==std::string("N/D"));
@@ -87,8 +87,18 @@ int main() {
     CHECK(!defaults.view.profileGPU && parse({"--benchmark","12","--csv","timings.csv","--profile-gpu"}).view.profileGPU);
     rejects({"--profile-gpu","--benchmark","12"});
     CHECK(defaults.view.bloom && !parse({"--no-bloom"}).view.bloom);
-    CHECK(defaults.timed && defaults.circuit==Circuit::panorama && defaults.ghost==GhostMode::previous);
-    CHECK(!parse({"--track","bahia","--practice"}).timed);
+    CHECK(defaults.session.timed() && defaults.circuit==Circuit::panorama && defaults.ghost==GhostMode::previous);
+    CHECK(!parse({"--track","bahia","--practice"}).session.timed());
+    auto race=parse({"--race","--track","spa","--car","filo","--laps","5","--difficulty","2"});
+    CHECK(race.circuit==Circuit::spa && race.view.car==Car::filo && race.session.racing());
+    CHECK(race.session.level==2 && race.session.laps==5 && !race.session.mixed);
+    CHECK(parse({"--mixed-grid","--race"}).session.mixed);
+    rejects({"--mixed-grid"});
+    rejects({"--race","--practice"});
+    rejects({"--race","--laps","4"});
+    rejects({"--race","--difficulty","3"});
+    rejects({"--laps","3"});
+    rejects({"--race","--lap","2","--capture","race.png"});
     auto chase=parse({"--lap","2","--at","31","--follow","--no-ghost","--capture","time.png"});
     CHECK(chase.lap==2 && chase.follow && chase.leadSeconds==31 && chase.ghost==GhostMode::hidden);
     auto replay=parse({"--capture","review.png","--lap","3","--completed","--review","14","--cursor","2.3"});

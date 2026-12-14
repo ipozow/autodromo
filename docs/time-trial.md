@@ -1,6 +1,6 @@
 # Time trials and corner analysis
 
-Start at Mount Panorama or choose Bahía Clara from the pause menu. Time trial is on by default. The [control table](../README.md#drive-your-first-two-laps) covers driving and cameras. The game displays Spanish labels.
+Choose Mount Panorama, Bahía Clara or Spa-Francorchamps from the [garage](garage.md). Time trial is on by default. The [control table](../README.md#drive-your-first-two-laps) covers driving and cameras. The game displays Spanish labels.
 
 ## Three clocks
 
@@ -37,7 +37,7 @@ The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to t
 
 ## Extended gamepad
 
-On track, **X** opens timing, **D-pad up** replays the last corner, **right** toggles the inset and **Y** changes the ghost. In pause, **left / right** switch track, **LB** switches mode, **RB** changes lighting and **A** starts a new session.
+On track, **X** opens timing, **D-pad up** replays the last corner, **right** toggles the inset and **Y** changes the ghost. In pause, **up** opens the garage, **left / right** switch track, **LB** switches mode, **RB** changes lighting and **A** starts a new session.
 
 In the sheet use **up / down** to select, **left / right** for the largest gain or loss, **X** to change lap and **A** to play. During replay **A** pauses or continues, **left / right** seek, **X** toggles graphs, **RB** cycles cameras and **B** returns. **Menu** resumes driving.
 
@@ -49,6 +49,6 @@ Reversing consumes time. First crossings remain on the graph and crossing direct
 
 Recordings contain poses at 120 Hz plus interpolated line crossings. Wheel, steering, suspension, input and contact data allow replay and audio to follow seeks. Preallocated slots retain current, previous and comparison data while a separate slot protects pending saves.
 
-A new best saves in the background under `~/Library/Application Support/Autodromo/Records/` as `mount-panorama.ghost` or `bahia-clara.ghost`. Wait for **RÉCORD PERSONAL GUARDADO** before forcing a quit. **RÉCORD SIN GUARDAR** means the record is available in memory. Normal shutdown or a circuit change retries the write. Forcing a quit may lose the latest result.
+Every completed valid timed lap saves in the background. **Tiempos** in the [garage](garage.md) shows all laps for the active driver, car and track. Open any row for sector and corner times. The fastest lap keeps its 120 Hz trajectory as a personal ghost. Practice, captures and benchmarks are isolated from personal records.
 
-The writer renames a temporary file. Loading checks version, circuit, dimensions, timing consistency, geometry and integrity. Format `ADGH0003` is local to this arm64 version. Practice, captures and benchmarks are isolated from personal records.
+Interactive sessions write to the system SQLite database in the app's Records directory. Each transaction commits the timing data and any new best recording together. The game validates old ADGH0003 ghosts before a one-time import to the first driver's Bruma S6. The [storage guide](garage.md#local-storage-and-migration) explains the paths, save messages and backup procedure.

@@ -1,4 +1,5 @@
 #pragma once
+#include "Cars.hpp"
 #include <array>
 
 namespace autodromo {
@@ -16,7 +17,8 @@ struct Suspension {
 
     static constexpr float cgHeight=.47f;
     static constexpr float tireRate=262000.f; // radial stiffness, N/m
-    static float staticLoad(int i);
+    Car model{Car::bruma};
+    static float staticLoad(int i,Car model=Car::bruma);
     float load(int i,float road) const;
     float travel(int i) const;
     void step(const std::array<float,4>& loads,float forwardForce,float rightForce,float downforce,

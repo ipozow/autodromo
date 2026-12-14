@@ -86,6 +86,92 @@ void passBySound() {
     CHECK(driveSound(shot).gain==0);
 }
 
+void startTones() {
+    Request r;
+    r.race.phase=RacePhase::countdown;
+    for(unsigned step=1;step<=4;++step) {
+        r.race.seconds=double(step)-4;
+        if(step==4) r.race.phase=RacePhase::racing;
+        AudioControls controls;
+        controls.publish(driveSound(r));
+        auto active=controls.sample();
+        CHECK(active.startCue==step);
+        auto silent=active;
+        silent.startCue=0;
+        Synth tones,reference,sliced;
+        constexpr unsigned count=19200;
+        static std::array<float,count> l{},right{},left0{},right0{},left1{},right1{};
+        tones.render(l.data(),right.data(),count,active);
+        reference.render(left0.data(),right0.data(),count,silent);
+        for(unsigned i=0;i<count;i+=128) sliced.render(left1.data()+i,right1.data()+i,128,active);
+        CHECK(l==left1 && right==right1);
+        unsigned crossings=0;
+        float previous=0;
+        for(unsigned i=0;i<count;++i) {
+            auto value=l[i]-left0[i];
+            if(previous<=0 && value>0) ++crossings;
+            if(i>12400) CHECK(!value && right[i]==right0[i]);
+            previous=value;
+        }
+        CHECK(step==4?(crossings>246 && crossings<258):(crossings>64 && crossings<72));
+    }
+    r.race.seconds=.5;
+    CHECK(!driveSound(r).startCue);
+}
+void raceSound() {
+    Request r;
+    r.car=Car::bruma;
+    r.race.phase=RacePhase::racing;
+    r.race.seconds=8;
+    for(auto& bot:r.race.opponents) bot.position={0,200};
+    auto& other=r.race.opponents[0];
+    other.rpm=4600;
+    other.throttle=.96f;
+    other.position={-3,0};
+    auto atLeft=driveSound(r);
+    auto voice=atLeft.traffic[0];
+    CHECK(voice.hz==230 && voice.left>3*voice.right && voice.right>0);
+    r.race.entries[1].model=Car::filo;
+    CHECK(std::abs(driveSound(r).traffic[0].hz-voice.hz*8/6)<.001f);
+    r.race.entries[1].model=Car::bruma;
+    CHECK(!atLeft.traffic[1].hz && !atLeft.traffic[1].left);
+    r.camera=Camera::front;
+    CHECK(driveSound(r).traffic[0].right==voice.left);
+    r.camera=Camera::cabin;
+    CHECK(driveSound(r).traffic[0].left<voice.left*.5f);
+    r.camera=Camera::chase;
+    other.speed=33;
+    other.position={0,12};
+    CHECK(driveSound(r).traffic[0].hz>voice.hz);
+    other.position={0,-12};
+    CHECK(driveSound(r).traffic[0].hz<voice.hz);
+    r.pose.speed=33;
+    CHECK(std::abs(driveSound(r).traffic[0].hz-voice.hz)<.01f);
+    r.paused=true;
+    CHECK(!driveSound(r).traffic[0].hz);
+    r.paused=false;
+    r.race.phase=RacePhase::none;
+    CHECK(!driveSound(r).traffic[0].hz);
+    AudioControls controls;
+    controls.publish(atLeft);
+    auto signal=controls.sample();
+    CHECK(signal.traffic[0].hz==voice.hz && signal.traffic[0].right==voice.right);
+    constexpr unsigned rate=Synth::sampleRate;
+    static std::array<float,rate> l{},right{},a{},b{};
+    Synth cars,alone;
+    cars.render(l.data(),right.data(),rate,signal);
+    signal.traffic={};
+    alone.render(a.data(),b.data(),rate,signal);
+    float dl=0,dr=0;
+    for(unsigned i=0;i<rate;++i) {
+        CHECK(std::isfinite(l[i]) && std::isfinite(right[i]));
+        l[i]-=a[i];right[i]-=b[i];
+        dl+=square(l[i]);dr+=square(right[i]);
+    }
+    CHECK(dl>5*dr && dl>1.f);
+    CHECK(projection(l.data(),230)>5*projection(l.data(),255));
+    std::printf("Race pass-by at 230 Hz | isolated left %.3f, right %.3f\n",dl,dr);
+}
 void roadSound() {
     Pose v;
     v.speed=31;
@@ -130,6 +216,8 @@ void roadSound() {
 int main() {
     roadSound();
     passBySound();
+    startTones();
+    raceSound();
     constexpr unsigned size=48000;
     static std::array<float,size> left{},right{};
     Synth a, b;

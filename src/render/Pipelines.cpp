@@ -24,7 +24,8 @@ Owned<MTL::RenderPipelineState> Pipelines::render(const char* vs,const char* fs,
     auto desc=NS::TransferPtr(MTL4::RenderPipelineDescriptor::alloc()->init());
     desc->setLabel(label(fs));
     const std::string_view fragment=fs;
-    if(std::string_view(vs)=="meshVertex") desc->setVertexFunctionDescriptor(specialize(vs,motion).get());
+    if(std::string_view(vs)=="meshVertex" || std::string_view(vs)=="spectatorVertex")
+        desc->setVertexFunctionDescriptor(specialize(vs,motion).get());
     else desc->setVertexFunctionDescriptor(function(vs).get());
     if(fragment=="surfaceFragment" || fragment=="skyFragment" || fragment=="resolveFragment" ||
        fragment=="glassFragment" || fragment=="wireFragment")
@@ -70,6 +71,7 @@ Pipelines::Pipelines(MTL::Device* device,const std::filesystem::path& path,unsig
     skyMotion=render("fullVertex","skyFragment",hdrFormat,false,samples,true);
     resolveMotion=render("fullVertex","resolveFragment",displayFormat,false,1,true);
     for(int i=0;i<2;++i) {
+        crowd[i]=render("spectatorVertex","surfaceFragment",hdrFormat,false,samples,i!=0);
         coupe[i]=render("meshVertex","surfaceFragment",hdrFormat,false,samples,i!=0,false,true);
         deck[i]=render("meshVertex","surfaceFragment",hdrFormat,false,samples,i!=0,true,true);
         masked[i]=render("meshVertex","surfaceFragment",hdrFormat,false,samples,i!=0,true);
@@ -79,6 +81,9 @@ Pipelines::Pipelines(MTL::Device* device,const std::filesystem::path& path,unsig
         ghostDepth[i]=render("ghostVertex","ghostDepth",hdrFormat,false,samples,i!=0);
         ghostColor[i]=render("ghostVertex","ghostColor",hdrFormat,true,samples,i!=0);
     }
+    studio=render("studioVertex","studioFinish",hdrFormat,false,samples);
+    studioGlass=render("studioVertex","studioWindows",hdrFormat,true,samples);
+    cyclorama=render("fullVertex","studioBackdrop",hdrFormat,false,samples);
     hud=render("overlayVertex","overlayFragment",displayFormat,true);
     auto compute=NS::TransferPtr(MTL4::ComputePipelineDescriptor::alloc()->init());
     auto kernel=[&](const char* name) {

@@ -2,6 +2,7 @@
 #include "app/SessionCheck.hpp"
 #include "render/Device.hpp"
 #include "Check.hpp"
+#include <unistd.h>
 
 using namespace autodromo;
 using namespace std::chrono_literals;
@@ -20,12 +21,186 @@ void finish(Drive& game) {
     CHECK(sample.id && sample.draws && sample.mainTriangles && sample.gpuMs>0);
     CHECK(sample.presentTime<0 && sample.presentMs<0);
 }
+void garage(MTL::Device* gpu,Options config) {
+    using A=GarageAction;
+    using Page=GaragePage;
+    namespace fs=std::filesystem;
+    auto path=fs::temp_directory_path()/("ad-session-"+std::to_string(getpid()));
+    CHECK(fs::create_directory(path));
+    config.records=path;
+    config.offscreen=false;
+    Garage::prepare(config);
+    config.offscreen=true;
+    auto click=[](Drive& game,GarageAction action,unsigned i=0){
+        auto& v=game.view();
+        CHECK(game.garage());
+        GarageLayout layout(*game.garage(),v.width,v.height,v.touch.screen);
+        auto b=layout.box(action,i);
+        CHECK(b.w>0 && b.h>0);
+        float x=(b.x+b.w*.5f)*layout.scale/v.width;
+        float y=(b.y+b.h*.5f)*layout.scale/v.height;
+        game.hover(x,y);
+        game.press(x,y);
+        game.release();
+    };
+    auto pad=[](Drive& game,Button button) {
+        game.button(button,true);
+        game.button(button,false);
+    };
+    {
+        Drive game(gpu,config);
+        submit(game);
+        CHECK(game.panel()==Panel::garage && game.idle());
+        game.press(.58f,.41f);
+        CHECK(game.rotating());
+        game.rotate(.18f);
+        game.release();
+        CHECK(game.garage()->orbit>1);
+        click(game,A::drivers);
+        click(game,A::add);
+        game.type("Río");
+        click(game,A::accept);
+        CHECK(game.garage()->driver.name=="Río" && game.garage()->driver.id==2);
+        click(game,A::previousCar);
+        submit(game);
+        CHECK(!game.idle());
+        click(game,A::start);
+        CHECK(!game.garage() && !game.paused() && !game.change() && game.view().car==Car::cala);
+        submit(game,{.throttle=1});
+        CHECK(game.view().trial.phase==TrialPhase::approach && game.view().trial.best==0);
+        game.key(Key::garage,true);
+        game.key(Key::garage,false);
+        CHECK(game.garage() && game.garage()->canResume);
+        submit(game);
+        auto when=game.view().time;
+        click(game,A::resume);
+        submit(game);
+        CHECK(!game.paused() && game.view().time>=when);
+        pad(game,Button::menu);
+        pad(game,Button::up);
+        CHECK(game.garage());
+        pad(game,Button::leftShoulder);
+        pad(game,Button::rightShoulder);
+        pad(game,Button::a);
+        CHECK(game.change() && game.change()->circuit==Circuit::bahia && game.change()->light==Light::afternoon);
+        CHECK(!game.change()->view.garage && !game.change()->startInGarage);
+        config=*game.change();
+        finish(game);
+    }
+    auto& model=config.view.car;
+    double best{};
+    CHECK(config.driver==2 && model==Car::cala);
+    {
+        // Complete two physically simulated laps outside the real-time worker.
+        Track track(config.circuit,config.resources);
+        LapRun run(track,-43,true,path,model,config.driver);
+        run.seek(3,0,true);
+        best=run.trial.read().best;
+        CHECK(best>0);
+    }
+    config.offscreen=false;
+    config.view.car=Car::filo;
+    config.driver=1;
+    Garage::prepare(config);
+    CHECK(config.view.car==Car::cala && config.driver==2);
+    config.offscreen=true;
+    config.view.width=1266;
+    config.view.height=585;
+    {
+        Drive game(gpu,config);
+        phone::State mobile;
+        mobile.screen={844,390,47,0,47,21};
+        game.touchState(mobile);
+        submit(game);
+        CHECK(game.garage()->history.total==2 && game.garage()->history.best==best);
+        click(game,A::history);
+        click(game,A::lap);
+        submit(game);
+        CHECK(game.garage()->page==Page::lap);
+        click(game,A::home);
+        click(game,A::ghost);
+        click(game,A::start);
+        submit(game);
+        CHECK(game.view().trial.best==best && game.view().trial.storage==RecordStatus::saved);
+        CHECK(game.view().trial.mode==GhostMode::best);
+        game.key(Key::garage,true);
+        game.key(Key::garage,false);
+        click(game,A::drivers);
+        click(game,A::driver,0);
+        CHECK(!game.garage()->canResume && game.garage()->history.total==0);
+        click(game,A::track);
+        click(game,A::route,1);
+        click(game,A::previousCar);
+        CHECK(game.garage()->history.total==0 && game.garage()->driver.car==Car::cala);
+        click(game,A::start);
+        submit(game);
+        CHECK(game.view().trial.best==0 && !game.view().trial.hasGhost);
+        CHECK(std::string_view(game.view().driver.data())=="Piloto 1");
+        finish(game);
+    }
+    fs::remove_all(path);
+}
+void classified(MTL::Device* gpu,Options config,bool returnHome) {
+    // Start at the end of a complete simulated race. Exercise the exact
+    // button rectangles used by UIKit, including the landscape safe area.
+    config.scripted=true;
+    config.leadSeconds=315;
+    config.profiles=true;
+    config.driverName="Invitado";
+    config.circuit=Circuit::spa;
+    config.session={Discipline::race,1,2};
+    config.view.width=1266;
+    config.view.height=585;
+    Drive game(gpu,config);
+    phone::State mobile;
+    mobile.screen={844,390,47,0,47,21};
+    game.touchState(mobile);
+    submit(game);
+    const auto& view=game.view();
+    CHECK(game.idle() && view.race.complete() && view.race.entries[0].finish>0);
+    CHECK(!view.trial.best && !view.trial.hasGhost && !game.garage());
+    auto finishTime=view.race.seconds;
+    game.press(.5f,.4f);
+    submit(game);
+    CHECK(game.paused() && view.race.seconds==finishTime);
+    ResultsLayout layout(view.width,view.height,view.touch.screen);
+    auto box=returnHome?layout.home:layout.retry;
+    game.press((box.x+.5f*box.w)*layout.scale/view.width,(box.y+.5f*box.h)*layout.scale/view.height);
+    game.release();
+    if(returnHome) {
+        submit(game);
+        CHECK(game.garage() && !game.garage()->canResume);
+        CHECK(game.garage()->session==config.session && game.garage()->driver.circuit==config.circuit);
+        game.key(Key::pause,true);
+        game.key(Key::pause,false);
+        CHECK(game.garage());
+        game.button(Button::a,true);
+        game.button(Button::a,false);
+    }
+    submit(game);
+    CHECK(!game.change() && !game.garage() && !game.paused());
+    CHECK(view.race.countdown() && view.race.position==4 && view.session==config.session);
+    game.button(Button::menu,true);
+    game.button(Button::menu,false);
+    submit(game);
+    CHECK(game.paused() && game.idle() && !view.sheet);
+    game.button(Button::x,true);
+    game.button(Button::x,false);
+    game.button(Button::y,true);
+    game.button(Button::y,false);
+    CHECK(view.session.laps==3 && view.session.level==0);
+    game.button(Button::b,true);
+    game.button(Button::b,false);
+    submit(game);
+    CHECK(!view.paused && view.session==config.session && view.race.countdown());
+    finish(game);
+}
 void keyboard(MTL::Device* gpu,Options config) {
     Drive game(gpu,config);
     submit(game);
     auto& v=game.view();
     CHECK(game.panel()==Panel::driving && v.selected==Circuit::panorama);
-    CHECK(v.trial.phase==TrialPhase::approach && v.timed && v.autoReplay);
+    CHECK(v.trial.phase==TrialPhase::approach && v.session.timed() && v.autoReplay);
     CHECK(v.ghostMode==GhostMode::previous && !v.trial.hasGhost);
     game.key(Key::replay,true);
     game.key(Key::replay,false);
@@ -119,7 +294,7 @@ void gamepad(MTL::Device* gpu,Options config) {
         }
     }
     buttons(controller,nil);
-    CHECK(check.step==18 && sessions==3);
+    CHECK(check.step==19 && sessions==3);
     finish(*game);
     CHECK(game->latest().light==unsigned(Light::sunset));
 }
@@ -188,6 +363,9 @@ int main(int argc,char** argv) {
         config.view.width=960;
         config.view.height=600;
         CHECK(config.records.empty() && !config.scripted && !config.frames);
+        @autoreleasepool {garage(gpu.get(),config);}
+        @autoreleasepool {classified(gpu.get(),config,true);}
+        @autoreleasepool {classified(gpu.get(),config,false);}
         @autoreleasepool {keyboard(gpu.get(),config);}
         @autoreleasepool {review(gpu.get(),config);}
         @autoreleasepool {gamepad(gpu.get(),config);}

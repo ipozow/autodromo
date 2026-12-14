@@ -21,11 +21,17 @@ void slat(CGContextRef c,CGFloat x,CGFloat y,CGFloat w,CGFloat h) {
     CGContextAddLineToPoint(c,x+h*.44,y+h);
     CGContextClosePath(c);
 }
-bool image(unsigned pixels,const std::filesystem::path& file) {
+bool image(unsigned pixels,const std::filesystem::path& file,bool phone=false) {
     auto space=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    auto c=CGBitmapContextCreate(nullptr,pixels,pixels,8,pixels*4,space,kCGImageAlphaPremultipliedLast);
+    auto c=CGBitmapContextCreate(nullptr,pixels,pixels,8,pixels*4,space,phone?kCGImageAlphaNoneSkipLast:kCGImageAlphaPremultipliedLast);
     if(!c) { CGColorSpaceRelease(space); return false; }
     CGContextScaleCTM(c,pixels/1024.,pixels/1024.);
+    if(phone) {
+        CGContextSetRGBFillColor(c,.025,.045,.065,1);
+        CGContextFillRect(c,CGRectMake(0,0,1024,1024));
+        CGContextScaleCTM(c,1024./840.,1024./840.);
+        CGContextTranslateCTM(c,-92,-92);
+    }
     auto outline=CGPathCreateWithRoundedRect(CGRectMake(92,92,840,840),194,194,nullptr);
     CGContextSaveGState(c);
     CGContextSetShadow(c,{0,-13},15);
@@ -83,6 +89,7 @@ bool image(unsigned pixels,const std::filesystem::path& file) {
 }
 }
 int main(int argc,char** argv) {
+    if(argc==3 && std::string(argv[1])=="--iphone") return image(1024,argv[2],true)?0:2;
     if(argc!=2) return 1;
     std::filesystem::path folder{argv[1]};
     std::filesystem::create_directories(folder);

@@ -41,23 +41,30 @@ def verify(directory, work, exact):
     run("/usr/bin/shasum", "-a", "256", "-c", project / "assets" / "SHA256SUMS",
         cwd=installed / "Contents" / "Resources")
 
+    run(sys.executable, "tools/spa.py", "tools/geo/spa", work / "Spa.bht", cwd=project)
+    identical(work / "Spa.bht", project / "assets" / "Spa.bht")
     run("cmake", "--preset", "release", cwd=project)
     run("cmake", "--build", "--preset", "release", cwd=project)
+    run("cmake", "--build", "--preset", "release", "--target", "make_preview", cwd=project)
     run("ctest", "--preset", "release", "--output-on-failure", cwd=project)
     run(sys.executable, "tests/test_mediciones.py", "-v", cwd=project)
     rebuilt = project / "build" / "release" / "Autodromo.app"
     built = verify_app(rebuilt)
 
+    trial = ["--lap", "2", "--follow"]
+    race = ["--track", "spa", "--race", "--car", "filo", "--light", "afternoon", "--no-hints"]
     for image, size, flags in [
-        ("mount-panorama", (1280, 800), ["--at", "108.57"]),
-        ("cabina-contrarreloj", (1280, 800), ["--at", "108.57", "--camera", "cabin"]),
-        ("tiempos-sector", (1200, 750), ["--at", "199.7", "--completed", "--times"]),
+        ("spa", (1600, 900), race + ["--at", "32"]),
+        ("grid", (1600, 900), race + ["--at", "8.1", "--mixed-grid", "--camera", "front"]),
+        ("mount-panorama", (1280, 800), trial + ["--at", "108.57"]),
+        ("cabina-contrarreloj", (1280, 800), trial + ["--at", "108.57", "--camera", "cabin"]),
+        ("tiempos-sector", (1200, 750), trial + ["--at", "199.7", "--completed", "--times"]),
         ("analisis-dipper", (1200, 750),
-         ["--at", "199.7", "--completed", "--review", "14", "--cursor", "4.8", "--telemetry"]),
+         trial + ["--at", "199.7", "--completed", "--review", "14", "--cursor", "4.8", "--telemetry"]),
     ]:
         for label, executable in [("paquete", shipped), ("fuentes", built)]:
             target = work / f"{label}-{image}.png"
-            run(executable, "--size", f"{size[0]}x{size[1]}", "--lap", "2", "--follow",
+            run(executable, "--size", f"{size[0]}x{size[1]}",
                 *flags, "--capture", target, cwd=work)
             with target.open("rb") as f:
                 header = f.read(24)
@@ -66,7 +73,7 @@ def verify(directory, work, exact):
             if exact:
                 identical(target, project / "docs" / f"{image}.png")
     if exact:
-        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Bruma.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient"):
+        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Cala.admesh", "Bruma.admesh", "Filo.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient", "Spa.ambient", "Spa.bht"):
             relative = Path("Contents", "Resources", name)
             identical(installed / relative, rebuilt / relative)
         run(sys.executable, "tools/fuentes.py", work / sources.name, cwd=project)

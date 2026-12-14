@@ -15,6 +15,12 @@ using Float2 = simd_float2;
 // Orthographic solar frustum in metres. The PCF receiver plane uses the same units.
 enum SolarMap : unsigned { SunRadius=54, SunDepth=317, SunPixels=2048 };
 
+enum : unsigned { RivalCapacity=5 };
+struct Spectator {
+    Float4 seat; // hip position and stature
+    Float4 facing; // direction in XZ, phase and signed gesture amplitude
+    unsigned palette[4];
+};
 struct FrameData {
     Float4x4 vp, inverseVP, lightVP, staticLightVP, model[PartCount], shutterOpen[PartCount];
     Float4 eyeTime, sun, direct, sky, vehicle, forward, probe;
@@ -28,6 +34,9 @@ struct FrameData {
     Float4 photometry; // exposure and RGB white balance
     Float4 comparison; // signed delta ms, reference ms, current sector, trial phase
     Float4 sizes; // internal xy, drawable zw
+    Float4 race; // seconds since lights out, position, laps, active
+    Float4 livery; // linear base paint, competition number (zero on the player)
+    Float4 traffic[RivalCapacity]; // world XZ, heading vector XZ for contact shadows
     Float4 planes[6];
 };
 // The ghost does not read shadow transforms, timing or the shutter history.
@@ -46,7 +55,7 @@ struct OverlayVertex {
 };
 
 #ifndef __METAL_VERSION__
-static_assert(sizeof(FrameData) == 16*(4*(4+2*PartCount)+13+6));
+static_assert(sizeof(FrameData) == 16*(4*(4+2*PartCount)+15+RivalCapacity+6));
 static_assert(sizeof(GhostData)==16*(4*(2+PartCount)+3));
 static_assert(sizeof(OverlayVertex)==32);
 }

@@ -7,7 +7,44 @@
 #include <filesystem>
 
 namespace autodromo {
-enum class Circuit : unsigned { bahia, panorama };
+// Persisted identifiers. The display order is independent of the database.
+enum class Circuit : unsigned { bahia=0, panorama=1, spa=2 };
+inline constexpr std::array circuits{Circuit::panorama,Circuit::bahia,Circuit::spa};
+struct CircuitInfo {
+    const char* title;
+    const char* heading;
+    const char* lengthLabel;
+    const char* country;
+    unsigned turns;
+};
+constexpr CircuitInfo circuitInfo(Circuit id) {
+    switch(id) {
+    case Circuit::panorama: return {"Mount Panorama","MOUNT PANORAMA","6,213 KM","Australia",23};
+    case Circuit::bahia: return {"Bahía Clara","BAHÍA CLARA","1,802 KM","Costa del Pacífico",8};
+    case Circuit::spa: return {"Spa-Francorchamps","SPA-FRANCORCHAMPS","7,004 KM","Bélgica",19};
+    }
+    return {};
+}
+constexpr Circuit cycleCircuit(Circuit id,int delta=1) {
+    auto index=std::find(circuits.begin(),circuits.end(),id)-circuits.begin();
+    return circuits[(int(index)+int(circuits.size())+delta)%int(circuits.size())];
+}
+// The painted bar is just in front of the nose. Derive both the
+// scenery and all six physics starts from the same surveyed track frame.
+struct StartingGrid {
+    float first,spacing,poleOffset;
+    constexpr float bar(unsigned slot) const {return -first-spacing*slot;}
+    constexpr float station(unsigned slot) const {return bar(slot)-1.94f;}
+    constexpr float offset(unsigned slot) const {return slot%2?-poleOffset:poleOffset;}
+};
+constexpr StartingGrid startingGrid(Circuit circuit) {
+    switch(circuit) {
+        case Circuit::panorama: return {8.30f,5.61f,-3.40f};
+        case Circuit::bahia: return {6.f,5.50f,3.38f};
+        case Circuit::spa: return {6.36f,7.25f,-2.65f};
+    }
+    return {};
+}
 struct Turn {
     float apex;
     const char* name;
@@ -46,10 +83,13 @@ public:
     explicit Track(Circuit id=Circuit::bahia, const std::filesystem::path& assets={});
     Circuit id() const { return id_; }
     bool mountain() const { return id_==Circuit::panorama; }
-    const char* name() const { return mountain()?"MOUNT PANORAMA":"BAHÍA CLARA"; }
+    bool spa() const { return id_==Circuit::spa; }
+    bool elevated() const { return id_!=Circuit::bahia; }
+    const char* name() const { return circuitInfo(id_).heading; }
     std::span<const Turn> turns() const;
     std::array<float,3> sectors() const;
     float terrain(V2 point) const;
+    float canopy(V2 point) const;
     V2 mapCenter() const { return mapCenter_; }
     V2 mapSize() const { return mapSize_; }
     float length() const { return length_; }
@@ -61,7 +101,7 @@ public:
     static Surface surfaceAt(float offset, float width=halfWidth);
     static float grip(Surface surface);
 private:
-    void loadMount(const std::filesystem::path& assets);
+    void loadSurvey(const std::filesystem::path& assets);
     void bounds();
     Circuit id_;
     std::shared_ptr<const Landscape> landscape_;

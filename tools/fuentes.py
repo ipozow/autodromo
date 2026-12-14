@@ -10,6 +10,22 @@ import zipfile
 REQUIRED = {
     "CMakeLists.txt", "CMakePresets.json", "README.md", "CONTRIBUTING.md",
     "ROADMAP.md", "SECURITY.md", ".gitignore", ".gitattributes", "LICENSE", "NOTICE",
+    "cmake/Engine.cmake", "cmake/iPhone.cmake", "cmake/iPhone.plist.in",
+    "src/iphone/Main.mm", "src/iphone/Wheel.hpp", "docs/iphone.md", "tools/iphone.sh",
+    "tests/phone_tests.cpp", "tests/phone_gpu_tests.cpp",
+    "docs/garage.md", "docs/garage.png", "src/app/Garage.cpp", "src/app/Garage.hpp",
+    "src/render/GarageHud.cpp", "src/render/GarageLayout.hpp", "src/render/GarageView.hpp",
+    "src/render/Painter.hpp", "shaders/Studio.h", "src/sim/Cars.hpp", "src/sim/Records.cpp",
+    "src/sim/Records.hpp", "tools/Bodywork.cpp", "tools/Bodywork.hpp", "tests/fleet_tests.cpp",
+    "tests/garage_tests.cpp", "tests/garage_gpu_tests.cpp", "tests/records_tests.cpp",
+    "src/sim/Race.cpp", "src/sim/Race.hpp", "src/render/RaceHud.cpp", "src/render/RaceHud.hpp",
+    "src/world/RivalGeometry.cpp", "src/world/RivalGeometry.hpp", "src/world/Spa.cpp",
+    "src/world/Crowd.cpp", "src/world/Crowd.hpp",
+    "src/world/Course.cpp", "src/world/Course.hpp", "tests/race_gpu_tests.cpp",
+    "tests/race_tests.cpp", "tests/spa_tests.cpp", "tests/rival_geometry_tests.cpp",
+    "assets/Spa.bht", "tools/MakePreview.mm", "tools/spa.py", "tools/grid_benchmark.py", "tools/geo/spa/center.json", "tools/geo/spa/height.json",
+    "tools/geo/spa/relief.gz", "tools/geo/spa/reduce.py", "tools/geo/spa/SHA256SUMS",
+    "docs/spa.md", "docs/racing.md", "docs/spa.png", "docs/grid.png", "docs/circuits.png", "docs/race-menu.png",
     "third_party/metal-cpp/LICENSE.txt", "assets/NOTICE.md", ".github/workflows/ci.yml",
 }
 
@@ -22,7 +38,7 @@ def source_files(root):
         # A release ZIP has no Git metadata. Allow repacking without network access.
         paths = {Path(name) for name in REQUIRED}
         allowed = {".cpp", ".mm", ".metal", ".h", ".hpp", ".py", ".sh", ".zsh", ".md", ".yml",
-                   ".in", ".txt", ".supp", ".png", ".jpg", ".hdr", ".bht", ".cover", ".tif",
+                   ".in", ".cmake", ".txt", ".supp", ".png", ".jpg", ".hdr", ".bht", ".cover", ".tif",
                    ".json", ".csv", ".gz"}
         for folder in (".github", "assets", "cmake", "docs", "shaders", "src", "tests", "third_party", "tools"):
             for item in (root / folder).rglob("*"):
@@ -38,6 +54,8 @@ def source_files(root):
         raise ValueError(f"Missing required source files {sorted(missing)}")
     for path in sorted(paths):
         item = root / path
+        if path.name.endswith(".ghost") or ".sqlite3" in path.name:
+            raise ValueError("Local driver records cannot be distributed")
         if not item.is_file() or item.resolve() != item or path.parts[0] in ("build", "out") or \
                 path.parts[:2] == ("docs", "mediciones"):
             raise ValueError(f"Invalid source file {path}")

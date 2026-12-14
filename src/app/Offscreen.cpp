@@ -9,13 +9,14 @@ int offscreen(const Options& o) {
     auto gpu=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
     queryDevice(gpu.get()).print();
     Track track(o.circuit,o.resources);
-    LapRun run(track,o.startDistance,o.timed);
+    LapRun run(track,o.startDistance,o.session.timed(),{},o.view.car,0,o.session);
     unsigned total=o.frames+o.warmup;
     Renderer renderer(gpu.get(),track,o.resources,total,o.samples,o.light);
     Request req=o.view;
+    RivalTrails traffic;
     req.performance=o.scripted;
     req.selected=o.circuit;
-    req.timed=o.timed;
+    req.session=o.session;
     req.ghostMode=o.ghost;
     run.seek(o.lap,o.leadSeconds,o.follow);
     auto last=Clock::now(),start=last;
@@ -35,6 +36,11 @@ int offscreen(const Options& o) {
         req.physicsMs=o.scripted?milliseconds(physics):0;
         req.steps=o.scripted ? FixedClock::hz/60 : 0;
         req.pose=run.car.state();
+        if(run.race) {
+            req.race=run.field();
+            run.race->readTrails(traffic);
+            req.traffic=&traffic;
+        }
         req.trail=run.wake();
         req.trial=run.trial.read(o.ghost,o.completed);
         if(o.completed && !req.trial.completed)
@@ -49,7 +55,9 @@ int offscreen(const Options& o) {
     }
     renderer.drain();
     double elapsed=milliseconds(start);
-    if(o.timed) std::printf("%s | lap %u · sector %u · %.3f s · previous %.3f s · delta %+.3f s · station %.1f m · ghost %.1f m\n",
+    if(req.race.active()) std::printf("%s | %s | race P%u/%u | lap %u/%u | %.3f s | phase %u\n",
+        track.name(),o.session.lineup(),req.race.position,fieldSize,req.race.entries[0].lap,req.race.laps,req.race.seconds,unsigned(req.race.phase));
+    if(o.session.timed()) std::printf("%s | lap %u · sector %u · %.3f s · previous %.3f s · delta %+.3f s · station %.1f m · ghost %.1f m\n",
         track.name(),req.trial.lap,req.trial.sector+1,req.trial.elapsed,req.trial.last,req.trial.delta,
         req.trial.distance,req.trial.ghostDistance);
     if(o.scripted) {

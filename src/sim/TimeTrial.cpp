@@ -2,9 +2,12 @@
 #include "core/Jobs.hpp"
 #include <bit>
 #include <cstdio>
+#include <cstring>
+#include <chrono>
 #include <fstream>
 #include <limits>
 #include <unistd.h>
+#include <sys/stat.h>
 
 namespace autodromo {
 namespace {
@@ -51,11 +54,7 @@ struct Key {
 };
 static_assert(sizeof(Key)==42*sizeof(float));
 
-struct Times {
-    double lap{};
-    std::array<double,3> sectors{};
-    CornerTimes corners{};
-};
+using Times=LapTimes;
 struct Recording {
     Times times{};
     std::vector<Key> keys;
@@ -234,11 +233,54 @@ void save(const Recording& r,const Track& track,const std::filesystem::path& pat
     std::filesystem::rename(temp,path);
     cleanup.path.clear();
 }
+
+std::filesystem::path oldFile(const Track& track,const std::filesystem::path& folder) {
+    if(track.spa()) return folder/"spa-francorchamps.ghost";
+    return folder/(track.mountain()?"mount-panorama.ghost":"bahia-clara.ghost");
+}
+// Bind a replay to its owner and car in addition to the road and exact splits.
+std::uint64_t tapeHash(RecordKey owner,const LapTimes& times,std::span<const std::byte> keys,std::uint64_t road) {
+    auto h=hashBytes(&owner.driver,sizeof(owner.driver),road);
+    h=hashBytes(&owner.car,sizeof(owner.car),h);
+    h=hashBytes(&times,sizeof(times),h);
+    return hashBytes(keys.data(),keys.size(),h);
+}
+TapeView encode(const Recording& r,const Track& track,RecordKey owner) {
+    if(!valid(r,track)) throw std::runtime_error("Fantasma no recuperable");
+    auto keys=std::as_bytes(std::span(r.keys));
+    auto road=geometry(track);
+    return {r.times.lap,road,tapeHash(owner,r.times,keys,road),keys};
+}
+bool restore(Recording& r,const Track& track,RecordKey owner,RecordBook& db) {
+    return db.read(owner,[&](const LapTimes& times,TapeView view) {
+        if(view.geometry!=geometry(track) || view.keys.size()%sizeof(Key)) return false;
+        auto count=view.keys.size()/sizeof(Key);
+        if(count<2 || count>maxKeys || tapeHash(owner,times,view.keys,view.geometry)!=view.checksum) return false;
+        r.times=times;
+        r.keys.resize(count);
+        std::memcpy(r.keys.data(),view.keys.data(),view.keys.size());
+        return valid(r,track);
+    });
+}
+}
+
+void TimeTrial::importLegacy(const Track& track,const std::filesystem::path& folder,RecordBook& db) {
+    auto path=oldFile(track,folder);
+    if(folder.empty() || !std::filesystem::is_regular_file(path) || db.imported(track.id())) return;
+    Recording old;
+    if(!load(old,track,path)) return;
+    RecordKey owner{1,Car::bruma,track.id()};
+    LapResult lap{old.times,0};
+    struct stat info{};
+    if(stat(path.c_str(),&info)==0) lap.date=info.st_mtime;
+    db.save(owner,std::span(&lap,1),encode(old,track,owner),true);
 }
 
 struct TimeTrial::State {
     const Track& track;
     std::filesystem::path file;
+    RecordKey owner;
+    std::vector<LapResult> batch,pending;
     std::array<Recording,5> tapes;
     std::future<void> writer;
     int writing{-1};
@@ -252,7 +294,8 @@ struct TimeTrial::State {
     double elapsed{},turnStart{},turnEnd{},lastSplit{};
     bool improved{},dirty{};
 
-    State(const Track& t,std::filesystem::path folder):track(t),splits(t.sectors()) {
+    State(const Track& t,std::filesystem::path folder,DriverID driver,Car model)
+        :track(t),owner{driver,model,t.id()},splits(t.sectors()) {
         auto turns=t.turns();
         if(turns.size()>maxCorners) throw std::runtime_error("Demasiadas curvas");
         for(unsigned i=0;i<turns.size();++i) {
@@ -264,45 +307,71 @@ struct TimeTrial::State {
         }
         for(unsigned i=0;i<(folder.empty()?4u:5u);++i) tapes[i].keys.reserve(maxKeys);
         if(!folder.empty()) {
-            file=folder/(t.mountain()?"mount-panorama.ghost":"bahia-clara.ghost");
-            if(load(tapes[2],t,file)) {
+            file=driver?folder:oldFile(t,folder);
+            bool found=false;
+            if(driver) {
+                batch.reserve(2);
+                pending.reserve(2);
+                try {
+                    RecordBook db(folder);
+                    found=restore(tapes[2],track,owner,db);
+                    if(!found && db.history(owner,0,0).total) storage=RecordStatus::failed;
+                } catch(const std::exception& ex) {onError(ex);}
+            } else found=load(tapes[2],t,file);
+            if(found) {
                 best=2;
                 storage=RecordStatus::saved;
-            }
-            else tapes[2].clear();
+            } else tapes[2].clear();
         }
     }
     void onError(const std::exception& ex) {
         storage=RecordStatus::failed;
-        std::fprintf(stderr,"No se pudo guardar la mejor vuelta en %s (%s)\n",file.c_str(),ex.what());
+        std::fprintf(stderr,"No se pudo acceder a los tiempos (%s)\n",ex.what());
     }
-    // The worker only borrows an immutable recording. The slot cannot be
-    // returned to the physics writer until the future has been consumed.
+    // Only immutable tapes and the active batch are borrowed by the job.
+    // A delayed write may coalesce several personal bests, never lap times.
     void serviceWriter(bool closing=false) {
-        if(writing>=0) {
+        if(writer.valid()) {
             if(!closing && writer.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
             try {
                 writer.get();
+                batch.clear();
                 storage=RecordStatus::saved;
-            } catch(const std::exception& ex) { onError(ex); }
+            } catch(const std::exception& ex) {
+                dirty|=writing>=0;
+                onError(ex);
+            }
             writing=-1;
         }
-        if(closing) {
-            // Join before releasing any tape. Retry one failed write, or
-            // commit a newer best if two records overlapped a slow device.
-            if(dirty || storage==RecordStatus::failed) {
-                try {save(tapes[best],track,file);}
-                catch(const std::exception& ex) { onError(ex); }
-            }
-        } else if(dirty) {
-            dirty=false;
-            try {
-                writer=assetJob([tape=&tapes[best],road=&track,path=file] {
-                    save(*tape,*road,path);
-                },QOS_CLASS_UTILITY);
-                writing=best;
+        if(!dirty && pending.empty() && (!closing || batch.empty())) return;
+        if(!closing && storage==RecordStatus::failed && pending.empty()) return;
+        if(batch.empty()) batch.swap(pending);
+        else if(!pending.empty()) {
+            batch.insert(batch.end(),pending.begin(),pending.end());
+            pending.clear();
+        }
+        const int slot=dirty?best:-1;
+        dirty=false;
+        auto commit=[this,slot]{
+            if(owner.driver) {
+                auto tape=slot>=0?encode(tapes[slot],track,owner):TapeView{};
+                RecordBook db(file);
+                db.save(owner,batch,tape);
+            } else if(slot>=0) save(tapes[slot],track,file);
+        };
+        try {
+            if(closing) {
+                commit();
+                batch.clear();
+                storage=RecordStatus::saved;
+            } else {
+                writer=assetJob(commit,QOS_CLASS_UTILITY);
+                writing=slot;
                 storage=RecordStatus::saving;
-            } catch(const std::exception& ex) { onError(ex); }
+            }
+        } catch(const std::exception& ex) {
+            dirty=slot>=0;
+            onError(ex);
         }
     }
     ~State() { serviceWriter(true); }
@@ -332,12 +401,14 @@ struct TimeTrial::State {
         last=current;
         lastNumber=lap;
         bool record=best<0 || t<tapes[best].times.lap;
-        if(record) {
-            best=last;
-            if(!file.empty()) {
-                dirty=true;
-                serviceWriter();
+        if(record) best=last;
+        if(!file.empty() && (record || owner.driver)) {
+            if(owner.driver) {
+                auto now=std::chrono::system_clock::now().time_since_epoch();
+                pending.push_back({r.times,std::chrono::duration_cast<std::chrono::seconds>(now).count()});
             }
+            dirty|=record;
+            serviceWriter();
         }
         // Keep the comparison pair, prior best and any independent disk
         // reader alive without copying the recording at the finish line.
@@ -348,7 +419,7 @@ struct TimeTrial::State {
     }
 
     void advance(float d,const Pose& a,const Pose& b) {
-        if(writing>=0) serviceWriter();
+        if(writer.valid()) serviceWriter();
         const float length=track.length();
         if(!(d>=0 && d<=length)) {
             reset(0,TrialPhase::invalid);
@@ -488,10 +559,11 @@ struct TimeTrial::State {
     }
 };
 
-TimeTrial::TimeTrial(const Track& t,bool enabled,std::filesystem::path folder) {
-    if(enabled) state_=std::make_unique<State>(t,std::move(folder));
+TimeTrial::TimeTrial(const Track& t,bool enabled,std::filesystem::path folder,DriverID driver,Car model) {
+    if(enabled) state_=std::make_unique<State>(t,std::move(folder),driver,model);
 }
 TimeTrial::~TimeTrial()=default;
+void TimeTrial::flush(){ if(state_) state_->serviceWriter(true); }
 void TimeTrial::start(float d) {
     if(state_) state_->reset(d,TrialPhase::approach);
 }

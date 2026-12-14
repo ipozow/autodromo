@@ -5,6 +5,7 @@
 
 namespace autodromo {
 void AudioControls::publish(Sound s) noexcept {
+    car.store(s.car,std::memory_order_relaxed);
     rpm.store(s.rpm,std::memory_order_relaxed);
     throttle.store(s.throttle,std::memory_order_relaxed);
     speed.store(s.speed,std::memory_order_relaxed);
@@ -23,9 +24,17 @@ void AudioControls::publish(Sound s) noexcept {
     left.store(s.left,std::memory_order_relaxed);
     right.store(s.right,std::memory_order_relaxed);
     air.store(s.air,std::memory_order_relaxed);
+    startCue.store(s.startCue,std::memory_order_relaxed);
+    for(unsigned i=0;i<trafficVoices;++i) {
+        auto& v=s.traffic[i];auto& t=traffic[i];
+        t.hz.store(v.hz,std::memory_order_relaxed);
+        t.load.store(v.load,std::memory_order_relaxed);
+        t.left.store(v.left,std::memory_order_relaxed);
+        t.right.store(v.right,std::memory_order_relaxed);
+    }
 }
 Sound AudioControls::sample() const noexcept {
-    return {rpm.load(std::memory_order_relaxed),throttle.load(std::memory_order_relaxed),
+    Sound s{rpm.load(std::memory_order_relaxed),throttle.load(std::memory_order_relaxed),
             speed.load(std::memory_order_relaxed),slip.load(std::memory_order_relaxed),
             gain.load(std::memory_order_relaxed),cabin.load(std::memory_order_relaxed),
             ignition.load(std::memory_order_relaxed),
@@ -34,7 +43,14 @@ Sound AudioControls::sample() const noexcept {
             hitLeft.load(std::memory_order_relaxed),hitRight.load(std::memory_order_relaxed),
             rate.load(std::memory_order_relaxed),trackside.load(std::memory_order_relaxed),
             left.load(std::memory_order_relaxed),right.load(std::memory_order_relaxed),
-            air.load(std::memory_order_relaxed)};
+            air.load(std::memory_order_relaxed),car.load(std::memory_order_relaxed)};
+    for(unsigned i=0;i<trafficVoices;++i) {
+        auto& t=traffic[i];
+        s.traffic[i]={t.hz.load(std::memory_order_relaxed),t.load.load(std::memory_order_relaxed),
+                      t.left.load(std::memory_order_relaxed),t.right.load(std::memory_order_relaxed)};
+    }
+    s.startCue=startCue.load(std::memory_order_relaxed);
+    return s;
 }
 float Synth::random() noexcept {
     seed_ ^= seed_<<13; seed_ ^= seed_>>17; seed_ ^= seed_<<5;
@@ -44,7 +60,7 @@ float Synth::Pipe::process(float in, unsigned length, float feedback) noexcept {
     float delayed = delay[cursor];
     previous += .52f*(delayed-previous);
     delay[cursor] = in + previous*feedback;
-    if (++cursor==length) cursor=0;
+    if (++cursor>=length) cursor=0;
     return previous;
 }
 
@@ -80,15 +96,18 @@ Synth::Pair Synth::synthesize(const Sound& p) noexcept {
     constexpr float step = tau/sampleRate;
     float n=random(), n2=random();
     drift_ += .0014f*(n-drift_);
-    float load=.39f+.56f*p.throttle+.11f*p.rpm/8150.f;
+    const auto& design=spec(p.car);
+    float load=.39f+.56f*p.throttle+.11f*p.rpm/design.redline;
     // One four-stroke cycle per two crank turns. Alternate exhaust banks.
     phase_ += step*(p.rpm/120.f)*(1.f+.08f*drift_+flutter_);
     if (phase_>=tau) phase_-=tau;
-    int cylinder=std::min(5,int(phase_*(6/tau)));
+    int cylinder=std::min(int(design.cylinders)-1,int(phase_*(design.cylinders/tau)));
     coast_+=.00032f*(p.throttle*p.ignition-coast_);
     if(cylinder!=lastCylinder_) {
-        constexpr float balance[]={1.f,.94f,1.06f,.9f,.97f,1.02f};
-        auto& bank=banks_[cylinder&1];
+        constexpr float balance[]={1.f,.94f,1.06f,.9f,.97f,1.02f,.93f,1.08f};
+        // The cross-plane V8 fires unevenly within each separate header.
+        constexpr unsigned v8Bank[]{0,1,0,0,1,0,1,1};
+        auto& bank=banks_[p.car==Car::filo?v8Bank[cylinder]:unsigned(cylinder&1)];
         flutter_=random()*(.0021f+.011f*(1-p.throttle));
         bank.energy+=load*(.13f+.87f*p.ignition)*balance[cylinder]*(1+.11f*n);
         float lift=std::max(0.f,coast_-p.throttle*p.ignition);
@@ -98,10 +117,11 @@ Synth::Pair Synth::synthesize(const Sound& p) noexcept {
     transients_*=.996f;
     float pressureL=banks_[0].pulse(n),pressureR=banks_[1].pulse(n2);
     float pulse=pressureL+pressureR;
-    float induction=intake_.process(pulse+.22f*n*p.throttle,117,-.52f);
-    float l=exhaustL_.process(pressureL+.26f*pressureR+.09f*transients_*n,269,.59f);
-    float r=exhaustR_.process(pressureR+.24f*pressureL+.09f*transients_*n2,301,.56f);
-    float body=body_.filter(l+r,.024f,.48f);
+    bool four=p.car==Car::cala,eight=p.car==Car::filo;
+    float induction=intake_.process(pulse+.22f*n*p.throttle,four?97:eight?135:117,-.52f);
+    float l=exhaustL_.process(pressureL+.26f*pressureR+.09f*transients_*n,four?304:eight?223:269,.59f);
+    float r=exhaustR_.process(pressureR+.24f*pressureL+.09f*transients_*n2,four?327:eight?245:301,.56f);
+    float body=body_.filter(l+r,four?.029f:eight?.018f:.024f,.48f);
     float intake=intakeFormant_.filter(induction,.065f,.43f);
     float throat=throat_.filter(pulse,.109f,.49f);
     float tail=tail_.filter(l+r,.183f,.37f);
@@ -114,7 +134,7 @@ Synth::Pair Synth::synthesize(const Sound& p) noexcept {
     if(tyrePhase_>=tau) tyrePhase_-=tau;
     float scrub=(.16f*std::sin(tyrePhase_)+.82f*rubber_.filter(n2,.124f,.44f))*p.slip*p.slip;
     float common=.48f*pulse+.87f*body+.68f*throat+.47f*tail+.25f*valves
-                +.82f*p.throttle*intake+.065f*load*std::sin(phase_*6.f)
+                +.82f*p.throttle*intake+.065f*load*std::sin(phase_*design.cylinders)
                 +transients_*n*.34f+scrub+.042f*std::sin(gearbox_)*airflow;
     float roadL=contactL_.process(random(),n,p.rollLeft,p.gravelLeft,p.hitLeft);
     float roadR=contactR_.process(random(),n2,p.rollRight,p.gravelRight,p.hitRight);
@@ -128,9 +148,38 @@ Synth::Pair Synth::synthesize(const Sound& p) noexcept {
     return {std::lerp(left,far_*p.left,p.trackside),std::lerp(right,far_*p.right,p.trackside)};
 }
 
+float Synth::PassBy::run(EngineVoice target,float air,unsigned id) noexcept {
+    if(target.hz<=0 && signal.left+signal.right<.00001f) {
+        signal={};
+        return 0;
+    }
+    if(!signal.hz) {
+        signal.hz=target.hz;
+        cycle=.19f*id;
+    }
+    if(target.hz>0) signal.hz+=.0021f*(target.hz-signal.hz);
+    signal.load+=.0024f*(target.load-signal.load);
+    signal.left+=.0013f*(target.left-signal.left);
+    signal.right+=.0013f*(target.right-signal.right);
+    cycle+=signal.hz/sampleRate;
+    if(cycle>=1.f) {
+        cycle-=1.f;
+        constexpr float strength[]{1.f,.91f,1.06f,.95f,.92f,1.04f};
+        header.energy+=signal.load*strength[(pulse++ + id)%6];
+    }
+    auto pressure=header.pulse(air);
+    return .51f*pressure+.79f*pipe.filter(pressure,.027f,.57f)+.55f*tail.filter(pressure,.092f,.62f);
+}
+
 void Synth::render(float* left, float* right, unsigned count, Sound target) noexcept {
     const float rate=std::clamp(target.rate,.70f,1.5f);
     auto& p = smooth_;
+    p.car=target.car;
+    if(target.startCue!=cueStep_) {
+        cueStep_=target.startCue;
+        cueSample_=0;
+    }
+    const float cueLength=cueStep_==4?.255f:.109f;
     for (unsigned i=0;i<count;++i) {
         // Dezipper control changes, even if the render loop is late.
         p.rpm += .0016f*(target.rpm-p.rpm);
@@ -160,8 +209,22 @@ void Synth::render(float* left, float* right, unsigned count, Sound target) noex
             next_=synthesize(p);
             fraction_-=1.f;
         }
-        left[i]=p.gain*std::tanh(.91f*std::lerp(prior_.left,next_.left,fraction_));
-        right[i]=p.gain*std::tanh(.91f*std::lerp(prior_.right,next_.right,fraction_));
+        Pair rivals{};
+        if(cueStep_ && cueSample_<unsigned(cueLength*sampleRate)) {
+            float t=float(cueSample_++)/sampleRate;
+            float envelope=std::min({1.f,180.f*t,28.f*(cueLength-t)});
+            float phase=2.f*std::numbers::pi_v<float>*(cueStep_==4?988.f:622.f)*t;
+            float signal=envelope*(.277f*std::sin(phase)+.038f*std::sin(2*phase));
+            rivals={signal,signal};
+        }
+        for(unsigned id=0;id<trafficVoices;++id) {
+            auto& engine=nearby_[id];
+            float mono=engine.run(target.traffic[id],windL_+windR_,id);
+            rivals.left+=mono*engine.signal.left;
+            rivals.right+=mono*engine.signal.right;
+        }
+        left[i]=p.gain*std::tanh(.91f*(std::lerp(prior_.left,next_.left,fraction_)+rivals.left));
+        right[i]=p.gain*std::tanh(.91f*(std::lerp(prior_.right,next_.right,fraction_)+rivals.right));
         if(rate==1 && std::abs(1.f-p.rate)<.00004f) {
             p.rate=1;
             // Ease back to an integer read head after leaving a replay. A

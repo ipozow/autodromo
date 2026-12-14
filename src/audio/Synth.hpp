@@ -1,19 +1,32 @@
 #pragma once
+#include "sim/Cars.hpp"
 #include <atomic>
 #include <array>
 #include <cstdint>
 
 namespace autodromo {
+inline constexpr unsigned trafficVoices=5;
+// Precompute listener-space gains and firing frequency on the game thread.
+struct EngineVoice {
+    float hz{},load{},left{},right{};
+};
 struct Sound {
     float rpm{940}, throttle{}, speed{}, slip{}, gain{.65f}, cabin{}, ignition{1};
     float rollLeft{},rollRight{},gravelLeft{},gravelRight{},hitLeft{},hitRight{};
     float rate{1},trackside{},left{1},right{1},air{1};
+    Car car{Car::bruma};
+    std::array<EngineVoice,trafficVoices> traffic{};
+    unsigned startCue{};
 };
 struct AudioControls {
     static_assert(std::atomic<float>::is_always_lock_free);
     std::atomic<float> rpm{940}, throttle{}, speed{}, slip{}, gain{0}, cabin{}, ignition{1};
     std::atomic<float> rollLeft{},rollRight{},gravelLeft{},gravelRight{},hitLeft{},hitRight{};
     std::atomic<float> rate{1},trackside{},left{1},right{1},air{1};
+    std::atomic<Car> car{Car::bruma};
+    struct Channel {std::atomic<float> hz{},load{},left{},right{};};
+    std::array<Channel,trafficVoices> traffic{};
+    std::atomic<unsigned> startCue{};
     void publish(Sound s) noexcept;
     Sound sample() const noexcept;
 };
@@ -43,6 +56,16 @@ private:
         float process(float noise,float shot,float rolling,float gravel,float hit) noexcept;
     } contactL_,contactR_;
     struct Pair { float left{},right{}; };
+    struct PassBy {
+        Bank header;
+        Resonance pipe,tail;
+        EngineVoice signal;
+        float cycle{};
+        unsigned pulse{};
+        float run(EngineVoice target,float air,unsigned id) noexcept;
+    };
+    std::array<PassBy,trafficVoices> nearby_{};
+    unsigned cueStep_{},cueSample_{};
     Pair prior_,next_;
     float fraction_{1},far_{};
     Pair synthesize(const Sound& p) noexcept;

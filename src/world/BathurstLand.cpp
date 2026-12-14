@@ -22,7 +22,13 @@ void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int heig
     for(int z=0;z<=h;++z) for(int x=0;x<=w;++x) {
         V2 p{float(x0+x*grid),float(z0+z*grid)};
         float y=remote?ground.track.terrain(p):ground.height(p,nullptr,grid>=distantStep);
-        m.vertex(xz(p,y),up,paddock,p);
+        SurfaceStyle surface=paddock;
+        if(ground.track.spa()) {
+            // Use the sampled canopy to colour hills beyond the last tree LOD.
+            float forest=ground.track.canopy(p);
+            surface={Grass,(U32(145-91*forest)<<16)|(U32(160-80*forest)<<8)|U32(95-42*forest)};
+        }
+        m.vertex(xz(p,y),up,surface,p);
     }
     auto index=[&](int x,int z){return start+z*(w+1)+x;};
     auto pt=[&](int x,int z){return m.mesh.vertices[index(std::clamp(x,0,w),std::clamp(z,0,h))].position();};
@@ -39,7 +45,7 @@ void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int heig
     }
     auto seam=[&](V3 a,V3 b) {
         V3 gap=up*(remote?24.f:9.f);
-        m.quad(a,b,b-gap,a-gap,paddock,up);
+        m.quad(a,b,b-gap,a-gap,ground.track.spa()?SurfaceStyle{Grass,0x566A3F}:paddock,up);
     };
     for(int x=0;x<w;++x) {
         seam(pt(x,0),pt(x+1,0)); seam(pt(x,h),pt(x+1,h));
@@ -51,11 +57,14 @@ void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int heig
 }
 
 Ground::Ground(const Track& t,const std::filesystem::path& assets)
-    : track(t),cover(fieldWidth*fieldHeight),neighbours_(rows*columns) {
-    std::ifstream data(assets/"Bathurst.cover",std::ios::binary);
-    if(!data.read(reinterpret_cast<char*>(cover.data()),cover.size()*sizeof(cover[0])) ||
-       data.peek()!=std::char_traits<char>::eof())
-        throw std::runtime_error("Cobertura del valle de Bathurst incompleta");
+    : track(t),origin(t.spa()?V2{-1200,-1440}:V2{-1200,-320}),neighbours_(rows*columns) {
+    if(t.mountain()) {
+        cover.resize(fieldWidth*fieldHeight);
+        std::ifstream data(assets/"Bathurst.cover",std::ios::binary);
+        if(!data.read(reinterpret_cast<char*>(cover.data()),cover.size()*sizeof(cover[0])) ||
+           data.peek()!=std::char_traits<char>::eof())
+            throw std::runtime_error("Cobertura del valle de Bathurst incompleta");
+    }
     int i=0;
     for(const auto& station:t.stations()) {
         auto p=(station.point-origin)/float(cell);
@@ -65,6 +74,7 @@ Ground::Ground(const Track& t,const std::filesystem::path& assets)
     }
 }
 V4 Ground::land(V2 point) const {
+    if(cover.empty()) return V4{0,0,0,track.canopy(point)};
     int x=std::clamp(int((point.x+10240)/10),0,fieldWidth-1);
     int z=std::clamp(int((point.y+9600)/10),0,fieldHeight-1);
     auto cellData=cover[z*fieldWidth+x];
@@ -99,7 +109,8 @@ float Ground::height(V2 point,float* clearance,bool coarse) const {
 float Ground::surface(V2 point,bool distant) const {
     // All three grids meet on multiples of their cell size. At the valley
     // boundary a few groves extend east onto the 80 m horizon mesh.
-    bool remote=point.x<-1200 || point.x>=960 || point.y<-480 || point.y>=2640;
+    float z0=track.spa()?-1440.f:-480.f;
+    bool remote=point.x<-1200 || point.x>=960 || point.y<z0 || point.y>=z0+3120;
     float step=remote?horizonStep:(distant?distantStep:localStep);
     V2 lower=V2{std::floor(point.x/step),std::floor(point.y/step)}*step;
     V2 uv=(point-lower)/step;
@@ -117,22 +128,23 @@ float Ground::surface(V2 point,bool distant) const {
 }
 
 U32 valley(SectorBuilder& m,const Ground& field) {
+    int z0=field.track.spa()?-1440:-480;
     // 23 km of horizon around the mountain. Coarse patches are also used to
     // render the distant environment map once, before the first frame.
     for(int j=-4;j<=4;++j) for(int i=-4;i<=4;++i) {
         if(!i && !j) continue;
-        int ox=-1200+i*2160,oz=-480+j*3120;
+        int ox=-1200+i*2160,oz=z0+j*3120;
         tile(m,field,ox,oz,2160,3120,horizonStep,true);
         m.finish(0,17000);
     }
     auto base=m.batches.size();
     for(int j=0;j<13;++j) for(int i=0;i<9;++i) {
-        tile(m,field,-1200+i*240,-480+j*240,240,240,distantStep,false);
+        tile(m,field,-1200+i*240,z0+j*240,240,240,distantStep,false);
         m.finish(switchDistance,17000);
     }
     auto ridges=U32(m.mesh.indices.size());
     for(int j=0;j<13;++j) for(int i=0;i<9;++i) {
-        tile(m,field,-1200+i*240,-480+j*240,240,240,localStep,false);
+        tile(m,field,-1200+i*240,z0+j*240,240,240,localStep,false);
         m.finish(0,switchDistance);
         unify(m.batches[base++],m.batches.back());
     }

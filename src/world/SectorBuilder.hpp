@@ -21,7 +21,15 @@ inline void unify(Batch& a,Batch& b) {
 }
 struct SectorBuilder : Builder {
     std::vector<Batch> batches;
+    Audience audience;
     U32 first=0, vertexStart=0;
+    // U stores the ignition step. Zero is the green row, red lamps
+    // build from the centre outward in sync with the in-car start tones.
+    void startLamp(V3 a,V3 b,float radius,unsigned step) {
+        size_t firstVertex=mesh.vertices.size();
+        tube(a,b,radius,{Lamp,step?0x472727u:0x42BD81u},14);
+        for(size_t i=firstVertex;i<mesh.vertices.size();++i) mesh.vertices[i].u=float(step);
+    }
     void finish(float minDistance=0, float maxDistance=10000) {
         U32 end=U32(mesh.indices.size());
         if (first==end) return;
@@ -42,5 +50,6 @@ struct SectorBuilder : Builder {
 };
 struct Tree { V3 base; float height, radius, seed; U32 tint; bool trackside{true}; };
 void crown(Builder&,Tree,bool);
+Scenery spa(const Track&,const std::filesystem::path& assets);
 Scenery bathurst(const Track&,const std::filesystem::path& assets);
 }

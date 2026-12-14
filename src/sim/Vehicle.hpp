@@ -31,14 +31,18 @@ Pose interpolate(const Pose& a, const Pose& b, float f);
 class Vehicle {
 public:
     static constexpr float front = 1.29f, rear = 1.39f, halfAxle = .814f, radius = .344f;
-    static constexpr float mass = 1325, redline = 8150, wheelInertia = 1.62f;
+    static constexpr float mass=spec(Car::bruma).mass, redline=spec(Car::bruma).redline,
+                           wheelInertia=spec(Car::bruma).wheelInertia;
     static constexpr float weight=mass*9.80665f;
     static constexpr V2 wheelOffset(int i) {
         return {(i%2 == 0 ? -halfAxle : halfAxle), i<2 ? front : -rear};
     }
-    explicit Vehicle(const Track& track) : track_(track) { reset(); }
+    explicit Vehicle(const Track& track,Car model=Car::bruma) : track_(track),model_(model) { reset(); }
+    Car model() const { return model_; }
     void reset(float s = -43.f, float offset = 0.f);
     void step(Controls inputs);
+    // Symmetric planar impact of the two oriented chassis. Called only while racing.
+    bool resolveContact(Vehicle& other);
     const Pose& state() const { return p_; }
     const Pose& previous() const { return last_; }
     const Contact& contact() const { return contact_; }
@@ -48,6 +52,7 @@ public:
 private:
     void groundFrame();
     const Track& track_;
+    Car model_;
     Pose p_, last_;
     Contact contact_{};
     Suspension ride_{};
