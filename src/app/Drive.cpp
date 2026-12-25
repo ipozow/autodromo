@@ -22,7 +22,7 @@ Drive::Drive(MTL::Device* device,const Options& opts)
   :options_(opts),track_(opts.circuit,opts.resources),
    renderer_(device,track_,opts.resources,opts.offscreen?1:opts.frames+opts.warmup,opts.samples,opts.light),
    simulation_(std::make_unique<Simulation>(track_,opts.scripted,opts.startDistance,true,opts.session.timed(),opts.records,
-                                             opts.lap,opts.leadSeconds,opts.follow,opts.view.car,opts.driver,opts.session)) {
+                                             opts.lap,opts.leadSeconds,opts.follow,opts.view.car,opts.driver,opts.session,keyboard_)) {
     syncSession();
     if(opts.startInGarage) openGarage(false);
     presented_=std::make_shared<Presentation>(opts.frames+opts.warmup);
@@ -80,7 +80,7 @@ void Drive::leaveGarage(Garage::Result result) {
         if(!change_ && reset) {
             simulation_.reset();
             simulation_=std::make_unique<Simulation>(track_,false,options_.startDistance,true,options_.session.timed(),
-                options_.records,0,0,false,view.car,options_.driver,options_.session);
+                options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_);
         }
         view.trial={};
         view.race={};
@@ -155,11 +155,12 @@ Panel Drive::panel() const {
 }
 void Drive::key(Key key,bool held,KeySource source) {
     if(held) options_.view.padHints=false;
-    auto action=input_.change(key,held,source);
-    if((key==Key::left || key==Key::right || key==Key::up || key==Key::down)
-       && panel()==Panel::driving && !change_ && !options_.view.race.complete())
-        simulation_->keyboard({input_.steering(),input_.pressed(Key::up),input_.pressed(Key::down)});
-    activate(action);
+    auto physical=drivingKey(key,source);
+    if(physical!=DriveKey::count && panel()==Panel::driving && !change_ && !options_.view.race.complete()) {
+        keyboard_->change(physical,held);
+        return;
+    }
+    activate(input_.change(key,held,source));
 }
 void Drive::button(Button button,bool down) {
     if(down) options_.view.padHints=true;
@@ -185,7 +186,7 @@ void Drive::activate(Key key) {
         else if(key==Key::confirm && !options_.frames) {
             simulation_.reset();
             simulation_=std::make_unique<Simulation>(track_,false,-43,true,false,
-                options_.records,0,0,false,view.car,options_.driver,options_.session);
+                options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_);
             view.race={};view.paused=false;
             input_.clear();
             resetClock();
@@ -431,7 +432,7 @@ bool Drive::finish() {
     }
     if(options_.smoke) {
         unsigned cameras=0,scales=0,paused=0;
-        bool tap=false,turn=false,overlap=false,brake=false,reverse=false;
+        bool tap=false,turn=false,overlap=false,centered=false,brake=false,reverse=false;
         for(const auto& row:data.log) {
             cameras|=1u<<row.camera;
             float ratio=float(row.width)/row.outputWidth;
@@ -441,13 +442,14 @@ bool Drive::finish() {
                 tap|=row.id>=7 && row.id<47 && row.steer<-.001f;
                 turn|=row.id>=48 && row.id<=56 && row.steer>.01f;
                 overlap|=row.id>56 && row.id<=65 && row.steer<-.01f;
+                centered|=row.id>=75 && row.id<=84 && row.steer==0;
             }
             brake|=row.brake>.2f;
             reverse|=row.gear==-1 && row.kmh>1;
         }
-        bool controls=cameras==31 && scales==7 && paused==1 && tap && turn && overlap && brake && reverse;
-        std::printf("AppKit | camera mask=%u scales=%u paused=%u tap=%d turn=%d overlap=%d brake=%d reverse=%d | %s\n",
-                    cameras,scales,paused,tap,turn,overlap,brake,reverse,controls?"PASS":"FAIL");
+        bool controls=cameras==31 && scales==7 && paused==1 && tap && turn && overlap && centered && brake && reverse;
+        std::printf("AppKit | camera mask=%u scales=%u paused=%u tap=%d turn=%d overlap=%d centered=%d brake=%d reverse=%d | %s\n",
+                    cameras,scales,paused,tap,turn,overlap,centered,brake,reverse,controls?"PASS":"FAIL");
         ok=ok && controls && maxKmh_>2 && snapshot.ticks>60 && audioReady_ && audio_.callbacks()>0;
     }
     std::fflush(stdout);

@@ -8,8 +8,44 @@ static void cycle() {
     NSRunLoop* loop=NSRunLoop.currentRunLoop;
     [loop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.012]];
 }
+static void independentRelease() {
+    auto state=std::make_shared<DrivingKeyboard>();
+    // A writable GameController button exercises the hardware callback
+    // without posting any events to the user's keyboard or other apps.
+    GCController* test=[GCController controllerWithExtendedGamepad];
+    auto queue=dispatch_queue_create("Autodromo.test.keys",DISPATCH_QUEUE_SERIAL);
+    test.handlerQueue=queue;
+    auto* key=test.extendedGamepad.buttonX;
+    releaseOnKeyUp(key,DriveKey::right,state);
+    auto press=[&](float value) {
+        [key setValue:value];
+        dispatch_sync(queue,^{});
+    };
+    press(1);
+    CHECK(!state->consume().keys.direction); // only AppKit can start a turn
+    state->change(DriveKey::a,true);
+    state->change(DriveKey::right,true);
+    CHECK(state->consume().keys.direction==1);
+    auto callback=key.pressedChangedHandler;
+    CHECK(callback);
+    callback(key,0,NO); // A late event from the previous press.
+    CHECK(state->consume().keys.direction==1);
+    press(0); // no AppKit keyUp, no main run loop
+    CHECK(state->consume().keys.direction==-1);
+    state->change(DriveKey::right,false);
+    state->change(DriveKey::a,false);
+    auto idle=state->consume();
+    CHECK(!idle.keys.direction && !idle.tap);
+    releaseOnKeyUp(key,DriveKey::right,{});
+    CHECK(!key.pressedChangedHandler);
+    std::weak_ptr<DrivingKeyboard> expired=state;
+    state.reset();
+    CHECK(expired.expired());
+    callback(key,0,NO); // a queued callback may outlive its session
+}
 int main() {
     @autoreleasepool {
+        independentRelease();
         GCController* device=[GCController controllerWithExtendedGamepad];
         GCExtendedGamepad* pad=device.extendedGamepad;
         CHECK(pad);

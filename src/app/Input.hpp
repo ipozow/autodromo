@@ -1,5 +1,5 @@
 #pragma once
-#include <algorithm>
+#include "sim/SteeringInput.hpp"
 #include <array>
 #include <cstdint>
 
@@ -11,6 +11,17 @@ enum class Key : std::uint8_t {
 enum class KeySource { standard, arrows };
 enum class Button : std::uint8_t { a,b,x,y,menu,leftShoulder,rightShoulder,up,down,left,right,count };
 enum class Panel { driving,pause,times,replay,garage };
+
+constexpr DriveKey drivingKey(Key key,KeySource source) {
+    const bool arrow=source==KeySource::arrows;
+    switch(key) {
+        case Key::up:return arrow?DriveKey::up:DriveKey::w;
+        case Key::down:return arrow?DriveKey::down:DriveKey::s;
+        case Key::left:return arrow?DriveKey::left:DriveKey::a;
+        case Key::right:return arrow?DriveKey::right:DriveKey::d;
+        default:return DriveKey::count;
+    }
+}
 
 constexpr Key binding(Button button,Panel panel) {
     constexpr Key layout[][unsigned(Button::count)]={
@@ -31,35 +42,27 @@ constexpr Key binding(Button button,Panel panel) {
 // Latch the action on press. The same A button means handbrake, confirm
 // or play, and the visible panel can change before the release arrives.
 class Input {
-    // A/D and the arrows can be held independently. Press order resolves
-    // overlaps even when the newest of three physical keys is released.
-    std::array<unsigned,unsigned(Key::count)> keyboard_{};
-    std::array<unsigned,unsigned(Key::right)+1> arrows_{};
-    unsigned order_{};
+    std::array<bool,unsigned(Key::count)> keyboard_{};
+    std::array<bool,unsigned(Key::right)+1> arrows_{};
     std::array<Key,unsigned(Button::count)> buttons_{};
-    unsigned last(Key key) const {
+    bool keyHeld(Key key) const {
         auto i=unsigned(key);
-        return i<arrows_.size()?std::max(arrows_[i],keyboard_[i]):keyboard_[i];
+        return keyboard_[i] || (i<arrows_.size() && arrows_[i]);
     }
 public:
     Input(){clearPad();}
     void clearPad(){buttons_.fill(Key::count);}
-    void clear(){keyboard_={};arrows_={};order_=0;clearPad();}
-    int steering() const {
-        auto left=last(Key::left),right=last(Key::right);
-        return (right>left)-(left>right);
-    }
+    void clear(){keyboard_={};arrows_={};clearPad();}
     bool pressed(Key key) const {
-        if(last(key)) return true;
+        if(keyHeld(key)) return true;
         for(auto k:buttons_) if(k==key) return true;
         return false;
     }
     Key change(Key key,bool down,KeySource source=KeySource::standard) {
         auto i=unsigned(key);
         auto& physical=source==KeySource::arrows && i<arrows_.size()?arrows_[i]:keyboard_[i];
-        if(bool(physical)==down) return Key::count;
-        const bool trigger=down && !last(key);
-        physical=down?++order_:0;
+        const bool trigger=down && !keyHeld(key);
+        physical=down;
         return trigger?key:Key::count;
     }
     Key change(Button button,bool down,Panel panel) {

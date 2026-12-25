@@ -14,7 +14,9 @@ In this example the driver took 3.629 s through turn 12. The personal best took 
 
 **G** cycles **Mejor personal** (default), **Vuelta anterior** and **Oculto**. The first mode looks up the saved record for the selected local profile, car and circuit. Its ghost and split times are available on lap one after a restart. With no saved record, finish a valid lap to set one. A faster finish becomes the next reference. The other two modes compare against the last valid lap in this session, with the car hidden in **Oculto**.
 
-**H** hides the HUD. The cockpit timer still shows lap, sector, time and delta. At speed the first 125 ms of ordinary keyboard steering are gentle, then the available angle grows to full input at 625 ms. If you press the opposite key during a slide, the rack crosses centre faster. When two keys overlap, the newest direction takes priority. The stick is analog. Reverse brakes the car if it is still moving forward.
+**H** hides the HUD. The cockpit timer still shows lap, sector, time and delta. The stick is analog. Reverse brakes the car if it is still moving forward.
+
+At speed the first 125 ms of keyboard steering are gentle, then the available angle grows to full input at 625 ms. When two keys overlap, the newest direction takes priority. Release the last direction to straighten the front wheels over 100 ms. If the rear is sliding, press the opposite key briefly to catch it. A new press interrupts the return immediately. These intervals refer to the [240 Hz simulation](testing.md#mac-keyboard-recovery).
 
 ## Review a braking zone
 

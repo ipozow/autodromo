@@ -4,9 +4,10 @@
 
 namespace autodromo {
 Simulation::Simulation(const Track& track,bool scripted,float startDistance,bool paused,
-                       bool timed,std::filesystem::path records,unsigned lap,double at,bool follow,Car model,DriverID driver,SessionConfig config)
+                       bool timed,std::filesystem::path records,unsigned lap,double at,bool follow,Car model,DriverID driver,
+                       SessionConfig config,std::shared_ptr<DrivingKeyboard> keyboard)
   :session_(track,startDistance,timed,scripted?std::filesystem::path{}:std::move(records),model,driver,config),
-   scripted_(scripted),paused_(paused) {
+   keyboard_(std::move(keyboard)),scripted_(scripted),paused_(paused) {
     if(scripted && (lap || at>0 || follow)) {
         session_.seek(lap,at,follow);
         leadIn_=session_.ticks*FixedClock::period;
@@ -27,19 +28,14 @@ Simulation::~Simulation() {
     cv_.notify_one();
     worker_.join();
 }
-void Simulation::keyboard(DrivingKeys keys) {
-    std::lock_guard lock(mutex_);
-    // A release between worker reads must not erase the preceding press.
-    // A newer direction supersedes the old one without waiting in a queue.
-    if(keys.direction && keys.direction!=drivingKeys_.direction) pressedKey_=keys.direction;
-    drivingKeys_=keys;
-}
 void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode) {
     std::unique_lock lock(mutex_);
     controls_=state;
-    if(paused) drivingKeys_={};
     if(paused || reset) {
-        pressedKey_=0;
+        if(keyboard_) {
+            if(paused) keyboard_->clear();
+            else keyboard_->consume(); // discard a pending tap, keep physical holds through recovery
+        }
         clearSteering_=true;
     }
     mode_=mode;
@@ -110,9 +106,7 @@ void Simulation::run() {
             std::chrono::duration<double>((1.-clock.blend())*FixedClock::period));
         if(cv_.wait_until(lock,next,[&]{return stop_ || reset_ || paused_;})) continue;
         auto inputs=controls_;
-        if(std::exchange(clearSteering_,false)) steering.reset();
-        if(pressedKey_) steering.press(std::exchange(pressedKey_,0));
-        auto keys=drivingKeys_;
+        if(std::exchange(clearSteering_,false)) steering.cancel();
         auto mode=mode_;
         auto a=before_,b=after_;
         RaceView racersA{},racersB{};
@@ -122,7 +116,13 @@ void Simulation::run() {
         auto now=Timer::now();
         auto n=clock.advance(std::chrono::duration<double>(now-last).count(),[&]{
             if(scripted_) session_.step();
-            else session_.step(steering.apply(inputs,keys,session_.car.state()));
+            else {
+                // Re-read even during catch-up, so a release is never held
+                // for the rest of a long batch of fixed physics steps.
+                auto sample=keyboard_?keyboard_->consume():DrivingKeyboard::Sample{};
+                if(sample.tap) steering.press(sample.tap);
+                session_.step(steering.apply(inputs,sample.keys,session_.car.state()));
+            }
             a=b;
             b=session_.trial.read(mode);
             if(session_.race) {racersA=racersB;racersB=session_.field();}

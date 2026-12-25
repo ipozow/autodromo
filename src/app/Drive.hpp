@@ -10,6 +10,7 @@ namespace autodromo {
 class Drive {
 public:
     Drive(MTL::Device* device,const Options& opts);
+    std::weak_ptr<DrivingKeyboard> keyboard() const {return keyboard_;}
     void key(Key key,bool held,KeySource source=KeySource::standard);
     void button(Button button,bool down);
     void disconnect();
@@ -59,6 +60,7 @@ private:
     Track track_;
     Renderer renderer_;
     Output audio_;
+    std::shared_ptr<DrivingKeyboard> keyboard_=std::make_shared<DrivingKeyboard>();
     std::unique_ptr<Simulation> simulation_;
     RivalTrails traffic_;
     std::unique_ptr<Garage> garage_;

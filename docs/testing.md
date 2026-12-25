@@ -71,20 +71,26 @@ Run `build/release/maneuver_tests` after the Release build. The test accelerates
 
 Sideslip is the signed angle between vehicle heading and travel direction. All three comparisons stay on asphalt. A separate test uses the actual keyboard ramp from 100 km/h. A third checks that a car passing through 90° of yaw under the handbrake retains momentum and cannot shift straight into reverse. These are controlled comparisons of game behaviour. The values are specific to these manoeuvres and the 0.5.0 tuning.
 
-### Mac keyboard recovery in 0.5.1
+### Mac keyboard recovery
 
 Run `build/release/maneuver_tests` to reproduce this comparison. The Filo V8 enters from 3.6 m off centre on the Bahía Clara straight. Hold the accelerator and the key toward the opposite side for 168 steps (0.7 s). Release both and measure another 144 steps (0.6 s). Repeat in both directions. The reference uses the original steering ramp, an unmetered accelerator and a straight wheel request on release. Both runs use the same vehicle model. The test checks that all four wheels stay on asphalt, that steering travel is preserved and that peak lateral acceleration still exceeds 1.15 g.
 
 | Entry speed | Peak sideslip, reference → new | Sideslip 0.6 s after release, reference → new |
 | ---: | ---: | ---: |
-| 65 km/h | 12.72° → 5.21° | 12.72° → 0.56° |
-| 80 km/h | 7.59° → 4.99° | 7.11° → 0.67° |
-| 100 km/h | 6.49° → 5.26° | 4.15° → 1.32° |
-| 120 km/h | 4.66° → 4.30° | 1.14° → 0.86° |
+| 65 km/h | 12.72° → 5.33° | 12.72° → 0.20° |
+| 80 km/h | 7.59° → 5.06° | 7.11° → 0.32° |
+| 100 km/h | 6.49° → 5.28° | 4.15° → 0.79° |
+| 120 km/h | 4.66° → 4.29° | 1.14° → 0.44° |
+
+In 0.5.2, all eight Filo V8 runs reached 99% of the return travel in 23 steps (95.8 ms) and exact centre in 24 steps (100 ms). The test checks that the rack moves monotonically to zero, both front wheels remain straight and the chassis still has yaw velocity when the rack centres. A short tap receives a minimum four-step impulse before the return starts. A new input can interrupt either phase.
+
+The same executable checks 720 steering releases across the three cars. It combines five entry speeds (35, 65, 80, 100 and 120 km/h), two directions, eight hold durations (4 to 192 steps) and three pedal choices (coast, keep accelerating or brake). It checks every step for a quarter of a second after release. The rack must centre within 100 ms without crossing zero or turning again.
+
+`input.extended` exercises a virtual GameController button on a separate queue, including duplicate releases and callbacks that outlive their session. `input.session` drives a Filo V8 through Metal submissions. The test withholds the AppKit release, schedules the independent release 20 ms into a 220 ms gap between submissions and checks for neutral steering on the next frame. It repeats with both arrows. These tests use synthetic events and leave the physical keyboard untouched.
 
 A separate run starts each car at 100 km/h. An unmetered accelerator and a held direction bring it to 6° of sideslip. At that point the test releases the accelerator and compares a straight wheel request, releasing the key and pressing the opposite key for 55 steps. With the opposite key, the rack crossed centre in 10 steps on all three cars. This measures simulated steering travel after the command, excluding hardware and display latency.
 
-Run `build/release/keyboard_tests assets --fleet` for 27 laps covering every car and circuit with three input schedules. The test uses a fixed 200 ms interval, then two irregular schedules with higher speed targets. Run `build/release/keyboard_tests assets --sweep` for 250 paired direct and assisted Bruma S6 laps on Mount Panorama. The 0.5.1 Release build completed all 27 fleet laps and all 250 assisted laps without a wall impact or the car centre leaving the road. These are deterministic control tests. The [simulation limits](architecture.md#039--tyre-grip-and-control-near-the-limit) still apply.
+Run `build/release/keyboard_tests assets --fleet` for 27 laps covering every car and circuit with three input schedules. The test uses a fixed 200 ms interval, then two irregular schedules with higher speed targets. Run `build/release/keyboard_tests assets --sweep` for 250 paired direct and assisted Bruma S6 laps on Mount Panorama. The 0.5.2 Release build completed all 27 fleet laps and all 250 assisted laps without a wall impact or the car centre leaving the road. These are deterministic control tests. The [simulation limits](architecture.md#039--tyre-grip-and-control-near-the-limit) still apply.
 
 ## Sanitizers and concurrency
 
@@ -92,9 +98,10 @@ The sanitize preset combines AddressSanitizer and UndefinedBehaviorSanitizer. Th
 
 ```sh
 cmake -S . -B build/thread-check -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer'
-cmake --build build/thread-check -j6 --target trial_tests worker_tests records_tests race_tests competition_tests
-TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/thread-check --output-on-failure -R 'dynamics\.(worker|trial|records|race|competition)$'
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_OBJCXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer'
+cmake --build build/thread-check -j3 --target trial_tests worker_tests records_tests race_tests competition_tests gamepad_tests keyboard_tests
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/thread-check --output-on-failure -R 'dynamics\.(worker|trial|records|race|competition|keyboard)$|input\.extended$'
 ```
 
 ## Visible window
@@ -114,7 +121,9 @@ ASAN_OPTIONS=detect_stack_use_after_return=1 \
   ./build/sanitize/Autodromo.app/Contents/MacOS/Autodromo --session-smoke --size 1440x900
 ```
 
-The `--smoke` check sends both edges of a left tap within one display callback. Later it holds right, presses left and keeps both down. It requires the tap, right turn and reversal to appear in presented frames. Add `--car filo --track spa` to repeat with the V8. The garage window check sends AppKit key and mouse events within its own window, creates a temporary local profile, selects another car, switches tracks and validates the original profile. The temporary database is separate from Application Support. These checks are separate from the headless Metal tests. They do not replace a physical controller, listening on speakers and headphones, real vehicle calibration, a road survey or long foreground sessions across the [target devices](../ROADMAP.md).
+The `--smoke` check sends both edges of a left tap within one display callback. Later it holds right, presses left and keeps both down. Before releasing the last key it moves focus away from the view. It requires a tap, right turn, reversal and centred wheel in presented frames. Add `--car filo --track spa` to repeat with the V8. The `--controls` report measures the interval from the start of callback 67 to the first presented frame with a centred rack. It includes display scheduling and skipped frames. Physical switch latency is outside that measurement.
+
+The garage window check sends AppKit key and mouse events within its own window, creates a temporary local profile, selects another car, switches tracks and validates the original profile. The temporary database is separate from Application Support. These checks are separate from the headless Metal tests. They do not replace a physical controller, listening on speakers and headphones, real vehicle calibration, a road survey or long foreground sessions across the [target devices](../ROADMAP.md).
 
 ## Captures and preview
 

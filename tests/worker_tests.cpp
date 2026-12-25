@@ -8,7 +8,8 @@ int main() {
     {
         // Submit both edges before the first physics step. A presentation
         // callback must never be necessary to deliver a direction change.
-        Simulation input(track,false,-40,true);
+        auto keys=std::make_shared<DrivingKeyboard>();
+        Simulation input(track,false,-40,true,true,{},0,0,false,Car::filo,0,{},keys);
         auto waitFor=[&](auto condition) {
             auto stop=std::chrono::steady_clock::now()+2s;
             while(!condition(input.read().pose)) {
@@ -16,18 +17,36 @@ int main() {
                 std::this_thread::sleep_for(1ms);
             }
         };
-        input.keyboard({1});
-        input.keyboard({});
+        keys->change(DriveKey::right,true);
+        keys->change(DriveKey::right,false);
         input.controls({},false);
         waitFor([](const Pose& p){return p.steer>.001f;});
         waitFor([](const Pose& p){return p.steer<.001f;});
-        input.keyboard({-1});
+        keys->change(DriveKey::a,true);
         waitFor([](const Pose& p){return p.steer<-.03f;});
-        input.keyboard({1});
+        keys->change(DriveKey::right,true);
         waitFor([](const Pose& p){return p.steer>.03f;});
         input.controls({},true);
         input.controls({},false);
-        waitFor([](const Pose& p){return std::abs(p.steer)<.001f;});
+        waitFor([](const Pose& p){return p.steer==0;});
+        // No render submission during the hold, release or return. A late
+        // duplicate release must not disturb a different key still down.
+        for(auto key:{DriveKey::left,DriveKey::d,DriveKey::right,DriveKey::a}) {
+            int sign=key==DriveKey::left || key==DriveKey::a?-1:1;
+            keys->change(key,true);
+            waitFor([&](const Pose& p){return sign*p.steer>.04f;});
+            keys->change(key,false);
+            auto from=input.read().ticks;
+            auto stop=std::chrono::steady_clock::now()+2s;
+            Snapshot state;
+            do {
+                std::this_thread::sleep_for(1ms);
+                state=input.read();
+                CHECK(std::chrono::steady_clock::now()<stop);
+                CHECK(sign*state.pose.steer>=0);
+            } while(state.ticks<from+SteeringInput::centerTicks+2);
+            CHECK(state.pose.steer==0);
+        }
     }
     Simulation simulation(track,false,-40,true);
     std::this_thread::sleep_for(40ms);

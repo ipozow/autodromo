@@ -111,7 +111,10 @@ void Vehicle::step(Controls in,AeroWake wake) {
     p.throttle = damp(p.throttle,throttle,throttle>p.throttle?9:23,dt);
     float requested = steeringLock(p,in.steer)*std::clamp(in.steer,-1.f,1.f);
     bool unwinding = std::abs(requested)<std::abs(p.steer) || requested*p.steer<0;
-    p.steer = damp(p.steer, requested, unwinding?12:6.5f, dt);
+    if(in.centering>0 && requested==0)
+        p.steer *= 1.f-saturate(in.centering);
+    else
+        p.steer = damp(p.steer, requested, unwinding?12:6.5f, dt);
 
     shiftTime_ = std::max(0.f,shiftTime_-dt);
     int gear = std::max(p.gear,0);

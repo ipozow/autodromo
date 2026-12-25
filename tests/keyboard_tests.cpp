@@ -9,35 +9,53 @@ using namespace autodromo;
 namespace {
 void overlaps() {
     Input input;
+    DrivingKeyboard driving;
     constexpr auto arrow=KeySource::arrows;
     for(auto first:{Key::left,Key::right}) {
         auto second=first==Key::left?Key::right:Key::left;
         int sign=first==Key::left?-1:1;
-        CHECK(input.change(first,true,arrow)==first && input.steering()==sign);
-        CHECK(input.change(second,true,arrow)==second && input.steering()==-sign);
+        auto change=[&](Key key,bool down,KeySource source=KeySource::standard) {
+            driving.change(drivingKey(key,source),down);
+            return driving.consume().keys.direction;
+        };
+        CHECK(change(first,true,arrow)==sign);
+        CHECK(change(second,true,arrow)==-sign);
         // An auto-repeat never steals priority. A fresh A/D press does.
-        CHECK(input.change(first,true,arrow)==Key::count && input.steering()==-sign);
-        input.change(first,true);
-        CHECK(input.steering()==sign);
-        input.change(first,false);
-        CHECK(input.pressed(first) && input.steering()==-sign);
-        input.change(second,false,arrow);
-        CHECK(input.steering()==sign);
-        input.change(second,true,arrow);
-        input.change(first,false,arrow);
-        CHECK(!input.pressed(first) && input.steering()==-sign);
-        input.change(second,false,arrow);
-        CHECK(!input.steering());
+        CHECK(change(first,true,arrow)==-sign);
+        CHECK(change(first,true)==sign);
+        CHECK(change(first,false)==-sign);
+        CHECK(change(second,false,arrow)==sign);
+        CHECK(change(second,true,arrow)==-sign);
+        CHECK(change(first,false,arrow)==-sign);
+        CHECK(change(second,false,arrow)==0);
+        // Releasing both between ticks cannot re-latch the first direction.
+        CHECK(change(first,true)==sign);
+        CHECK(change(second,true,arrow)==-sign);
+        driving.change(drivingKey(second,arrow),false);
+        driving.change(drivingKey(first,KeySource::standard),false);
+        auto idle=driving.consume();
+        CHECK(!idle.keys.direction && !idle.tap);
     }
+    driving.change(DriveKey::up,true);
+    driving.change(DriveKey::w,true);
+    driving.change(DriveKey::s,true);
+    driving.change(DriveKey::up,false);
+    auto held=driving.consume().keys;
+    CHECK(held.throttle && held.brake && !held.direction);
+    driving.change(DriveKey::left,true);
+    driving.clear();
+    auto idle=driving.consume();
+    CHECK(!idle.tap && !idle.keys.direction && !idle.keys.throttle && !idle.keys.brake);
+    // Menu keys remain independent of the driver's keyboard.
     input.change(Key::up,true);
     input.change(Key::up,true,arrow);
     input.change(Key::up,false,arrow);
     CHECK(input.pressed(Key::up));
     input.change(Key::right,true,arrow);
     input.clear();
-    CHECK(!input.steering() && !input.pressed(Key::right) && !input.pressed(Key::up));
+    CHECK(!input.pressed(Key::right) && !input.pressed(Key::up));
     input.change(Button::right,true,Panel::pause);
-    CHECK(input.pressed(Key::right) && !input.steering());
+    CHECK(input.pressed(Key::right) && !driving.consume().keys.direction);
 }
 void response() {
     SteeringInput steering;
@@ -79,15 +97,17 @@ void response() {
     slide.steer=0;
     for(int i=0;i<8;++i) {
         auto command=steering.step(0,-1,slide);
-        CHECK(command<-.5f && command>-.65f);
+        CHECK(command<-.7f && command>-.75f);
     }
-    float aligning=steering.step(0,0,slide);
-    CHECK(aligning<0 && std::abs(aligning)*Vehicle::steeringLock(slide,aligning)<=degrees(3.5f)+1e-6f);
+    // The keyboard must never turn into a slide once the driver lets go.
+    slide.steer=degrees(-3);
+    auto released=steering.apply({}, {},slide);
+    CHECK(!released.steer && released.centering>0 && released.centering<1);
     CHECK(steering.step(0,1,slide)>0);
     for(int i=0;i<FixedClock::hz;++i) steering.step(0,0,slide);
     CHECK(steering.step(0,0,slide)==0);
     auto pad=steering.apply({.84f,.24f,.36f},{},slide);
-    CHECK(pad.steer==.36f && pad.brake==.24f && pad.throttle==.84f);
+    CHECK(pad.steer==.36f && pad.brake==.24f && pad.throttle==.84f && !pad.centering);
 }
 
 struct Schedule {

@@ -1,5 +1,7 @@
 #pragma once
 #include "Vehicle.hpp"
+#include <mutex>
+#include <utility>
 
 namespace autodromo {
 struct DrivingKeys {
@@ -7,10 +9,51 @@ struct DrivingKeys {
     bool throttle{},brake{};
 };
 
+enum class DriveKey : std::uint8_t { w,s,a,d,up,down,left,right,count };
+
+// AppKit owns presses. Either AppKit or the independent keyboard callback
+// can release a physical key. Neither producer needs to touch the renderer.
+class DrivingKeyboard {
+    std::mutex mutex_;
+    std::array<unsigned,unsigned(DriveKey::count)> held_{};
+    unsigned order_{};
+    int tap_{};
+    unsigned last(DriveKey a,DriveKey b) const {
+        return std::max(held_[unsigned(a)],held_[unsigned(b)]);
+    }
+    int direction() const {
+        auto left=last(DriveKey::a,DriveKey::left),right=last(DriveKey::d,DriveKey::right);
+        return (right>left)-(left>right);
+    }
+public:
+    struct Sample { DrivingKeys keys; int tap; };
+    void change(DriveKey key,bool down) {
+        if(key==DriveKey::count) return;
+        std::lock_guard lock(mutex_);
+        auto& physical=held_[unsigned(key)];
+        if(bool(physical)==down) return;
+        int previous=direction();
+        physical=down?++order_:0;
+        // Preserve a tap shorter than a tick. Releasing an overlapping
+        // direction must never manufacture another tap of the older key.
+        if(auto current=direction();down && current!=previous) tap_=current;
+    }
+    Sample consume() {
+        std::lock_guard lock(mutex_);
+        return {{direction(),last(DriveKey::w,DriveKey::up)!=0,last(DriveKey::s,DriveKey::down)!=0},
+                std::exchange(tap_,0)};
+    }
+    void clear() {
+        std::lock_guard lock(mutex_);
+        held_={};
+        order_=tap_=0;
+    }
+};
+
 // Shape digital inputs in simulation time. The only feedback comes from
 // the driver's own car. The racing line, ghost and opponents are unknown.
 class SteeringInput {
-    int direction_{},ticks_{},released_{};
+    int direction_{},ticks_{},returnTicks_{};
     static float ease(float x) {
         float t=saturate(x);
         return t*t*(3.f-2.f*t);
@@ -26,31 +69,25 @@ class SteeringInput {
         float slide=ease((std::abs(rearSlip(p))-degrees(1.8f))/degrees(3.5f));
         return 1.f-.60f*ease((spin-.13f)/.20f)*slide*ease((p.speed-7.f)/10.f);
     }
-    float release(const Pose& p) const {
-        // Approximate the front wheels' tendency to align with their local
-        // velocity during a slide. Blend back to centre in the last 150 ms.
-        float angle=std::atan2(p.lateral+Vehicle::front*p.yawRate,p.speed);
-        float remaining=.5f-float(released_)/FixedClock::hz;
-        float weight=ease((std::abs(angle)-degrees(4))/degrees(2.5f))*
-                     ease((p.speed-8)/9)*ease(remaining/.15f);
-        float target=std::clamp(.55f*angle*weight,-degrees(3.5f),degrees(3.5f));
-        return target/Vehicle::steeringLock(p,target);
-    }
 public:
-    void press(int key) {direction_=key;ticks_=released_=0;}
+    static constexpr int centerTicks=FixedClock::hz/10;
+    void press(int key) {direction_=key;ticks_=returnTicks_=0;}
     void reset() {press(0);}
+    void cancel() {
+        if(direction_) returnTicks_=centerTicks;
+        direction_=ticks_=0;
+    }
     float step(float analog,int keys,const Pose& p) {
         constexpr int first=FixedClock::hz/8,full=first+FixedClock::hz/2;
         // A tap can begin and end within one 240 Hz tick. Give it a small
         // impulse, immediately interruptible by the opposite direction.
-        if(!keys && ticks_<FixedClock::hz/60) keys=direction_;
+        if(!keys && !analog && ticks_<FixedClock::hz/60) keys=direction_;
         if(!keys) {
-            if(direction_ && !analog && p.speed>8 && ++released_<=FixedClock::hz/2)
-                return release(p);
-            reset();
+            cancel();
+            if(analog || !p.steer) returnTicks_=0;
             return analog;
         }
-        if(keys!=direction_ || released_) press(keys);
+        if(keys!=direction_) press(keys);
         ticks_=std::min(full,ticks_+1);
         float fast=ease((std::abs(p.speed)-14.f)/35.f);
         float held=ease(float(ticks_-first)/(full-first));
@@ -59,12 +96,19 @@ public:
         // across, allow finer control on the expanded opposite steering lock.
         float correction=ease((-keys*rearSlip(p)-degrees(1.4f))/degrees(4.f));
         float unwind=ease(-keys*p.steer/degrees(2.f));
-        float opposite=std::max(held,std::lerp(.56f,1.f,unwind));
+        float opposite=std::max(held,std::lerp(.72f,1.f,unwind));
         gain=std::lerp(gain,opposite,correction*ease((p.speed-8)/11));
         return keys*gain;
     }
     Controls apply(Controls input,DrivingKeys keys,const Pose& p) {
         input.steer=step(input.steer,keys.direction,p);
+        // Blend linear and quadratic return rates. This gives small taps
+        // enough travel while reaching exact centre on the last step.
+        if(returnTicks_) {
+            float linear=1.f/returnTicks_;
+            input.centering=std::lerp(linear,1.f-square(1.f-linear),.5f);
+            --returnTicks_;
+        }
         if(keys.throttle) input.throttle=std::max(input.throttle,pedal(p));
         if(keys.brake) input.brake=1;
         return input;

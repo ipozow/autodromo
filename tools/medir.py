@@ -132,6 +132,25 @@ def summarize(values):
     return (statistics.fmean(values), pct(50), pct(95), pct(99), values[-1])
 
 
+def steering_return(rows):
+    # smokeInput releases the last steering key at the start of submission 67.
+    # Inspect only the frames that reached the panel before the pause at 85.
+    release = rows[66]
+    shown = [r for r in rows[56:84] if r["presented_time_s"] > 0]
+    require(any(r["frame"] <= 65 and r["steer_rad"] < -.01 for r in shown),
+            "no se mostró el cambio de derecha a izquierda")
+    after = [r for r in shown if r["frame"] >= 67]
+    center = next((r for r in after if r["steer_rad"] == 0), None)
+    require(center is not None, "el volante no volvió al centro tras soltar la flecha")
+    require(all(r["steer_rad"] <= 0 for r in after), "el volante cruzó el centro sin una nueva pulsación")
+    require(all(r["steer_rad"] == 0 for r in after if r["frame"] >= center["frame"]),
+            "el volante volvió a girar sin una nueva pulsación")
+    # Include display scheduling and skipped submissions. This interval
+    # starts at the test callback, not at a physical keyboard switch.
+    if "callback_time_s" in release:
+        return 1000 * (center["presented_time_s"] - release["callback_time_s"])
+
+
 def verify_controls(rows):
     # Input handling may succeed while a covered window stops presenting.
     # Count only states that reached the display, including the pause.
@@ -148,6 +167,9 @@ def verify_controls(rows):
             "la simulación avanzó durante la pausa")
     require(any(r["throttle"] > .5 and r["kmh"] > 2 for r in shown), "no se mostró la aceleración")
     require(any(r["steer_rad"] > .01 for r in shown), "no se mostró el giro")
+    visible_ms = steering_return(rows)
+    if visible_ms is not None:
+        print(f"  Liberación simulada → volante centrado en pantalla · {visible_ms:.1f} ms")
     require(any(r["brake"] > .2 for r in shown), "no se mostró la frenada")
     require(any(r["gear"] == -1 and r["kmh"] > 1 for r in shown), "no se mostró la reversa")
     print("  Controles visibles · cinco cámaras, tres escalas, pausa, aceleración, giro, freno y reversa")

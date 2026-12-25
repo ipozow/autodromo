@@ -15,7 +15,7 @@ project = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project / "tools"))
 from grafico import plot
 from escalas import TRIAL, audit, quality, trial_check
-from medir import export_sheet, read, timing_sheet, verify_matching, verify_race, verify_trial
+from medir import export_sheet, read, steering_return, timing_sheet, verify_matching, verify_race, verify_trial
 
 
 class Reports(unittest.TestCase):
@@ -38,6 +38,22 @@ class Reports(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             verify_matching(self.cabin, self.source)
         self.assertIn("54 campos", output.getvalue())
+
+    def test_steering_release(self):
+        rows = [dict(frame=i, callback_time_s=i / 60, presented_time_s=(i + 2) / 60,
+                     steer_rad=-.1 if 57 <= i <= 73 else 0.) for i in range(1, 161)]
+        self.assertAlmostEqual(steering_return(rows), 150.)
+        rows[73]["presented_time_s"] = 0
+        self.assertAlmostEqual(steering_return(rows), 1000 / 6)
+        for frame, angle in ((71, .01), (81, -.01)):
+            with self.subTest(frame=frame), self.assertRaises(ValueError):
+                altered = [dict(row) for row in rows]
+                altered[frame - 1]["steer_rad"] = angle
+                steering_return(altered)
+        for row in rows[73:84]:
+            row["presented_time_s"] = 0
+        with self.assertRaises(ValueError):
+            steering_return(rows)
 
     def test_race_phases(self):
         base = dict(circuit=2, car=2, race_laps=1, lap=1, difficulty=1, mixed_grid=1,

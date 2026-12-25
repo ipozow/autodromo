@@ -129,9 +129,8 @@ void keyboardCatch(const Track& track,Car model) {
     SteeringInput keyboard;
     // Isolate steering from throttle modulation. An unmetered pedal makes
     // all models reach the same initial slide before the end of the straight.
-    auto steer=[&](int key){return keyboard.step(0,key,car.state());};
     for(int i=0;i<FixedClock::hz && sideslip(car.state())<6;++i) {
-        car.step({1,0,steer(1)});
+        car.step(keyboard.apply({1},{1},car.state()));
         checkContact(car.state(),Surface::asphalt,model);
     }
     CHECK(sideslip(car.state())>=6);
@@ -139,10 +138,15 @@ void keyboardCatch(const Track& track,Car model) {
     SteeringInput releasedKeys=keyboard;
     int reversal=0;
     for(int i=0;i<144;++i) {
-        car.step({0,0,steer(i<55?-1:0)});
+        car.step(keyboard.apply({},{i<55?-1:0},car.state()));
         if(!reversal && car.state().steer<0) reversal=i+1;
         neutral.step({});
-        released.step(releasedKeys.apply({}, {},released.state()));
+        const float before=released.state().steer;
+        auto command=releasedKeys.apply({}, {},released.state());
+        CHECK(command.steer==0);
+        released.step(command);
+        CHECK(released.state().steer>=0 && released.state().steer<=before);
+        if(i+1>=SteeringInput::centerTicks) CHECK(released.state().steer==0);
         checkContact(car.state(),Surface::asphalt,model);
         checkContact(neutral.state(),Surface::asphalt,model);
         checkContact(released.state(),Surface::asphalt,model);
@@ -155,10 +159,44 @@ void keyboardCatch(const Track& track,Car model) {
                 sideslip(neutral.state()),sideslip(released.state()),sideslip(car.state()));
 }
 
+void keyboardRelease(const Track& track) {
+    // Exercise short taps, sustained turns and slides. Steering travel must
+    // be independent of the other keys still held after release.
+    unsigned cases=0;
+    for(auto model:cars) for(int speed:{35,65,80,100,120}) for(int sign:{-1,1}) {
+        Vehicle entry(track,model);
+        entry.reset(-53,-sign*3.6f);
+        for(int i=0;i<limit && entry.state().kmh()<speed;++i) entry.step({1});
+        CHECK(entry.state().kmh()>=speed && entry.state().kmh()<speed+.2f);
+        for(int ticks:{4,24,48,84,120,144,168,192}) {
+            Vehicle turn=entry;
+            SteeringInput input;
+            for(int i=0;i<ticks;++i) turn.step(input.apply({},{sign,true},turn.state()));
+            CHECK(turn.state().steer*sign>0);
+            for(auto pedals:{DrivingKeys{},DrivingKeys{0,true},DrivingKeys{0,false,true}}) {
+                Vehicle car=turn;
+                auto keys=input;
+                for(int i=1;i<=FixedClock::hz/4;++i) {
+                    auto command=keys.apply({},pedals,car.state());
+                    CHECK(!command.steer && (command.brake>0)==pedals.brake);
+                    CHECK((command.throttle>0)==pedals.throttle);
+                    float before=car.state().steer*sign;
+                    car.step(command);
+                    float after=car.state().steer*sign;
+                    CHECK(after>=0 && (before>0?after<before:after==0));
+                    if(i>=FixedClock::hz/10) CHECK(!after);
+                }
+                ++cases;
+            }
+        }
+    }
+    std::printf("Keyboard | %u releases with coast, throttle or brake | centred within 100 ms\n",cases);
+}
+
 void keyboardPower(const Track& track) {
     // Mirror the same corner entry on dry asphalt. Both cars use the same
     // steering ramp. The reference holds an unmetered accelerator and
-    // requests a straight rack on release, as in the previous Mac build.
+    // requests a straight rack with the standard analog response on release.
     for(int speed:{65,80,100,120}) for(int direction:{-1,1}) {
         Vehicle car(track,Car::filo);
         car.reset(-53.f,-direction*3.6f);
@@ -171,10 +209,24 @@ void keyboardPower(const Track& track) {
         CHECK(car.state().kmh()>=speed && car.state().kmh()<speed+.2f);
         Vehicle reference=car;
         SteeringInput rack;
-        float peak=0,full=0,g=0;
+        float peak=0,full=0,g=0,initialRack=0;
+        int centered=0,nearCenter=0;
         for(int i=0;i<168+144;++i) {
             bool down=i<168;
-            car.step(keys.apply({},{down?direction:0,down},car.state()));
+            auto input=keys.apply({},{down?direction:0,down},car.state());
+            if(!down) CHECK(input.steer==0);
+            car.step(input);
+            const auto& p=car.state();
+            if(i==167) initialRack=p.steer*direction;
+            if(!down) {
+                CHECK(p.steer*direction>=0 && p.steer*direction<=car.previous().steer*direction);
+                if(!nearCenter && p.steer*direction<=.01f*initialRack) nearCenter=i-167;
+                if(!centered && !p.steer) {
+                    centered=i-167;
+                    CHECK(p.yawRate*direction>0); // The chassis retains angular momentum.
+                }
+                if(centered) CHECK(!p.steer && !p.wheels[0].steer && !p.wheels[1].steer);
+            }
             reference.step(down?Controls{1,0,rack.step(0,direction,reference.state())}:Controls{});
             checkContact(car.state(),Surface::asphalt,Car::filo);
             checkContact(reference.state(),Surface::asphalt,Car::filo);
@@ -186,10 +238,11 @@ void keyboardPower(const Track& track) {
         float end=direction*sideslip(car.state()),before=direction*sideslip(reference.state());
         CHECK(peak>3.5f && peak<full && peak<6 && g>1.15f);
         CHECK(std::abs(end)<1.6f && std::abs(end)<.85f*before);
+        CHECK(nearCenter>0 && nearCenter<=centered && centered<=FixedClock::hz/10);
         if(direction>0)
             std::printf("Filo V8 | %d km/h | 700 ms power turn | peak %.2f -> %.2f deg | "
-                        "600 ms after release %.2f -> %.2f deg | peak %.2f g\n",
-                        speed,full,peak,before,end,g);
+                        "600 ms after release %.2f -> %.2f deg | peak %.2f g | 99%% %.1f ms, centre %.1f ms\n",
+                        speed,full,peak,before,end,g,nearCenter*dt*1000,centered*dt*1000);
     }
 }
 
@@ -275,6 +328,7 @@ int main() {
     CHECK(loose.distance > 1.4 * road.distance);
     CHECK(loose.maxDeceleration < road.maxDeceleration);
     steerPulse(track);
+    keyboardRelease(track);
     keyboardPower(track);
     for(auto model:cars) {
         slideAndCatch(track,model);

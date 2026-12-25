@@ -44,7 +44,7 @@ Start 43 m before the line. Press **W** to accelerate and brake with **S** befor
 
 Use smooth steering at speed. If the front pushes wide, ease off and unwind a little to regain grip. If the rear steps out under power, ease the throttle, steer briefly into the slide and straighten as it settles. A hard turn at full throttle can overwhelm the rear tyres even without the handbrake.
 
-On Mac, tap **←** or **→** for small corrections. If the keys overlap, the most recently pressed direction wins. Release it to return to the other held direction. **A** and **D** work the same way. The [keyboard controller](docs/testing.md#mac-keyboard-recovery-in-051) eases digital throttle during wheelspin in a turn and helps the wheel settle after a slide. The stick and analog pedals keep their own response.
+On Mac, tap **←** or **→** for small corrections. **A** and **D** work the same way. If two keys overlap, the most recent press wins. Release it to return to the other held direction. When you release the last direction, the [keyboard controller](docs/testing.md#mac-keyboard-recovery) centres the wheel in 100 ms of simulation time. A sliding car can still rotate after the wheels straighten. The keyboard eases the throttle during wheelspin in a turn. The stick and analog pedals keep their own response.
 
 ![The personal best in cyan at The Esses, with a corner replay inset rendered by Metal 4](docs/mount-panorama.png)
 

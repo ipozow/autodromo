@@ -70,6 +70,17 @@ void menu() {
 @implementation CircuitWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
+- (void)sendEvent:(NSEvent*)event {
+    // A different responder can have focus by the time the driver lets go.
+    if(event.type==NSEventTypeKeyUp && self.firstResponder!=self.contentView) {
+        auto key=keyFor(event.keyCode);
+        if(key && drivingKey(*key,keySource(event.keyCode))!=DriveKey::count) {
+            [self.contentView keyUp:event];
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
 @end
 
 @interface CircuitView : NSView
@@ -175,7 +186,11 @@ static void smokeInput(NSWindow* window,unsigned frame,bool trial=false) {
         case 47:send(124,@"\uF703",true);break;
         case 55:send(123,@"\uF702",true);break; // keep right down when changing direction
         case 65:send(124,@"\uF703",false);break;
-        case 66:send(123,@"\uF702",false);break;
+        case 66:
+            [window makeFirstResponder:nil];
+            send(123,@"\uF702",false);
+            [window makeFirstResponder:window.contentView];
+            break;
         case 68:tap(8,@"c");tap(18,@"1");break;
         case 83:send(13,@"w",false);break;
         case 84:tap(35,@"p");break;
@@ -267,6 +282,8 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
     BOOL transitioning;
     unsigned checks,submitted,missing;
     GCController* controller;
+    GCKeyboard* keyboard;
+    dispatch_queue_t keyQueue;
     SessionCheck sessionCheck;
     Pacing pacing;
 }
@@ -277,6 +294,26 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
 @end
 
 @implementation RaceDelegate
+- (void)bindKeyboard {
+    if(settings.frames || settings.sessionSmoke || ending || !drive) return;
+    auto* next=window.keyWindow?GCKeyboard.coalescedKeyboard:nil;
+    if(next!=keyboard) {
+        keyboardReleases(keyboard,{});
+        if(keyboard) {
+            if(auto state=drive->keyboard().lock()) state->clear();
+        }
+        keyboard=next;
+    }
+    if(!keyboard) return;
+    if(!keyQueue) keyQueue=dispatch_queue_create("Autodromo.keyboard",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+    keyboard.handlerQueue=keyQueue;
+    keyboardReleases(keyboard,drive->keyboard());
+}
+- (void)keyboardEvent:(NSNotification*)note {
+    (void)note;
+    dispatch_async(dispatch_get_main_queue(),^{[self bindKeyboard];});
+}
 - (void)bindController:(GCController*)next {
     if(next==controller) return;
     if(controller && drive) {
@@ -335,6 +372,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
     }
     drive=std::make_unique<Drive>(device.get(),config);
     view.drive=drive.get();
+    [self bindKeyboard];
 }
 - (instancetype)initWithOptions:(const Options&)options {
     self=[super init];
@@ -345,6 +383,8 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
     if(ending) return;
     ending=YES;
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    keyboardReleases(keyboard,{});
+    keyboard=nil;
     buttons(controller,nil);
     controller=nil;
     [link invalidate];
@@ -437,6 +477,9 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
                 }
             });
         } else if(!settings.frames) {
+            for(NSNotificationName name in @[GCKeyboardDidConnectNotification,GCKeyboardDidDisconnectNotification])
+                [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardEvent:) name:name object:nil];
+            [self bindKeyboard];
             for(NSNotificationName name in @[GCControllerDidConnectNotification,GCControllerDidDisconnectNotification,
                                             GCControllerDidBecomeCurrentNotification,GCControllerDidStopBeingCurrentNotification])
                 [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(controllerEvent:) name:name object:nil];
@@ -568,8 +611,13 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         }
     }
 }
+- (void)windowDidBecomeKey:(NSNotification*)note {
+    (void)note;
+    [self bindKeyboard];
+}
 - (void)windowDidResignKey:(NSNotification*)note {
     (void)note;
+    [self bindKeyboard];
     if(drive) drive->suspend();
 }
 - (void)windowWillClose:(NSNotification*)note {

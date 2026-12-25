@@ -196,6 +196,7 @@ void classified(MTL::Device* gpu,Options config,bool returnHome) {
     finish(game);
 }
 void keyboard(MTL::Device* gpu,Options config) {
+    config.view.car=Car::filo;
     Drive game(gpu,config);
     submit(game);
     auto& v=game.view();
@@ -212,6 +213,35 @@ void keyboard(MTL::Device* gpu,Options config) {
     std::this_thread::sleep_for(35ms);
     submit(game);
     CHECK(v.pose.steer>.001f);
+    // Deliver a key-up on GameController's queue during a stalled frame.
+    // Do not pump the main run loop or send an AppKit key-up until later.
+    GCController* device=[GCController controllerWithExtendedGamepad];
+    auto queue=dispatch_queue_create("Autodromo.release",DISPATCH_QUEUE_SERIAL);
+    device.handlerQueue=queue;
+    auto* virtualKey=device.extendedGamepad.buttonX;
+    for(auto turn:{Key::left,Key::right}) {
+        auto sign=turn==Key::left?-1:1;
+        releaseOnKeyUp(virtualKey,drivingKey(turn,arrows),game.keyboard());
+        [virtualKey setValue:1];
+        game.key(turn,true,arrows);
+        std::this_thread::sleep_for(100ms);
+        submit(game);
+        CHECK(v.pose.steer*sign>.02f);
+        auto start=v.time;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),queue,^{[virtualKey setValue:0];});
+        std::this_thread::sleep_for(220ms);
+        submit(game);
+        CHECK(v.time>start+.12 && v.pose.steer==0);
+        // A delayed AppKit release and the next accelerator press must not
+        // restore the stale turn or synthesize an extra tap.
+        game.key(turn,false,arrows);
+        game.key(Key::up,true);
+        game.key(Key::up,false);
+        std::this_thread::sleep_for(25ms);
+        submit(game);
+        CHECK(v.pose.steer==0);
+    }
+    releaseOnKeyUp(virtualKey,DriveKey::right,{});
     game.key(Key::up,true);
     game.key(Key::left,true);
     auto until=Clock::now()+2s;

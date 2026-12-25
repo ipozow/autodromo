@@ -3,6 +3,7 @@
 #include "SteeringInput.hpp"
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <cstdint>
@@ -26,12 +27,11 @@ public:
     Simulation(const Track& track,bool scripted,float startDistance,bool paused=false,
                bool timed=true,std::filesystem::path records={},
                unsigned lap=0,double at=0,bool follow=false,Car model=Car::bruma,DriverID driver=0,
-               SessionConfig config={});
+               SessionConfig config={},std::shared_ptr<DrivingKeyboard> keyboard={});
     ~Simulation();
     Simulation(const Simulation&)=delete;
     Simulation& operator=(const Simulation&)=delete;
     void controls(Controls state,bool paused,bool reset=false,GhostMode mode=defaultGhost);
-    void keyboard(DrivingKeys keys);
     void flushRecords();
     Snapshot read(bool completed=false,RivalTrails* traffic=nullptr);
     std::optional<TurnReplay> review(bool completed,unsigned turn,double position,bool telemetry=false);
@@ -48,8 +48,7 @@ private:
     RivalTrails traffic_;
     GhostMode mode_{defaultGhost};
     Controls controls_{};
-    DrivingKeys drivingKeys_{};
-    int pressedKey_{};
+    std::shared_ptr<DrivingKeyboard> keyboard_;
     bool clearSteering_{};
     Pose previous_,current_;
     bool scripted_, stop_{},paused_{},reset_{},stepping_{};

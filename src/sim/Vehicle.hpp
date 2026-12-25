@@ -8,6 +8,7 @@ namespace autodromo {
 struct Controls {
     float throttle{}, brake{}, steer{}; // signed steer, positive is right
     bool reverse{}, handbrake{};
+    float centering{}; // fraction of remaining rack travel to unwind this step
 };
 struct Wheel {
     float angle{}, speed{}, load{}, slip{}, compression{}, lift{}, sideForce{};
