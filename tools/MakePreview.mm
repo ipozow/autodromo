@@ -210,7 +210,7 @@ Reel panorama(const Track& track) {
     auto paused=snapshot();
     if(paused.trial.corner!=14) throw std::runtime_error("Se perdió The Dipper");
     cut(438,[&](int i) {
-        auto replay=run.trial.review(GhostMode::previous,false,14,double(i)/fps,i>=146);
+        auto replay=run.trial.review(defaultGhost,false,14,double(i)/fps,i>=146);
         if(!replay || replay->clip.duration<=double(i)/fps)
             throw std::runtime_error("Falta la comparación de The Dipper");
         return turnView(paused,*replay,track,Camera::trackside,false);
@@ -218,7 +218,7 @@ Reel panorama(const Track& track) {
     advance(2,196.7);
     drive(165,Camera::chase,true);
     auto sheet=snapshot();
-    sheet.trial=run.trial.read(GhostMode::previous,true);
+    sheet.trial=run.trial.read(defaultGhost,true);
     sheet.paused=sheet.sheet=true;
     if(sheet.trial.lap!=2 || !sheet.trial.completed)
         throw std::runtime_error("Falta el resultado de la segunda vuelta");
@@ -326,12 +326,19 @@ Reel spaRace(const Track& track,const char* assets) {
     // physics step, including the intervals outside the finished edit.
     drive(394,Camera::chase,true,false,false);
     drive(146,Camera::front,false,false,true);
-    seek(16);
+    seek(12.5);
     drive(180,Camera::chase,true,true,true);
-    seek(27.75);
+    seek(24.5);
     drive(230,Camera::chase,true,true,false);
     drive(190,Camera::cabin,true,false,true);
-    seek(211.78);
+    // Locate the finish with the same inputs so a change of race pace
+    // cannot turn the entire final shot into a frozen results screen.
+    LapRun scout(track,-43,false,{},selected.view.car,0,selected.session);
+    while(!scout.field().complete() && scout.ticks<360*FixedClock::hz)
+        for(int i=0;i<FixedClock::hz;++i) scout.step();
+    auto finish=scout.field();
+    if(!finish.complete()) throw std::runtime_error("No se encontró la meta de Spa");
+    seek(finish.seconds+Race::startTicks*FixedClock::period-3.84);
     drive(390,Camera::chase,true,true,false);
     if(result.size()!=30*fps || !result.back().view.race.complete() ||
        result[26*fps].view.race.complete() || !result[28*fps].view.race.complete())

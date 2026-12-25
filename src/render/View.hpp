@@ -31,7 +31,7 @@ struct Request {
     SessionConfig session{};
     RaceView race{};
     bool sheet{};
-    GhostMode ghostMode{GhostMode::previous};
+    GhostMode ghostMode{defaultGhost};
     Camera camera{Camera::chase};
     unsigned width{},height{};
     float time{}, scale{1};

@@ -1,6 +1,6 @@
 # Roadmap
 
-The [0.4 development build](README.md) is a single-player engineering build. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
+The [0.5 development build](README.md) is a single-player engineering build. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
 
 ## 1. Validate the driving model
 

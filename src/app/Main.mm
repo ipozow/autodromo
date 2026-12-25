@@ -11,6 +11,9 @@
 
 using namespace autodromo;
 namespace {
+KeySource keySource(unsigned code) {
+    return code>=123 && code<=126?KeySource::arrows:KeySource::standard;
+}
 std::optional<Key> keyFor(unsigned code) {
     switch(code) {
         case 13:case 126:return Key::up;
@@ -122,13 +125,13 @@ void menu() {
     }
     if(auto k=keyFor(event.keyCode);k && self.drive) {
         if(!event.isARepeat) {
-            self.drive->key(*k,true);
+            self.drive->key(*k,true,keySource(event.keyCode));
             self.displayLink.paused=NO;
         }
     } else [super keyDown:event];
 }
 - (void)keyUp:(NSEvent*)event {
-    if(auto k=keyFor(event.keyCode);k && self.drive) self.drive->key(*k,false);
+    if(auto k=keyFor(event.keyCode);k && self.drive) self.drive->key(*k,false,keySource(event.keyCode));
     else [super keyUp:event];
 }
 @end
@@ -165,11 +168,14 @@ static void smokeInput(NSWindow* window,unsigned frame,bool trial=false) {
     }
     switch(frame) {
         case 0:send(13,@"w",true);break;
+        case 6:tap(123,@"\uF702");break; // both edges before the same display callback
         case 12:send(9,@"v",true);break;
         case 23:send(9,@"v",false);break;
         case 34:tap(8,@"c");tap(17,@"t");break;
         case 47:send(124,@"\uF703",true);break;
-        case 56:send(124,@"\uF703",false);break;
+        case 55:send(123,@"\uF702",true);break; // keep right down when changing direction
+        case 65:send(124,@"\uF703",false);break;
+        case 66:send(123,@"\uF702",false);break;
         case 68:tap(8,@"c");tap(18,@"1");break;
         case 83:send(13,@"w",false);break;
         case 84:tap(35,@"p");break;

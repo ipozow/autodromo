@@ -1,6 +1,6 @@
 # Measuring Mount Panorama · 0.2
 
-For the updated field and Spa-Francorchamps see the [0.4 race measurements](racing.md#repeatable-measurements).
+See the [race guide](racing.md) for the 0.5 race pace comparison and the earlier 0.4 GPU measurements at Spa-Francorchamps.
 
 **Sustained 60 FPS at 3456 × 2234 remains an open target.** One earlier 0.2 build averaged 57.70 displayed FPS on a 16-inch MacBook Pro with an M1 Pro and 16 GPU cores. Later measurements ran offscreen. Treat these series separately from one another and from the [0.1 archive](benchmarks-0.1.md).
 

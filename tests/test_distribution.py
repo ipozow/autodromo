@@ -23,7 +23,10 @@ class Distribution(unittest.TestCase):
                 self.assertIn("NOTICE", names)
                 self.assertIn("shaders/Studio.h", names)
                 self.assertIn("src/sim/Records.cpp", names)
-                self.assertIn("src/sim/Race.cpp", names)
+                for unit in ("Race", "RacingLine", "Racecraft"):
+                    self.assertIn(f"src/sim/{unit}.cpp", names)
+                    self.assertIn(f"src/sim/{unit}.hpp", names)
+                self.assertIn("tests/competition_tests.cpp", names)
                 self.assertIn("assets/Spa.bht", names)
                 self.assertIn("tools/geo/spa/relief.gz", names)
                 self.assertIn("docs/spa.md", names)

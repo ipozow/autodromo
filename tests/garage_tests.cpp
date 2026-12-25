@@ -73,6 +73,11 @@ void test(const fs::path& assets,const fs::path& store) {
     CHECK(ui.session.mode==Discipline::practice);
     app.choose({Action::rule,0});
     app.choose({Action::done});
+    CHECK(ui.ghost==GhostMode::best);
+    app.key(Key::ghost);
+    CHECK(ui.ghost==GhostMode::previous);
+    app.key(Key::ghost);
+    CHECK(ui.ghost==GhostMode::hidden);
     app.key(Key::ghost);
     CHECK(ui.ghost==GhostMode::best);
     app.key(Key::up);

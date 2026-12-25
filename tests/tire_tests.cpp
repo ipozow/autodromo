@@ -37,6 +37,35 @@ void momentum() {
             CHECK(std::abs(brakeUsed-std::copysign(brake,wheel.angularSpeed))<.07f);
     }
 }
+void lateralResponse() {
+    for(bool front:{false,true}) {
+        auto force=[&](float degreesOfSlip,float spin=0.f) {
+            auto response=cornering(degrees(degreesOfSlip),spin,front,true);
+            CHECK(response.grip>0 && response.grip<=1);
+            CHECK(response.scrub>=0 && response.scrub<=1);
+            return -response.lateral*response.grip;
+        };
+        CHECK(force(0)==0 && force(2)>.4f && force(2)<force(5));
+        CHECK(force(7)>.91f && force(7)>force(12) && force(12)>force(25));
+        CHECK(force(5,.12f)<.9f*force(5));
+        CHECK(force(5,-.12f)==force(5,.12f));
+        float previous=0;
+        for(int i=1;i<=900;++i) {
+            float angle=i*.1f;
+            auto f=force(angle);
+            CHECK(f>0 && f<=1 && f==-force(-angle));
+            CHECK(std::abs(previous-f)<.03f);
+            previous=f;
+        }
+    }
+    // Load transfer costs some total axle grip even on identical surfaces.
+    float normal=3600;
+    auto available=[&](float load){return load*loadFactor(load,normal);};
+    CHECK(available(normal)==normal && available(0)==0);
+    CHECK(available(1.7f*normal)>normal);
+    CHECK(available(.3f*normal)+available(1.7f*normal)<2*normal);
+}
+
 void maneuvers() {
     Track track;
     Vehicle car(track),loose(track);
@@ -80,4 +109,4 @@ void maneuvers() {
     CHECK(turning.wheels[0].load>turning.wheels[1].load);
 }
 }
-int main() { momentum(); maneuvers(); }
+int main() { momentum(); lateralResponse(); maneuvers(); }

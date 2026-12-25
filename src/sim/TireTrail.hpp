@@ -15,7 +15,7 @@ public:
     };
     static_assert(sizeof(Segment)==48);
     static float signal(const Pose& p,const Wheel& w) {
-        float speed=std::hypot(p.speed,p.lateral);
+        float speed=p.groundSpeed();
         float motion=saturate((speed-2.4f)/11.f);
         float load=saturate(w.load/3200);
         if(w.surface==Surface::gravel) return -motion*load;

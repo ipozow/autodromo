@@ -149,7 +149,7 @@ Options arguments(int argc,char** argv) {
         o.light=Light::day;
         o.view.autoReplay=o.view.hud=true;
         o.view.details=false;
-        o.ghost=GhostMode::previous;
+        o.ghost=defaultGhost;
     }
     if(o.trialSmoke) {
         if(o.frames || o.offscreen || specifiedWarmup || o.smoke || !o.session.timed() || o.circuit!=Circuit::panorama)
@@ -160,7 +160,7 @@ Options arguments(int argc,char** argv) {
         o.follow=true;
         o.lap=2;
         o.leadSeconds=118.5f;
-        o.ghost=GhostMode::previous;
+        o.ghost=defaultGhost;
     }
     if(o.smoke && (o.offscreen || o.scripted)) throw std::runtime_error("--smoke es una prueba de ventana independiente");
     if(o.panel && (o.fullscreen || o.offscreen))
@@ -199,7 +199,7 @@ void usage() {
               "  --difficulty 0|1|2      AI pace (default 1)\n"
               "  --practice              drive without time trial timing\n"
               "  --no-inset              disable automatic corner replays\n"
-              "  --ghost MODE            previous (default), best or hidden\n"
+              "  --ghost MODE            best (default), previous or hidden\n"
               "  --no-ghost              hide the reference car on track\n"
               "  --lap N                 measure --at from the start of lap N\n"
               "  --follow                vary the selected lap or lap two from the grid\n"

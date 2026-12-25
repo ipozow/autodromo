@@ -78,7 +78,7 @@ for format in "$formats[@]"; do
             -x264-params 'aq-mode=3:aq-strength=0.81:nal-hrd=vbr:force-cfr=1' \
             -video_track_timescale 30000 -fps_mode cfr -r 30 -tag:v avc1 \
             -c:a aac -profile:a aac_low -b:a 224k -ar 48000 -ac 2 \
-            -movflags +faststart -map_metadata -1 -metadata title='Autódromo | 0.147s at The Dipper' \
+            -movflags +faststart -map_metadata -1 -metadata title='Autódromo | 0.146s at The Dipper' \
             -metadata description='In-engine footage from a work in progress for Mac. Two simulated laps on Mount Panorama. Original music and in-game engine synthesis.' \
             -metadata comment='Road and terrain adapted from © State of New South Wales (Department of Customer Service, Spatial Services), CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ — https://www.spatial.nsw.gov.au/copyright — Contains modified Copernicus Sentinel data 2025.' \
             "$work/$name.tmp.mp4"

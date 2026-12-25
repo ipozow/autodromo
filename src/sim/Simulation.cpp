@@ -1,5 +1,4 @@
 #include "Simulation.hpp"
-#include "SteeringInput.hpp"
 #include <pthread.h>
 #include <utility>
 
@@ -28,10 +27,21 @@ Simulation::~Simulation() {
     cv_.notify_one();
     worker_.join();
 }
-void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode,int steeringKeys) {
+void Simulation::keyboard(DrivingKeys keys) {
+    std::lock_guard lock(mutex_);
+    // A release between worker reads must not erase the preceding press.
+    // A newer direction supersedes the old one without waiting in a queue.
+    if(keys.direction && keys.direction!=drivingKeys_.direction) pressedKey_=keys.direction;
+    drivingKeys_=keys;
+}
+void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode) {
     std::unique_lock lock(mutex_);
     controls_=state;
-    steeringKeys_=steeringKeys;
+    if(paused) drivingKeys_={};
+    if(paused || reset) {
+        pressedKey_=0;
+        clearSteering_=true;
+    }
     mode_=mode;
     // Publish a changed reference while the worker is still parked. The
     // first frame after leaving the garage can precede the first 240 Hz step.
@@ -80,7 +90,6 @@ void Simulation::run() {
     std::unique_lock lock(mutex_);
     while(!stop_) {
         if(reset_) {
-            steering.reset();
             session_.recover();
             raceBefore_=raceAfter_=session_.field();
             previous_=current_=session_.car.state();
@@ -90,7 +99,6 @@ void Simulation::run() {
             reset_=false;
         }
         if(paused_) {
-            steering.reset();
             cv_.wait(lock,[&]{return stop_ || reset_ || !paused_;});
             last=Timer::now();
             previous_=current_;
@@ -102,7 +110,9 @@ void Simulation::run() {
             std::chrono::duration<double>((1.-clock.blend())*FixedClock::period));
         if(cv_.wait_until(lock,next,[&]{return stop_ || reset_ || paused_;})) continue;
         auto inputs=controls_;
-        int keys=steeringKeys_;
+        if(std::exchange(clearSteering_,false)) steering.reset();
+        if(pressedKey_) steering.press(std::exchange(pressedKey_,0));
+        auto keys=drivingKeys_;
         auto mode=mode_;
         auto a=before_,b=after_;
         RaceView racersA{},racersB{};
@@ -112,11 +122,7 @@ void Simulation::run() {
         auto now=Timer::now();
         auto n=clock.advance(std::chrono::duration<double>(now-last).count(),[&]{
             if(scripted_) session_.step();
-            else {
-                auto command=inputs;
-                command.steer=steering.step(inputs.steer,keys,session_.car.state().speed);
-                session_.step(command);
-            }
+            else session_.step(steering.apply(inputs,keys,session_.car.state()));
             a=b;
             b=session_.trial.read(mode);
             if(session_.race) {racersA=racersB;racersB=session_.field();}

@@ -276,7 +276,8 @@ void compare(const Track& track,const std::filesystem::path& folder) {
     d.to(L+L*.6,.125);
     CHECK(!d.trial.read().hasGhost && d.trial.read().delta>0);
     d.to(2*L,.125);
-    auto latest=d.trial.read(),best=d.trial.read(GhostMode::best);
+    auto latest=d.trial.read(GhostMode::previous),best=d.trial.read();
+    CHECK(best.mode==GhostMode::best && best.best<best.last);
     CHECK(latest.lap==3 && !latest.improved && latest.hasGhost && latest.best<latest.last);
     closeTo(latest.reference,latest.last);
     closeTo(best.reference,best.best);
@@ -289,7 +290,7 @@ void compare(const Track& track,const std::filesystem::path& folder) {
     CHECK(archive && archive->timing.hasGhost);
     closeTo(archive->clip.delta,2.);
     d.to(2*L+45);
-    CHECK(d.trial.read(GhostMode::best).ghostDistance>d.trial.read().ghostDistance+18);
+    CHECK(d.trial.read().ghostDistance>d.trial.read(GhostMode::previous).ghostDistance+18);
     d.to(3*L,.3125);
     auto record=d.trial.read();
     CHECK(record.lap==4 && record.improved && record.best==record.last && record.best<best.best);
@@ -328,9 +329,9 @@ void persistence(const Track& track,const std::filesystem::path& folder) {
     {
         Driver readBack(track,folder);
         readBack.step();
-        auto fastest=readBack.trial.read(GhostMode::best);
+        auto fastest=readBack.trial.read();
         CHECK(fastest.best>0 && fastest.hasGhost && fastest.last==0);
-        CHECK(!readBack.trial.read().hasGhost);
+        CHECK(!readBack.trial.read(GhostMode::previous).hasGhost);
         readBack.to(151);
         CHECK(readBack.trial.read(GhostMode::best).delta>0);
     }

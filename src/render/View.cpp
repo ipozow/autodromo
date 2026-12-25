@@ -181,10 +181,15 @@ void positionCamera(FrameData& f,const Request& req,const Pose& p,const Track& t
             fov=41.f; break;
         default:
             float speed=saturate(std::abs(p.speed)/65.f);
-            V3 tangent=xz(direction(p.heading-std::clamp(p.yawRate*.11f,-.32f,.32f))*std::cos(p.roadPitch),
-                          std::sin(p.roadPitch));
+            // Follow some of the travel direction during a slide. The rear
+            // stepping out is visible before the driver has to unwind.
+            float slip=std::atan2(p.lateral,std::max(8.f,p.speed));
+            float drift=std::copysign(std::max(0.f,std::abs(slip)-degrees(2.5f)),slip)
+                        *saturate((p.speed-6.f)/10.f);
+            float swing=std::clamp(.84f*drift-p.yawRate*.11f,-.47f,.47f);
+            V3 tangent=xz(direction(p.heading+swing)*std::cos(p.roadPitch),std::sin(p.roadPitch));
             eye=center-tangent*(6.53f+.39f*speed)+up*(2.26f+.13f*speed+p.heave*.34f);
-            look=center+forward*(3.82f+speed*2.9f)+up*.53f;
+            look=center+forward*(3.82f+speed*2.9f)+up*.53f+right*std::clamp(3.2f*drift,-1.3f,1.3f);
             fov=46.f+speed*3.f;
     }
     if(req.camera==Camera::chase || req.camera==Camera::front || req.camera==Camera::quarter)

@@ -7,7 +7,13 @@
 namespace autodromo {
 enum class TrialPhase : unsigned { practice, approach, timed, invalid };
 enum class RecordStatus : unsigned { memory, saving, saved, failed };
+// Keep the numeric values used by earlier telemetry recordings.
 enum class GhostMode : unsigned { previous, best, hidden };
+inline constexpr GhostMode defaultGhost=GhostMode::best;
+constexpr GhostMode nextGhost(GhostMode current) {
+    if(current==GhostMode::best) return GhostMode::previous;
+    return current==GhostMode::previous?GhostMode::hidden:GhostMode::best;
+}
 // Live, entry-aligned replay after a turn. "offset" is relative to each
 // recording's first crossing of that corner's entry, not to the lap clock.
 struct CornerInset {
@@ -16,7 +22,7 @@ struct CornerInset {
 };
 struct TrialView {
     TrialPhase phase{TrialPhase::practice};
-    GhostMode mode{GhostMode::previous};
+    GhostMode mode{defaultGhost};
     RecordStatus storage{RecordStatus::memory};
     unsigned lap{}, sector{}, corner{}; // lap and completed turn number start at 1, sector at 0
     float distance{}, toLine{};
@@ -76,7 +82,7 @@ public:
     void advance(float distance,const Pose& before,const Pose& after);
     void advance(const Vehicle& car) { advance(car.contact().road.distance,car.previous(),car.state()); }
     unsigned lap() const;
-    TrialView read(GhostMode mode=GhostMode::previous,bool completed=false) const;
+    TrialView read(GhostMode mode=defaultGhost,bool completed=false) const;
     // A read-only comparison with both recordings aligned at corner entry.
     std::optional<TurnReplay> review(GhostMode mode,bool completed,unsigned turn,double position,bool telemetry=false) const;
     static constexpr unsigned sampleRate=120, limitSeconds=20*60;

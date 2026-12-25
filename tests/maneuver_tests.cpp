@@ -1,5 +1,6 @@
 #include "Check.hpp"
 #include "sim/Vehicle.hpp"
+#include "sim/SteeringInput.hpp"
 #include <array>
 #include <cstdio>
 
@@ -9,13 +10,14 @@ constexpr double dt = FixedClock::period;
 constexpr float gravity = Vehicle::weight / Vehicle::mass;
 constexpr int limit = 12 * FixedClock::hz;
 
-void checkContact(const Pose& pose, Surface expected) {
+void checkContact(const Pose& pose, Surface expected, Car model=Car::bruma) {
     CHECK(pose.impact == 0);
     for (const auto& wheel : pose.wheels) {
         CHECK(wheel.surface == expected);
         CHECK(wheel.load > 0);
         const float force = std::hypot(wheel.longitudinalForce, wheel.lateralForce);
-        CHECK(force <= Track::grip(expected) * wheel.load + .01f);
+        float grip=Track::grip(expected)*(expected==Surface::asphalt?spec(model).grip:1.f);
+        CHECK(force <= grip * wheel.load + .01f);
     }
 }
 
@@ -79,6 +81,146 @@ Stop straight(const Track& track, float target, Surface surface) {
     return result;
 }
 
+float sideslip(const Pose& p) {
+    return std::atan2(-p.lateral,p.speed)*180.f/pi;
+}
+
+void slideAndCatch(const Track& track,Car model) {
+    Vehicle car(track,model);
+    // Start on the outside of the straight. The entire comparison must
+    // take place on tarmac, before touching a kerb or the perimeter.
+    car.reset(-54.f,-3.65f);
+    for(int i=0;i<limit && car.state().kmh()<120;++i) car.step({1});
+    CHECK(car.state().kmh()>=120 && car.state().kmh()<120.2f);
+    Vehicle gentle=car;
+    for(int i=0;i<163;++i) {
+        car.step({1,0,1});
+        gentle.step({1,0,.25f});
+    }
+    auto sliding=car.state();
+    CHECK(sideslip(sliding)>5 && sideslip(sliding)<10);
+    CHECK(sideslip(gentle.state())<2 && gentle.state().slip<.4f);
+    CHECK(sliding.slip>.8f && sliding.yawRate>0);
+    CHECK(Vehicle::steeringLock(sliding,-1)>Vehicle::steeringLock(sliding,1));
+    Vehicle released=car;
+    for(int i=0;i<144;++i) {
+        car.step({0,0,i<55?-.85f:0.f});
+        released.step({});
+        for(auto v:{&car,&released}) {
+            CHECK(v->state().impact==0);
+            for(auto& wheel:v->state().wheels) {
+                CHECK(wheel.surface==Surface::asphalt);
+                auto force=std::hypot(wheel.longitudinalForce,wheel.lateralForce);
+                CHECK(force<=wheel.load*spec(model).grip*Track::grip(wheel.surface)+.01f);
+                if(!wheel.load) CHECK(!wheel.sideForce);
+            }
+        }
+    }
+    float caught=sideslip(car.state()),neutral=sideslip(released.state());
+    CHECK(std::abs(caught)<2.f && neutral>4.f && std::abs(caught)<.4f*neutral);
+    std::printf("%s | 120 km/h power turn | slip angle %.2f deg | after 0.6 s neutral %.2f, countersteer %.2f\n",
+                spec(model).name,sideslip(sliding),neutral,caught);
+}
+
+void keyboardCatch(const Track& track,Car model) {
+    Vehicle car(track,model);
+    car.reset(-54,-3.75f);
+    for(int i=0;i<limit && car.state().kmh()<100;++i) car.step({1});
+    SteeringInput keyboard;
+    // Isolate steering from throttle modulation. An unmetered pedal makes
+    // all models reach the same initial slide before the end of the straight.
+    auto steer=[&](int key){return keyboard.step(0,key,car.state());};
+    for(int i=0;i<FixedClock::hz && sideslip(car.state())<6;++i) {
+        car.step({1,0,steer(1)});
+        checkContact(car.state(),Surface::asphalt,model);
+    }
+    CHECK(sideslip(car.state())>=6);
+    Vehicle neutral=car,released=car;
+    SteeringInput releasedKeys=keyboard;
+    int reversal=0;
+    for(int i=0;i<144;++i) {
+        car.step({0,0,steer(i<55?-1:0)});
+        if(!reversal && car.state().steer<0) reversal=i+1;
+        neutral.step({});
+        released.step(releasedKeys.apply({}, {},released.state()));
+        checkContact(car.state(),Surface::asphalt,model);
+        checkContact(neutral.state(),Surface::asphalt,model);
+        checkContact(released.state(),Surface::asphalt,model);
+    }
+    CHECK(reversal>0 && reversal<=FixedClock::hz/16);
+    CHECK(sideslip(released.state())>1 && sideslip(released.state())<sideslip(neutral.state()));
+    CHECK(std::abs(sideslip(car.state()))<1.f && sideslip(neutral.state())>4.f);
+    std::printf("%s | steering at 6 deg | rack crossed centre in %d ticks | "
+                "straight %.2f, release %.2f, opposite %.2f deg\n", spec(model).name,reversal,
+                sideslip(neutral.state()),sideslip(released.state()),sideslip(car.state()));
+}
+
+void keyboardPower(const Track& track) {
+    // Mirror the same corner entry on dry asphalt. Both cars use the same
+    // steering ramp. The reference holds an unmetered accelerator and
+    // requests a straight rack on release, as in the previous Mac build.
+    for(int speed:{65,80,100,120}) for(int direction:{-1,1}) {
+        Vehicle car(track,Car::filo);
+        car.reset(-53.f,-direction*3.6f);
+        SteeringInput keys;
+        for(int i=0;i<limit && car.state().kmh()<speed;++i) {
+            auto input=keys.apply({},{0,true},car.state());
+            CHECK(input.throttle==1 && input.steer==0);
+            car.step(input);
+        }
+        CHECK(car.state().kmh()>=speed && car.state().kmh()<speed+.2f);
+        Vehicle reference=car;
+        SteeringInput rack;
+        float peak=0,full=0,g=0;
+        for(int i=0;i<168+144;++i) {
+            bool down=i<168;
+            car.step(keys.apply({},{down?direction:0,down},car.state()));
+            reference.step(down?Controls{1,0,rack.step(0,direction,reference.state())}:Controls{});
+            checkContact(car.state(),Surface::asphalt,Car::filo);
+            checkContact(reference.state(),Surface::asphalt,Car::filo);
+            peak=std::max(peak,direction*sideslip(car.state()));
+            full=std::max(full,direction*sideslip(reference.state()));
+            g=std::max(g,direction*car.state().lateralG);
+            if(i==167) CHECK(car.state().steer*direction>.98f*std::abs(reference.state().steer));
+        }
+        float end=direction*sideslip(car.state()),before=direction*sideslip(reference.state());
+        CHECK(peak>3.5f && peak<full && peak<6 && g>1.15f);
+        CHECK(std::abs(end)<1.6f && std::abs(end)<.85f*before);
+        if(direction>0)
+            std::printf("Filo V8 | %d km/h | 700 ms power turn | peak %.2f -> %.2f deg | "
+                        "600 ms after release %.2f -> %.2f deg | peak %.2f g\n",
+                        speed,full,peak,before,end,g);
+    }
+}
+
+void broadside(const Track& track,Car model) {
+    Vehicle car(track,model);
+    car.reset(-60.f,-3.6f);
+    for(int i=0;i<limit && car.state().kmh()<100;++i) car.step({1});
+    CHECK(car.state().kmh()>=100);
+    // Yaw through 90 degrees. Ground speed and scrub must stay continuous
+    // when forward speed crosses zero during a handbrake turn.
+    int samples=0;
+    for(int i=0;i<2*FixedClock::hz;++i) {
+        car.step({0,0,1,false,true});
+        auto& p=car.state();
+        CHECK(!p.impact);
+        if(std::abs(p.speed)<1.f) {
+            CHECK(p.kmh()>55 && p.slip>.9f);
+            CHECK(std::abs(p.groundSpeed()-car.previous().groundSpeed())<.08f);
+            CHECK(p.wheels[2].lateralForce+p.wheels[3].lateralForce>1000);
+            if(std::abs(p.speed)<.35f) {
+                Vehicle shift=car;
+                shift.step({.reverse=true});
+                CHECK(shift.state().gear>0 && shift.state().brake>p.brake);
+            }
+            ++samples;
+        }
+        if(p.speed< -1) break;
+    }
+    CHECK(samples>5 && car.state().speed< -1);
+}
+
 void steerPulse(const Track& track) {
     Vehicle left(track), right(track);
     const V2 axis = direction(left.state().heading), side = rightOf(axis);
@@ -133,4 +275,10 @@ int main() {
     CHECK(loose.distance > 1.4 * road.distance);
     CHECK(loose.maxDeceleration < road.maxDeceleration);
     steerPulse(track);
+    keyboardPower(track);
+    for(auto model:cars) {
+        slideAndCatch(track,model);
+        keyboardCatch(track,model);
+        broadside(track,model);
+    }
 }

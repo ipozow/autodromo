@@ -756,7 +756,7 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
         tile(light,"LUZ",r.selectedLight==Light::day?"Día":r.selectedLight==Light::afternoon?"Tarde":"Atardecer",aqua);
         tile(mode,"SESIÓN",r.session.title(),aqua);
         if(r.session.racing()) tile(ghost,"DIFICULTAD",r.session.difficulty());
-        else tile(ghost,"FANTASMA",r.ghostMode==GhostMode::hidden?"Oculto":r.ghostMode==GhostMode::previous?"Vuelta anterior":"Mejor vuelta");
+        else tile(ghost,"FANTASMA",r.ghostMode==GhostMode::hidden?"Oculto":r.ghostMode==GhostMode::previous?"Vuelta anterior":"Mejor personal");
         tile(quality,"RESOLUCIÓN",s.limited?"55%  /  Temperatura":s.quality==0?"55%  /  Ahorro":s.quality==1?"67%  /  Normal":"80%  /  Alta");
         if(r.session.racing()) {
             std::snprintf(buf,sizeof buf,"%u %s",r.session.laps,r.session.laps==1?"vuelta":"vueltas");

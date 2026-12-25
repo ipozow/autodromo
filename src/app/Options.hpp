@@ -10,7 +10,7 @@ struct Options {
     std::filesystem::path resources,capture,csv,records;
     Circuit circuit{Circuit::panorama};
     Light light{Light::day};
-    GhostMode ghost{GhostMode::previous};
+    GhostMode ghost{defaultGhost};
     unsigned frames{},warmup{},samples{4},lap{};
     unsigned latency{}; // 0 lets the window react to the measured cadence.
     unsigned review{};

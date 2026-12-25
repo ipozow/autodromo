@@ -98,9 +98,62 @@ void sessions(const fs::path& folder,const Track& track,Car model,DriverID drive
     CHECK(summary.total==was.total+2 && summary.best==live.best);
     LapRun restarted(track,-43,true,folder,model,driver);
     restarted.seek(1,2);
-    auto best=restarted.trial.read(GhostMode::best);
+    auto best=restarted.trial.read();
+    CHECK(best.mode==GhostMode::best && !restarted.trial.read(GhostMode::previous).hasGhost);
     CHECK(best.reference==live.best && best.last==0 && best.hasGhost);
     CHECK(best.bestCorners==live.bestCorners);
+}
+void personalBest(const fs::path& folder,const Track& track) {
+    const RecordKey key{1,Car::bruma,track.id()};
+    RecordBook db(folder);
+    auto open=[&] {return LapRun(track,-43,true,folder,key.car,key.driver);};
+    TrialView saved;
+    {
+        auto run=open();
+        run.seek(1,0);
+        CHECK(!run.trial.read().hasGhost);
+        for(int i=0;i<96;++i) run.step({0,1});
+        run.seek(2,0);
+        saved=run.trial.read();
+        CHECK(saved.improved && saved.hasGhost && saved.reference==saved.last);
+    }
+    // The same first two seconds make both the clock and the sampled
+    // recording directly comparable across application restarts.
+    TrialView original;
+    {
+        auto slower=open();
+        slower.seek(1,2);
+        original=slower.trial.read();
+        CHECK(original.mode==GhostMode::best && original.hasGhost && original.last==0);
+        CHECK(original.reference==saved.best && original.referenceTimes==saved.bestTimes);
+        CHECK(original.bestCorners==saved.bestCorners);
+        while(slower.trial.lap()<2 && slower.ticks<FixedClock::hz*200)
+            slower.step(slower.car.benchmarkInput(.84f));
+        CHECK(slower.trial.lap()==2);
+        slower.seek(2,2);
+        auto best=slower.trial.read();
+        auto previous=slower.trial.read(GhostMode::previous);
+        CHECK(!best.improved && best.last>best.best && best.reference==saved.best);
+        CHECK(previous.reference==best.last && previous.hasGhost && best.hasGhost);
+        CHECK(previous.ghostDistance>best.ghostDistance+2);
+    }
+    TrialView beaten;
+    {
+        auto faster=open();
+        faster.seek(1,2);
+        auto best=faster.trial.read();
+        CHECK(best.reference==saved.best && best.hasGhost && best.referenceTimes==original.referenceTimes);
+        CHECK(best.ghostDistance==original.ghostDistance && best.ghost.speed==original.ghost.speed);
+        CHECK(best.ghost.position.x==original.ghost.position.x && best.ghost.position.y==original.ghost.position.y);
+        faster.seek(2,0);
+        beaten=faster.trial.read();
+        CHECK(beaten.improved && beaten.best<saved.best && beaten.reference==beaten.last);
+    }
+    auto final=open();
+    final.seek(1,2);
+    auto best=final.trial.read();
+    CHECK(best.reference==beaten.best && best.ghostDistance>original.ghostDistance+2);
+    CHECK(db.history(key).total==3 && db.history(key).best==beaten.best);
 }
 void unavailable(const fs::path& folder,const Track& track) {
     // Inject a transaction failure after the lap insert. A half-written
@@ -191,6 +244,7 @@ int main(int argc,char** argv) {
         CHECK(db.active().name=="Isa" && db.history({2,Car::filo,Circuit::panorama}).total==2);
     }
     unavailable(base/"interrupted",bay);
+    personalBest(base/"personal-best",bay);
     overlapping(base/"two-sessions",bay);
     corrupt(base,bay);
     fs::remove_all(base);

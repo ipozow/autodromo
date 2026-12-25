@@ -177,6 +177,24 @@ def verify_review(rows):
     print("  Análisis visible · ambas vueltas, tres referencias, tres cámaras, búsqueda, última curva y reanudación")
 
 
+def matches_reference(row):
+    best, last = row["best_s"], row["last_s"]
+    if row["lap"] < 1 or best <= 0 or (last and last < best):
+        return False
+    if row["ghost_mode"] == 1:
+        return row["reference_s"] == best
+    return row["ghost_mode"] == 0 and row["lap"] >= 2 and row["reference_s"] == last > 0
+
+
+def verify_trial(rows):
+    require("trial_phase" in rows[0], "faltan los datos de contrarreloj")
+    active = [r for r in rows if r["trial_phase"] == 2 and r["ghost_active"]]
+    require(active and all(matches_reference(r) for r in active),
+            "falta la referencia del récord personal o de la vuelta anterior")
+    require(any(r["ghost_draw"] or r["ghost_mirror"] for r in active),
+            "el fantasma no llegó al renderizador")
+
+
 def verify_two_laps(rows):
     require(rows[0].get("circuit") == 1 and rows[0]["trial_phase"] == 1,
             "se necesita una salida desde la parrilla de Mount Panorama")
@@ -188,8 +206,8 @@ def verify_two_laps(rows):
                 {r["turn"] for r in samples} == set(range(24)), "faltan parciales")
         require(all(r["trial_phase"] == 2 and not r["wrong_way"] for r in samples), "vuelta inválida")
         require(all(bool(r["ghost_active"]) == (lap == 2 and r["elapsed_s"] <= r["reference_s"])
-                    for r in samples), "el fantasma no corresponde a la vuelta anterior")
-        require(starts[lap]["reference_s"] == starts[lap]["last_s"] > samples[-1]["elapsed_s"],
+                    for r in samples), "el fantasma no corresponde al primer registro")
+        require(matches_reference(starts[lap]) and starts[lap]["last_s"] > samples[-1]["elapsed_s"],
                 "se perdió la referencia al cruzar meta")
         require(starts[lap]["best_s"] == min(row["last_s"] for row in starts[1:lap+1]),
                 "la mejor vuelta del ensayo no coincide con los tiempos de meta")
@@ -445,12 +463,7 @@ def measure(args):
         print(f'  Repetición en miniatura · {len(set(turns))} curvas · {len(turns)} imágenes · '
               f'{sum(int(r["inset_ghost"]) for r in data)} con envío de fantasma')
     if args.trial:
-        require("trial_phase" in data[0], "faltan los datos de contrarreloj")
-        completed = [r for r in data if r["lap"] >= 2 and r["trial_phase"] == 2 and r["ghost_active"]]
-        require(completed and all(r["last_s"] == r["reference_s"] > 0 and r["ghost_mode"] == 0
-                                  and 0 < r["best_s"] <= r["last_s"] for r in completed),
-                "falta la referencia de vuelta anterior")
-        require(any(r["ghost_draw"] or r["ghost_mirror"] for r in completed), "el fantasma no llegó al renderizador")
+        verify_trial(data)
     if args.lap:
         require(distance >= length and all(abs(r["offset_m"]) < r.get("half_width_m", 6.2) for r in data),
                 "no se completó una vuelta dentro del asfalto")
@@ -476,7 +489,7 @@ if __name__ == "__main__":
     cli.add_argument("--race", action="store_true", help="Verify the grid, race and finish, then measure racing frames only")
     cli.add_argument("--controls", action="store_true", help="Check visible states during --smoke")
     cli.add_argument("--lap", action="store_true", help="Check lap progress and continuity")
-    cli.add_argument("--trial", action="store_true", help="Check previous-lap ghost submission")
+    cli.add_argument("--trial", action="store_true", help="Check personal-best or previous-lap ghost submission")
     cli.add_argument("--review", action="store_true", help="Check the --trial-smoke sequence")
     cli.add_argument("--all-turns", action="store_true", help="Check two laps and 23 insets with --follow from the grid")
     cli.add_argument("--two-laps", action="store_true", help="Audit two full Mount Panorama laps from the grid")

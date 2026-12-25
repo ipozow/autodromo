@@ -1,4 +1,5 @@
 #include "Check.hpp"
+#include "app/Input.hpp"
 #include "sim/LapRun.hpp"
 #include "sim/SteeringInput.hpp"
 #include <cstdio>
@@ -6,27 +7,87 @@
 
 using namespace autodromo;
 namespace {
+void overlaps() {
+    Input input;
+    constexpr auto arrow=KeySource::arrows;
+    for(auto first:{Key::left,Key::right}) {
+        auto second=first==Key::left?Key::right:Key::left;
+        int sign=first==Key::left?-1:1;
+        CHECK(input.change(first,true,arrow)==first && input.steering()==sign);
+        CHECK(input.change(second,true,arrow)==second && input.steering()==-sign);
+        // An auto-repeat never steals priority. A fresh A/D press does.
+        CHECK(input.change(first,true,arrow)==Key::count && input.steering()==-sign);
+        input.change(first,true);
+        CHECK(input.steering()==sign);
+        input.change(first,false);
+        CHECK(input.pressed(first) && input.steering()==-sign);
+        input.change(second,false,arrow);
+        CHECK(input.steering()==sign);
+        input.change(second,true,arrow);
+        input.change(first,false,arrow);
+        CHECK(!input.pressed(first) && input.steering()==-sign);
+        input.change(second,false,arrow);
+        CHECK(!input.steering());
+    }
+    input.change(Key::up,true);
+    input.change(Key::up,true,arrow);
+    input.change(Key::up,false,arrow);
+    CHECK(input.pressed(Key::up));
+    input.change(Key::right,true,arrow);
+    input.clear();
+    CHECK(!input.steering() && !input.pressed(Key::right) && !input.pressed(Key::up));
+    input.change(Button::right,true,Panel::pause);
+    CHECK(input.pressed(Key::right) && !input.steering());
+}
 void response() {
     SteeringInput steering;
-    CHECK(steering.step(0,1,10)==1);
+    Pose slow{.speed=10},fast{.speed=68};
+    CHECK(steering.step(0,1,slow)==1);
+    steering.reset();
     for(float axis:{-1.f,-.56f,0.f,.8f,1.f})
-        CHECK(steering.step(axis,0,65)==axis);
-    float first=steering.step(0,-1,68);
+        CHECK(steering.step(axis,0,fast)==axis);
+    float first=steering.step(0,-1,fast);
     CHECK(std::abs(first+.31f)<.0001f);
-    for(int n=1;n<30;++n) CHECK(steering.step(0,-1,68)==first);
+    for(int n=1;n<30;++n) CHECK(steering.step(0,-1,fast)==first);
     float previous=first;
     for(int n=30;n<150;++n) {
-        auto current=steering.step(0,-1,68);
+        auto current=steering.step(0,-1,fast);
         CHECK(current<=previous && current>=-1);
         previous=current;
     }
     CHECK(previous==-1);
-    CHECK(steering.step(0,1,68)==-first);
-    CHECK(steering.step(1,1,68)==1);
+    CHECK(steering.step(0,1,fast)==-first);
+    CHECK(steering.step(-1,1,fast)==-first);
     steering.reset();
-    CHECK(steering.step(0,1,68)==-first);
-    CHECK(steering.step(.2f,0,68)==.2f);
-    CHECK(steering.step(0,-1,68)==first);
+    steering.press(1);
+    for(int i=0;i<4;++i) CHECK(steering.step(0,0,fast)==-first);
+    CHECK(steering.step(0,0,fast)==0);
+    CHECK(steering.step(.2f,0,fast)==.2f);
+    steering.press(1);
+    CHECK(steering.step(0,-1,fast)==first);
+    steering.reset();
+    CHECK(steering.step(0,0,fast)==0);
+
+    // A spinning wheel alone, or a turning car alone, keeps full throttle.
+    Pose slide{.speed=30,.lateral=-4,.yawRate=.6f,.steer=degrees(3)};
+    CHECK(steering.apply({},{1,true},slide).throttle==1);
+    fast.wheels[2].slipRatio=.35f;
+    CHECK(steering.apply({},{1,true},fast).throttle==1);
+    slide.wheels[3].slipRatio=.35f;
+    auto caught=steering.apply({},{-1,true},slide);
+    CHECK(caught.steer<-.85f && caught.throttle>.39f && caught.throttle<.41f);
+    slide.steer=0;
+    for(int i=0;i<8;++i) {
+        auto command=steering.step(0,-1,slide);
+        CHECK(command<-.5f && command>-.65f);
+    }
+    float aligning=steering.step(0,0,slide);
+    CHECK(aligning<0 && std::abs(aligning)*Vehicle::steeringLock(slide,aligning)<=degrees(3.5f)+1e-6f);
+    CHECK(steering.step(0,1,slide)>0);
+    for(int i=0;i<FixedClock::hz;++i) steering.step(0,0,slide);
+    CHECK(steering.step(0,0,slide)==0);
+    auto pad=steering.apply({.84f,.24f,.36f},{},slide);
+    CHECK(pad.steer==.36f && pad.brake==.24f && pad.throttle==.84f);
 }
 
 struct Schedule {
@@ -39,8 +100,8 @@ struct Result {
     float peak,hitAt,speed;
     unsigned changes,outside;
 };
-Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1) {
-    LapRun session(track);
+Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1,Car model=Car::bruma) {
+    LapRun session(track,-43,true,{},model);
     SteeringInput steering;
     Controls command;
     float peak=0,hit=-1,top=0,previous=0;
@@ -64,8 +125,9 @@ Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1) {
             remaining=test.interval?test.interval:18+int((rng>>16)%40);
         }
         --remaining;
-        command.steer=shaped?steering.step(0,key,session.car.state().speed):float(key);
-        session.step(command);
+        command.steer=float(key);
+        DrivingKeys held{key,command.throttle>0,command.brake>0};
+        session.step(shaped?steering.apply({},held,session.car.state()):command);
         if(laps>1 && session.trial.lap()==2 && !(session.ticks%4)) {
             auto view=session.trial.read();
             seen+=view.hasGhost;
@@ -93,6 +155,20 @@ Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1) {
     return {session.trial.read().last,std::sqrt(sum/session.ticks),variation*FixedClock::hz/session.ticks,
             peak,hit,top,changes,outside};
 }
+void allCars(const std::filesystem::path& assets) {
+    for(auto circuit:circuits) {
+        Track track(circuit,assets);
+        for(auto model:cars) {
+            for(auto profile:{Schedule{48,.22f,0},Schedule{0,.185f,1.05f,7},Schedule{0,.16f,1.10f,11}}) {
+                auto r=run(track,profile,true,1,model);
+                std::printf("%s | %s | seed %u | %.3f s | %.1f km/h | peak offset %.2f m\n",
+                            track.name(),spec(model).name,profile.seed,r.time,r.speed,r.peak);
+                CHECK(r.time>0 && r.time<272 && r.hitAt<0 && !r.outside);
+                if(model==Car::filo && track.elevated()) CHECK(r.speed>240);
+            }
+        }
+    }
+}
 void sweep(const Track& track) {
     std::puts("profile,interval_ticks,threshold,pace,seed,lap_s,rms_m,variation_g_s,max_m,hit_m,top_kmh,changes,outside_steps");
     auto pair=[&](Schedule s) {
@@ -117,8 +193,10 @@ void sweep(const Track& track) {
 }
 }
 int main(int argc,char** argv) {
+    if(argc==3 && std::string_view(argv[2])=="--fleet") {allCars(argv[1]);return 0;}
     CHECK(argc==2 || (argc==3 && std::string_view(argv[2])=="--sweep"));
     Track track(Circuit::panorama,argv[1]);
+    overlaps();
     response();
     if(argc==3) {sweep(track);return 0;}
     for(auto profile:{Schedule{48,.22f,0},Schedule{51,.17f,1.04f},Schedule{0,.185f,.98f,1}}) {

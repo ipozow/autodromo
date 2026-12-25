@@ -2,6 +2,41 @@
 #include "core/Math.hpp"
 
 namespace autodromo {
+// The normal load defines an upper bound. Increased contact pressure gives
+// diminishing returns, particularly on the loaded tyre of a cornering axle.
+// These are dimensionless tuning curves for the three fictional road cars.
+inline float loadFactor(float normal,float reference) {
+    float excess=std::max(0.f,normal/reference-1.18f);
+    return 1.f-.11f*excess/(1.f+excess);
+}
+
+// Initial slope per radian, normalised by the peak force. The driving
+// controller uses the same slopes to estimate the required tyre angles.
+constexpr float corneringStiffness(bool front) {return front?14.4f:16.3f;}
+
+struct Cornering {
+    float grip;        // peak to sliding friction multiplier
+    float lateral;     // signed fraction of the remaining force budget
+    float scrub;       // normalised scrub for feedback and contact history
+};
+inline Cornering cornering(float angle,float ratio,bool front,bool paved) {
+    // The free-rolling lateral curve keeps its small-angle slope. Beyond
+    // peak slip the patch slides and regains grip as the tyre straightens.
+    float alpha=std::abs(angle);
+    float spin=std::abs(ratio);
+    float over=std::max(0.f,alpha-(front?.105f:.098f))*(paved?9.1f:5.f);
+    float slide=square(over)/(1.f+square(over));
+    float lock=std::max(0.f,spin-.15f)*4.8f;
+    float loss=std::max(slide,square(lock)/(1.f+square(lock)));
+    float grip=1.f-(paved?.29f:.14f)*loss;
+    // Use the previous 240 Hz contact to project combined slip onto the
+    // friction circle. A spinning driven wheel must give up cornering force.
+    float cross=std::max(0.f,spin-.023f)*(front?6.2f:7.3f);
+    float lateral=-std::tanh(corneringStiffness(front)*angle)/std::sqrt(1.f+cross*cross);
+    float scrub=alpha*3.2f+2.2f*std::max(0.f,alpha-.068f)+1.65f*slide;
+    return {grip,lateral,saturate(scrub)};
+}
+
 struct RollingContact {
     float angularSpeed;   // rad/s
     float slipRatio;      // positive when the tread drives the chassis forward

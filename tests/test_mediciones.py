@@ -15,7 +15,7 @@ project = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project / "tools"))
 from grafico import plot
 from escalas import TRIAL, audit, quality, trial_check
-from medir import export_sheet, read, timing_sheet, verify_matching, verify_race
+from medir import export_sheet, read, timing_sheet, verify_matching, verify_race, verify_trial
 
 
 class Reports(unittest.TestCase):
@@ -59,6 +59,19 @@ class Reports(unittest.TestCase):
                     verify_race(altered)
         with self.assertRaises(ValueError):
             verify_race(rows[:3])
+
+    def test_personal_ghost(self):
+        first = dict(trial_phase=2, ghost_active=True, ghost_draw=1, ghost_mirror=0, lap=1,
+                     best_s=120., last_s=0., reference_s=120., ghost_mode=1)
+        later = dict(first, lap=2, last_s=124.)
+        previous = dict(later, ghost_mode=0, reference_s=124.)
+        verify_trial([first, later, previous])
+        verify_trial([dict(previous, ghost_draw=0, ghost_mirror=1)])
+        for invalid in (dict(first, ghost_mode=0), dict(first, lap=0), dict(first, ghost_draw=0),
+                        dict(later, reference_s=124.), dict(later, ghost_mode=2),
+                        dict(previous, reference_s=120.), dict(previous, last_s=0.)):
+            with self.subTest(frame=invalid), self.assertRaises(ValueError):
+                verify_trial([invalid])
 
     def test_changed_signals(self):
         for channel in ("load_rl_n", "travel_rr_m", "ghost_m", "elapsed_s", "delta_s"):

@@ -20,6 +20,9 @@ Pose interpolate(const Pose& a, const Pose& b, float f) {
     p.roadPitch=std::lerp(a.roadPitch,b.roadPitch,f);
     p.roadRoll=std::lerp(a.roadRoll,b.roadRoll,f);
     p.speed = std::lerp(a.speed,b.speed,f);
+    p.lateral = std::lerp(a.lateral,b.lateral,f);
+    p.yawRate = std::lerp(a.yawRate,b.yawRate,f);
+    p.slip = std::lerp(a.slip,b.slip,f);
     p.roll = std::lerp(a.roll,b.roll,f);
     p.pitch = std::lerp(a.pitch,b.pitch,f);
     p.heave = std::lerp(a.heave,b.heave,f);
@@ -64,25 +67,51 @@ void Vehicle::reset(float s, float offset) {
     driveLimiter_=1;
 }
 
-void Vehicle::step(Controls in) {
+void AeroWake::include(const Pose& follower,const Pose& leader) {
+    if(follower.speed<=12 || leader.speed<=12) return;
+    V2 delta=leader.position-follower.position;
+    if(simd_length_squared(delta)>=square(85.f)) return;
+    V2 axis=direction(leader.heading);
+    float gap=simd_dot(delta,axis);
+    if(gap<=2.5f) return;
+    float parallel=saturate((simd_dot(axis,direction(follower.heading))-.95f)*25.f);
+    float height=leader.height-follower.height-gap*std::tan(leader.roadPitch);
+    float flow=saturate((std::min(leader.speed,follower.speed)-12.f)/18.f);
+    float near=saturate((gap-2.5f)*.5f)*square(saturate((85-gap)/80));
+    float strength=flow*parallel*near*saturate(1-square(height/(1.45f+.04f*gap)));
+    float side=simd_dot(delta,rightOf(axis));
+    // The low-pressure region spreads and fades downstream. The loss of
+    // aerodynamic load recovers sooner as the car moves out to overtake.
+    float drag=strength*saturate(1-square(side/(1.94f+.04f*gap)));
+    float down=strength*saturate(1-square(side/(1.29f+.026f*gap)));
+    dragLoss=std::max(dragLoss,.25f*drag);
+    downforceLoss=std::max(downforceLoss,.14f*down);
+}
+
+void Vehicle::step(Controls in,AeroWake wake) {
     last_ = p_;
     auto& p = p_;
     const auto& car=spec(model_);
     const float gravityLoad=car.weight();
     float u = p.speed, v = p.lateral, r = p.yawRate;
     const float speed = std::abs(u);
+    const float motion=p.groundSpeed();
     V2 fwd = direction(p.heading), right = rightOf(fwd);
-    bool opposing = (in.reverse && u > .35f) || (!in.reverse && in.throttle>0 && u < -.35f);
-    if (speed <= .35f) {
+    // A broadside slide can carry the car through zero forward speed.
+    // Brake first and only change drive direction once it actually stops.
+    bool changing=in.reverse?p.gear>0:(in.throttle>0 && p.gear<0);
+    bool opposing=(changing && motion>.35f) || (in.reverse && u>.35f) ||
+                  (!in.reverse && in.throttle>0 && u<-.35f);
+    if (motion <= .35f) {
         if (in.reverse) p.gear = -1;
         else if (p.gear<0 && in.throttle>0) p.gear = 1;
     }
     p.brake = damp(p.brake,opposing?1.f:saturate(in.brake),26,dt);
     float throttle = (opposing || in.brake>.01f || in.handbrake) ? 0 : saturate(in.reverse ? 1 : in.throttle);
     p.throttle = damp(p.throttle,throttle,throttle>p.throttle?9:23,dt);
-    float steerLimit = .047f + .505f / (1.f+square(speed/10.8f));
-    float requested = steerLimit * std::clamp(in.steer,-1.f,1.f);
-    p.steer = damp(p.steer, requested, std::abs(requested)<std::abs(p.steer)?12:6.5f, dt);
+    float requested = steeringLock(p,in.steer)*std::clamp(in.steer,-1.f,1.f);
+    bool unwinding = std::abs(requested)<std::abs(p.steer) || requested*p.steer<0;
+    p.steer = damp(p.steer, requested, unwinding?12:6.5f, dt);
 
     shiftTime_ = std::max(0.f,shiftTime_-dt);
     int gear = std::max(p.gear,0);
@@ -111,7 +140,7 @@ void Vehicle::step(Controls in) {
     if(p.torqueCut) drive=0;
 
     constexpr float base = front+rear;
-    const float downforce = .5f*1.225f*car.downArea*u*u;
+    const float downforce = .5f*1.225f*car.downArea*u*u*(1-wake.downforceLoss);
     const float rolling = .014f*gravityLoad + (1-p.throttle)*(.32f*speed*speed+9*speed);
     const float brakeForce = p.brake * gravityLoad * car.brakeForce;
     float fx = 0, fy = 0, mz = 0, scrub = 0;
@@ -137,8 +166,7 @@ void Vehicle::step(Controls in) {
         w.load = loads[i] = ride_.load(i,surface);
         float mu = Track::grip(w.surface);
         if(w.surface==Surface::asphalt || w.surface==Surface::kerb) mu*=car.grip;
-        if (in.handbrake && !ahead) mu *= .55f;
-        float capacity = w.load*mu;
+
         // Wheel-centre velocities and approximate Ackermann steering.
         float angle = ahead ? std::atan2(std::tan(p.steer)*base,base-side*std::tan(p.steer)) : 0;
         w.steer=angle;
@@ -147,12 +175,20 @@ void Vehicle::step(Controls in) {
         float longitudinal = c*wheelU + s*wheelV;
         float lateral = c*wheelV - s*wheelU;
         float slipAngle = std::atan2(lateral,std::max(2.4f,std::abs(longitudinal)));
+        bool paved=w.surface!=Surface::grass && w.surface!=Surface::gravel;
+        auto patchGrip=cornering(slipAngle,w.slipRatio,ahead,paved);
+        float capacity=w.load*mu*loadFactor(w.load,Suspension::staticLoad(i,model_))*patchGrip.grip;
         // Relaxation length for side force, with a bounded response at walking speed.
         float response = std::max(speed,9.f)/.28f;
-        w.sideForce = damp(w.sideForce,-capacity*std::tanh((ahead?14.4f:16.3f)*slipAngle),response,dt);
+        w.sideForce=w.load>0?damp(w.sideForce,capacity*patchGrip.lateral,response,dt):0;
         bool rearLock=in.handbrake && !ahead;
-        float sideDemand=rearLock?0.f:std::min(.97f*capacity,std::abs(w.sideForce));
-        float maxLong=std::sqrt(square(capacity)-square(sideDemand));
+        // Once the handbrake has stopped a wheel the patch scrubs in
+        // the direction opposite the full sliding velocity, including
+        // the lateral component as the chassis rotates through 90°.
+        if(rearLock && w.speed==0)
+            w.sideForce=-capacity*lateral/std::max(.6f,std::hypot(longitudinal,lateral));
+        float sideDemand=std::min(rearLock?capacity:.97f*capacity,std::abs(w.sideForce));
+        float maxLong=std::sqrt(std::max(0.f,square(capacity)-square(sideDemand)));
         // Simplified anti-lock guard for the service brakes. The handbrake bypasses it.
         float resistance=std::min((ahead?.31f:.19f)*brakeForce,.92f*maxLong)+rolling*(w.load/gravityLoad);
         if(rearLock) resistance+=.55f*gravityLoad;
@@ -172,8 +208,8 @@ void Vehicle::step(Controls in) {
         fx += x;
         fy += y;
         mz += along*y - side*x;
-        w.slip = saturate(std::abs(slipAngle)*3.2f + 2.9f*std::max(0.f,std::abs(w.slipRatio)-.075f));
-        scrub = std::max(scrub, w.slip);
+        w.slip = saturate(patchGrip.scrub + 2.9f*std::max(0.f,std::abs(w.slipRatio)-.075f));
+        scrub = std::max(scrub, w.slip*saturate(w.load/1400.f));
         w.angle = std::remainder(w.angle + dt*.5f*(w.speed+last_.wheels[i].speed),tau);
     }
     ride_.step(loads,fx,fy,downforce,normalCorrection);
@@ -184,26 +220,36 @@ void Vehicle::step(Controls in) {
         p.wheels[i].lift=ride_.hubs[i].height;
         p.wheels[i].compression=ride_.travel(i);
     }
-    fx-=.5f*1.225f*car.dragArea*u*speed;
+    fx-=.5f*1.225f*car.dragArea*u*speed*(1-wake.dragLoss);
     fx+=simd_dot(gradeForce,fwd);
     fy+=simd_dot(gradeForce,right);
-    p.slip = damp(p.slip, scrub*saturate(speed*.15f), 18, dt);
+    p.slip = damp(p.slip, scrub*saturate(motion*.15f), 18, dt);
     p.longitudinalG = damp(p.longitudinalG,fx/gravityLoad,14,dt);
     p.lateralG = damp(p.lateralG,fy/gravityLoad,14,dt);
-    p.speed += (fx/car.mass+r*v)*dt;
-    p.lateral += (fy/car.mass-r*u)*dt;
+    // Apply the impulse once in the old body frame. Rotate its result
+    // into the new frame exactly. A first-order yaw cross term injects
+    // kinetic energy at large yaw rates, most noticeably during a spin.
     p.yawRate += (mz/car.yawInertia-.19f*r)*dt;
-    if (speed < 1 && throttle==0) {
-        float fade = std::exp(-15.f*dt*(1-speed));
+    float rotation=.5f*(p.yawRate+r)*dt;
+    float c=std::cos(rotation), s=std::sin(rotation);
+    float along=u+fx/car.mass*dt, across=v+fy/car.mass*dt;
+    p.speed = c*along+s*across;
+    p.lateral = c*across-s*along;
+    // A car sliding sideways still has momentum even as its longitudinal
+    // speed crosses zero. Only damp the final settling motion at rest.
+    if (motion < 1 && throttle==0) {
+        float fade = std::exp(-15.f*dt*(1-motion));
         p.lateral *= fade;
         p.yawRate *= fade;
-        bool hold=track_.elevated() && speed<.16f && (in.brake>.22f || in.handbrake);
+        bool hold=track_.elevated() && motion<.16f && (in.brake>.22f || in.handbrake);
         if ((hold || p.speed*u<=0 || std::abs(p.speed)<.018f) && std::abs(p.lateral)<.06f) {
             p.speed = p.lateral = p.yawRate = 0;
             for(auto& w:p.wheels) w.sideForce=w.speed=w.slipRatio=0;
         }
     }
-    p.heading = std::remainder(p.heading + p.yawRate*dt,tau);
+    p.heading = std::remainder(p.heading + rotation,tau);
+    fwd=direction(p.heading);
+    right=rightOf(fwd);
     p.position += (fwd*(p.speed*std::cos(p.roadPitch))+right*(p.lateral*std::cos(p.roadRoll)))*dt;
     p.impact*=std::exp(-dt*12.f);
     contact_ = track_.project(p.position,contact_.segment);
@@ -232,7 +278,7 @@ bool Vehicle::resolveContact(Vehicle& b) {
     if(simd_length_squared(separation)>25.f || std::abs(p_.height-b.p_.height)>2.1f) return false;
     const auto f=direction(p_.heading),r=rightOf(f),g=direction(b.p_.heading),h=rightOf(g);
     auto extent=[](V2 n,V2 forward,V2 right) {
-        return 2.235f*std::abs(simd_dot(n,forward))+.991f*std::abs(simd_dot(n,right));
+        return halfLength*std::abs(simd_dot(n,forward))+halfWidth*std::abs(simd_dot(n,right));
     };
     V2 normal{};
     float depth=6;
@@ -302,7 +348,8 @@ Controls Vehicle::benchmarkInput(float pace,float line) const {
     V2 rel = track_.at(dist+7+u*.63f).at(line)-p_.position;
     float k = 2*simd_dot(rel,rightOf(direction(p_.heading)))/std::max(1.f,simd_length_squared(rel));
     float yawError = k*u-p_.yawRate;
-    float steer = (std::atan((front+rear)*k)+.11f*yawError) / (.047f+.505f/(1+square(u/10.8f)));
+    float angle=std::atan((front+rear)*k)+.11f*yawError;
+    float steer=angle/steeringLock(p_,angle);
     return {saturate((targetSpeed-u)*.65f),saturate((u-targetSpeed)*.34f),std::clamp(steer,-1.f,1.f)};
 }
 }

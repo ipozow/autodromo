@@ -124,7 +124,7 @@ Four-sample coverage produced intermittent wire visibility. Blend thin wire over
 
 ## 025 · Digital steering
 
-[Keyboard steering](../src/sim/SteeringInput.hpp) depends on key state, speed magnitude and held duration at 240 Hz. Changing direction restarts the ramp. There is no track or ghost input to the filter. Analog steering keeps its independent response.
+[Keyboard steering](../src/sim/SteeringInput.hpp) starts with key state, speed magnitude and held duration at 240 Hz. Changing direction restarts the ramp. Section 042 describes the response to a slide. There is no track or ghost input to the filter. Analog steering keeps its independent response.
 
 ## 026 · Finding time gains
 
@@ -178,7 +178,7 @@ Store a circuit's key independently from the garage order. Keep Bahía Clara at 
 
 ## 036 · Race decisions and contact
 
-[SessionConfig](../src/sim/Race.hpp) selects one of three disciplines and describes the immutable rules of the current run. A pending configuration remains independent while the garage is open. [LapRun](../src/sim/LapRun.hpp) drives scripted and live sessions through the same physics code. In a race the player remains entry zero and the field owns five other vehicles. The simulation thread computes all inputs before advancing any vehicle. An immutable per-model squared-speed table propagates braking constraints backward around the lap. Traffic decisions run every eighth step, staggered by driver. Each steering controller updates at the full physics rate.
+[SessionConfig](../src/sim/Race.hpp) selects one of three disciplines and describes the immutable rules of the current run. A pending configuration remains independent while the garage is open. [LapRun](../src/sim/LapRun.hpp) drives scripted and live sessions through the same physics code. In a race the player remains entry zero and the field owns five other vehicles. The simulation thread computes all inputs before advancing any vehicle. Race setup propagates braking constraints backward around the lap using squared speeds, then stores the resulting speed targets for each model. Traffic decisions run every eighth step, staggered by driver. Each steering controller updates at the full physics rate.
 
 Resolve close pairs in stable ID order. The narrow phase uses oriented car footprints and applies normal and friction impulses, including angular response. The simulation continues without an external rigid-body dependency. Recovery tests the approach of other cars and searches backwards. A stopped or reversed AI driver can use this process after five seconds. Tests count contacts and recoveries separately.
 
@@ -195,3 +195,29 @@ The simulation samples tyre contact at 40 Hz. Only active histories within 205 m
 A signed unwrapped distance preserves backwards travel across the seam. Every completed lap has an interpolated line-crossing timestamp. Only reaching the next full distance can award a new lap. Measured gaps use a fixed table of ten-metre gates shared by all entries. Distance is displayed when timings would be ambiguous. A finish timestamp takes precedence over station in classification. The player's finish freezes this order and shows remaining distances for any unfinished opponents.
 
 The [time-trial recorder](../src/sim/TimeTrial.cpp) stays inactive in practice and races. A race lap begins at a standing start and allows contact and recovery. Keeping the modes separate preserves the meaning of the saved personal best and its ghost.
+
+## 039 · Tyre grip and control near the limit
+
+Keep the steering response at small inputs. [The tyre model](../src/sim/Tire.hpp) uses the same initial lateral stiffness as before. It now reduces the friction coefficient smoothly past peak slip and gives heavily loaded tyres diminishing returns. The previous 240 Hz contact supplies the slip ratio. The current wheel solve allocates the remaining force to acceleration or braking and bounds the final lateral component by the same friction circle. Unloaded tyres discard their stored side force. A locked rear tyre opposes the combined sliding velocity. The [tyre dynamics overview](https://www.racecar-engineering.com/tech-explained/tyre-dynamics/) and [combined slip reference](https://in.mathworks.com/help/vdynblks/ref/fialawheel2dof.html) informed the choice of variables. The curves are empirical game tuning for the three fictional cars. They have no measured tyre fit.
+
+[Vehicle](../src/sim/Vehicle.cpp) applies the planar impulse before rotating both velocity components by the integrated change in heading. This avoids adding kinetic energy through a first-order change of basis during a spin. The speedometer, audio, surface marks and standstill checks use the magnitude of planar velocity. The transmission still uses signed wheel and forward speeds. A sliding driver can request more opposite lock as body sideslip grows past 2.5°. Releasing the wheel and actively steering into the slide have different outcomes in the [manoeuvre tests](../tests/maneuver_tests.cpp).
+
+## 040 · Planning an overtake
+
+At race setup, [RacingLine](../src/sim/RacingLine.cpp) reduces the integrated squared curvature of a closed path. The solver moves nodes along road normals inside a bounded corridor, refines the node spacing twice and samples a periodic cubic spline. Each model has separate speed targets for the free line and for traffic. A backward pass accounts for grade, crest loading, aerodynamic forces, bank and the tyre force still available while cornering. A second pass spans the start line. This is an approximate geometric solution. A minimum-time lap would require a different objective. See [TUM's discussion of racing trajectories](https://mediatum.ub.tum.de/doc/1749120/1749120.pdf#page=26).
+
+[Racecraft](../src/sim/Racecraft.cpp) reads relative progress, road-frame velocity and projected body width at 30 Hz. It chooses a passing side, keeps it while there is overlap, limits repeated defensive moves and reserves space before returning to the line. [Steering and pedal control](../src/sim/Race.cpp) runs at 240 Hz and estimates tyre angles from axle loads. All cars use the same physics step. Difficulty only changes driver inputs. Position, elapsed gaps and the player's pace never change vehicle specifications.
+
+Sample the strongest wake for each car from the previous tick. Drag and downforce can fall by up to 25% and 14% respectively. The effect fades by 85 m and depends on heading, speed, separation across the road and elevation. Multiple wakes never add together. [Newbon, Sims-Williams and Dominy](https://saemobilus.sae.org/articles/aerodynamic-analysis-grand-prix-cars-operating-wake-flows-2017-01-1546) provide background on the effect of wake flows. The coefficients and spatial limits here are game parameters. Time trials, including the ghost, have undisturbed airflow.
+
+## 041 · Personal best at the first crossing
+
+Use [one default reference](../src/sim/TimeTrial.hpp) in the garage, drive, mobile HUD, replay and automated runs. Keep the original numeric values of the telemetry modes. Select the fastest valid recording for the current local driver, car and circuit. The existing database already stores its 120 Hz poses and exact sector and corner crossings. A restarted session can therefore race that lap as soon as its own timer starts. Keep the last lap available as a separate choice. A slower lap goes into history without replacing the record. A new record becomes the reference at the following start, and the result sheet retains the comparison available at the finish. The [persistence tests](../tests/records_tests.cpp) reopen the same database and compare times and playback positions.
+
+## 042 · Keyboard control at the grip limit
+
+In 0.5.0, sampling the keys on each display callback lost a press and release delivered within that interval. Subtracting the two key states also requested a straight wheel when both directions were down. [Input](../src/app/Input.hpp) now tracks the physical arrows and WASD separately, using the order of presses to choose among the keys still down. During driving, [Drive](../src/app/Drive.cpp) sends direction and pedal changes directly to the [simulation worker](../src/sim/Simulation.cpp) under its existing mutex. A steering press survives its release until the worker consumes it. A tap lasts at least four physics steps (16.7 ms) unless superseded. The latest direction replaces any queued one. Pause, focus loss and garage entry clear the controls.
+
+The [digital controller](../src/sim/SteeringInput.hpp) leaves the tyre coefficients, engine map and normal steering ramp intact. When rear axle slip exceeds 1.8° and a driven wheel has positive slip above 13%, a smooth curve can trim up to 60% of a keyboard throttle request. Full travel remains available on a straight. While correcting oversteer, the wheel unwinds quickly through centre, then gives finer control over the expanded opposite lock. Holding the key still allows full lock.
+
+For up to half a second after release, the direction of travel at the front axle can bias the wheel toward alignment. The effect starts above 4° of local velocity angle and requests at most 3.5° of rack angle. Steering input takes priority. This is a keyboard assist. It approximates a tendency to self-align without solving steering-column torque. The gamepad, touch controls, scripted driver and AI retain their own input paths. These are game parameters for fictional cars, independent of recorded times and race difficulty.

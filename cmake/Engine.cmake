@@ -9,7 +9,7 @@ add_library(dynamics STATIC src/sim/Track.cpp src/sim/MountPanorama.cpp src/sim/
     src/sim/Suspension.cpp src/sim/TimeTrial.cpp)
 target_include_directories(dynamics PUBLIC src)
 
-target_sources(dynamics PRIVATE src/sim/Simulation.cpp src/sim/Records.cpp src/sim/Race.cpp)
+target_sources(dynamics PRIVATE src/sim/Simulation.cpp src/sim/Records.cpp src/sim/Race.cpp src/sim/RacingLine.cpp src/sim/Racecraft.cpp)
 target_link_libraries(dynamics PUBLIC sqlite3)
 
 add_library(motor_audio STATIC src/audio/Synth.cpp src/audio/Output.cpp)

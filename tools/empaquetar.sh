@@ -29,7 +29,7 @@ done
 python3 "$project/tools/fuentes.py" Autodromo-fuentes.zip
 set -- "$archive" Autodromo-fuentes.zip "$binary" "$resources/Cala.admesh" "$resources/Filo.admesh" "$resources/Bruma.admesh" "$resources/Race.metallib" \
     "$resources/MountPanorama.bht" "$resources/Spa.bht" "$resources/Bathurst.cover" "$resources/Bathurst.ambient" "$resources/Spa.ambient"
-for media in Mount-Panorama.mp4 Contrarreloj.png Cabina.png Tiempos.png Repeticion.png Atardecer.png; do
+for media in Mount-Panorama.mp4 Spa-Francorchamps.mp4 Contrarreloj.png Cabina.png Tiempos.png Repeticion.png Atardecer.png; do
     if test -s "$media"; then set -- "$@" "$media"; fi
 done
 /usr/bin/shasum -a 256 "$@" > SHA256SUMS

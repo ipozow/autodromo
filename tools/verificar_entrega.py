@@ -45,17 +45,21 @@ def verify(directory, work, exact):
     identical(work / "Spa.bht", project / "assets" / "Spa.bht")
     run("cmake", "--preset", "release", cwd=project)
     run("cmake", "--build", "--preset", "release", cwd=project)
-    run("cmake", "--build", "--preset", "release", "--target", "make_preview", cwd=project)
+    run("cmake", "--build", "--preset", "release", "--target", "make_preview", "make_trailer", cwd=project)
     run("ctest", "--preset", "release", "--output-on-failure", cwd=project)
     run(sys.executable, "tests/test_mediciones.py", "-v", cwd=project)
     rebuilt = project / "build" / "release" / "Autodromo.app"
     built = verify_app(rebuilt)
+    # The audio pass samples the full edit and verifies the corner timings
+    # printed in the overlays, without encoding or saving a video.
+    subprocess.run([rebuilt.parent / "make_trailer", rebuilt / "Contents" / "Resources", "audio"],
+                   cwd=work, stdout=subprocess.DEVNULL, check=True)
 
     trial = ["--lap", "2", "--follow"]
     race = ["--track", "spa", "--race", "--car", "filo", "--light", "afternoon", "--no-hints"]
     for image, size, flags in [
-        ("spa", (1600, 900), race + ["--at", "32"]),
-        ("grid", (1600, 900), race + ["--at", "8.1", "--mixed-grid", "--camera", "front"]),
+        ("spa", (1600, 900), race + ["--at", "28.5"]),
+        ("grid", (1600, 900), race + ["--at", "8.8", "--mixed-grid", "--camera", "front"]),
         ("mount-panorama", (1280, 800), trial + ["--at", "108.57"]),
         ("cabina-contrarreloj", (1280, 800), trial + ["--at", "108.57", "--camera", "cabin"]),
         ("tiempos-sector", (1200, 750), trial + ["--at", "199.7", "--completed", "--times"]),

@@ -31,17 +31,18 @@ After a release build, `ctest --preset release -LE gpu` selects CPU tests and `c
 
 | Test family | What it exercises |
 | --- | --- |
-| dynamics.drive, contact, suspension, maneuvers | Wheel and tire forces, suspension response, driving maneuvers |
+| dynamics.drive, contact, suspension, maneuvers | Longitudinal and lateral slip, load sensitivity, steering response, spinning through 90°, power oversteer and recovery on all three cars |
 | dynamics.fleet | Relative acceleration, braking, car-specific audio and six complete car/circuit combinations |
 | dynamics.spa, world.spa_samples | Reconstruction, projected elevations, 19 turns, gate timing, version 1 database upgrade and independent Spa records for all three models |
 | dynamics.race | Count-in, forward progress, per-vehicle contacts, AI overtakes, measured gaps, classification, pausing and recovery |
+| dynamics.competition | Line curvature, braking envelopes, passing and defending decisions, slipstream and races against an independent controller on each circuit |
 | world.rival_geometry | Shared vertices, reduced index counts, rigid-part and material constraints |
 | metal4.race | Opponent reflections and removal, rear visibility, starting lights, LOD comparison, tyre marks, mixed field and result screens |
-| dynamics.records | Multi-driver history, per-car ghosts, legacy import, rollback, isolation and recovery |
+| dynamics.records | Multi-driver history, ghost position and times across restarts, slower and faster challengers, legacy import, rollback, isolation and recovery |
 | input.garage | Profiles, naming, selection, history, input navigation and safe-area hit tests |
 | metal4.garage | Car selection and rotation, desktop and mobile garage pages with API and shader validation |
 | dynamics.panorama, trial | Track geometry, projection, grade, interpolated crossings, sectors, corner timing, seeking, record integrity and save failures |
-| dynamics.keyboard, worker | Digital steering, reversal, stick range, scripted laps, automatic replays, pause and resume |
+| dynamics.keyboard, worker | Interleaved arrow and WASD presses, sub-tick steering taps, reversal, throttle modulation, stick range, scripted laps, automatic replays, pause and resume |
 | audio.synthesis | Count-in cues, surrounding engines, surface response, stereo motion, Doppler and continuity across 137-sample blocks |
 | world.assets, integrity, terrain | All three car meshes, maps, materials, ambient visibility, hashes, terrain support and canopy clearance |
 | world.specular, irradiance | Independent numerical integration and analytic lighting distributions |
@@ -52,9 +53,38 @@ After a release build, `ctest --preset release -LE gpu` selects CPU tests and `c
 | diagnostics.telemetry | Sector rounding, interval statistics, pacing, largest differences and CSV output |
 | input.extended, session | Controller mapping, virtual input, garage transitions, persistent profile selection, focus loss, scale and session changes using real simulation and a private Metal target |
 
+Run `build/release/competition_tests assets` to check the line and speed plan for each car, the aerodynamic wake, traffic decisions and three one-lap races against an independent controller.
+
 Run `build/release/race_tests assets all` for the extended traffic matrix. It checks every combination of three circuits, three player cars, three difficulty levels and both field compositions with a stationary player. The test checks that the other five drivers finish without a recovery and that the fastest finisher's time decreases with each step in difficulty. It also runs five-lap mixed races with a scripted player.
 
 For the 162 playable configurations, run `build/release/race_tests assets matrix`. Each run uses the real simulation with scripted player inputs, from the grid to the player’s finish. It also varies race length across 1, 3 and 5 laps. It checks lap progression, the running order, interval signs, overtakes, classification, time-trial isolation and the absence of automatic recoveries. The regular suite separately tests a player victory with the time-trial steering controller on Bahía Clara. See [race measurement commands](racing.md#repeatable-measurements).
+
+### Steering and recovery
+
+Run `build/release/maneuver_tests` after the Release build. The test accelerates from the outside of the Bahía Clara straight to 120 km/h. After 163 ticks of full throttle and right lock it compares two copies of the same vehicle. Both drivers lift. One centres the steering immediately. The other requests 85% opposite lock for 55 ticks before centring. The final readings are 144 ticks (0.6 s) after the lift.
+
+| Car | Initial sideslip | Centred | Countersteered |
+| --- | ---: | ---: | ---: |
+| Cala R4 | 6.80° | 10.44° | 0.46° |
+| Bruma S6 | 6.26° | 10.42° | −0.06° |
+| Filo V8 | 6.07° | 6.12° | −0.95° |
+
+Sideslip is the signed angle between vehicle heading and travel direction. All three comparisons stay on asphalt. A separate test uses the actual keyboard ramp from 100 km/h. A third checks that a car passing through 90° of yaw under the handbrake retains momentum and cannot shift straight into reverse. These are controlled comparisons of game behaviour. The values are specific to these manoeuvres and the 0.5.0 tuning.
+
+### Mac keyboard recovery in 0.5.1
+
+Run `build/release/maneuver_tests` to reproduce this comparison. The Filo V8 enters from 3.6 m off centre on the Bahía Clara straight. Hold the accelerator and the key toward the opposite side for 168 steps (0.7 s). Release both and measure another 144 steps (0.6 s). Repeat in both directions. The reference uses the original steering ramp, an unmetered accelerator and a straight wheel request on release. Both runs use the same vehicle model. The test checks that all four wheels stay on asphalt, that steering travel is preserved and that peak lateral acceleration still exceeds 1.15 g.
+
+| Entry speed | Peak sideslip, reference → new | Sideslip 0.6 s after release, reference → new |
+| ---: | ---: | ---: |
+| 65 km/h | 12.72° → 5.21° | 12.72° → 0.56° |
+| 80 km/h | 7.59° → 4.99° | 7.11° → 0.67° |
+| 100 km/h | 6.49° → 5.26° | 4.15° → 1.32° |
+| 120 km/h | 4.66° → 4.30° | 1.14° → 0.86° |
+
+A separate run starts each car at 100 km/h. An unmetered accelerator and a held direction bring it to 6° of sideslip. At that point the test releases the accelerator and compares a straight wheel request, releasing the key and pressing the opposite key for 55 steps. With the opposite key, the rack crossed centre in 10 steps on all three cars. This measures simulated steering travel after the command, excluding hardware and display latency.
+
+Run `build/release/keyboard_tests assets --fleet` for 27 laps covering every car and circuit with three input schedules. The test uses a fixed 200 ms interval, then two irregular schedules with higher speed targets. Run `build/release/keyboard_tests assets --sweep` for 250 paired direct and assisted Bruma S6 laps on Mount Panorama. The 0.5.1 Release build completed all 27 fleet laps and all 250 assisted laps without a wall impact or the car centre leaving the road. These are deterministic control tests. The [simulation limits](architecture.md#039--tyre-grip-and-control-near-the-limit) still apply.
 
 ## Sanitizers and concurrency
 
@@ -63,8 +93,8 @@ The sanitize preset combines AddressSanitizer and UndefinedBehaviorSanitizer. Th
 ```sh
 cmake -S . -B build/thread-check -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DCMAKE_CXX_FLAGS='-fsanitize=thread -fno-omit-frame-pointer'
-cmake --build build/thread-check -j6 --target trial_tests worker_tests records_tests race_tests
-TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/thread-check --output-on-failure -R 'dynamics\.(worker|trial|records|race)$'
+cmake --build build/thread-check -j6 --target trial_tests worker_tests records_tests race_tests competition_tests
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/thread-check --output-on-failure -R 'dynamics\.(worker|trial|records|race|competition)$'
 ```
 
 ## Visible window
@@ -84,7 +114,7 @@ ASAN_OPTIONS=detect_stack_use_after_return=1 \
   ./build/sanitize/Autodromo.app/Contents/MacOS/Autodromo --session-smoke --size 1440x900
 ```
 
-The garage window check sends AppKit key and mouse events within its own window, creates a temporary local profile, selects another car, switches tracks and validates the original profile. The temporary database is separate from Application Support. These checks are separate from the headless Metal tests. They do not replace a physical controller, listening on speakers and headphones, real vehicle calibration, a road survey or long foreground sessions across the [target devices](../ROADMAP.md).
+The `--smoke` check sends both edges of a left tap within one display callback. Later it holds right, presses left and keeps both down. It requires the tap, right turn and reversal to appear in presented frames. Add `--car filo --track spa` to repeat with the V8. The garage window check sends AppKit key and mouse events within its own window, creates a temporary local profile, selects another car, switches tracks and validates the original profile. The temporary database is separate from Application Support. These checks are separate from the headless Metal tests. They do not replace a physical controller, listening on speakers and headphones, real vehicle calibration, a road survey or long foreground sessions across the [target devices](../ROADMAP.md).
 
 ## Captures and preview
 
@@ -98,12 +128,15 @@ mkdir -p build/studio
 build/release/garage_gpu_tests build/release/generated build/studio
 "$APP" --lap 2 --follow --at 199.7 --completed --times --size 1920x1080 --capture build/tiempos.png
 "$APP" --lap 2 --follow --at 199.7 --completed --review 14 --cursor 4.8 --telemetry --size 1920x1080 --capture build/dipper.png
+"$APP" --size 1920x1080 --benchmark 24480 --warmup 60 --follow --no-hints --mute --csv build/trial-05.csv
+python3 tools/medir.py build/trial-05.csv --warmup 60 --frames 24480 --output 1920x1080 \
+  --trial --all-turns --splits build/splits-05.csv
 cmake --build --preset release --target make_preview
 ./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Panorama.mp4 --panorama
 ./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Spa.mp4 --spa-race
 ```
 
-`--car cala|bruma|filo` sets the vehicle. Automated runs default to the Bruma S6. The garage GPU test creates a disposable profile and renders the three cars, two sets of menus and full history from a simulated five-lap session. `--at` advances seconds from the grid or selected lap. `--follow` varies that lap's line and braking, or varies lap two from the grid. `--ghost previous|best|hidden` chooses a reference. Automated runs never use personal records. The optional exports write new 1080p H.264 files at 60 frames per second with 48 kHz AAC stereo. The Mount Panorama edit is 45 seconds long. The 30-second Spa edit operates the garage with a disposable profile, then follows the same Filo V8 through the start, La Source, Eau Rouge and classification of a one-lap mixed race. All race cuts come from one continuous simulation. A synthesized idle under the menu and a coasting engine fade under the results are part of the edit. The export renders offline and does not capture the desktop. The encoding rate is independent of live display performance. See [social video tools](../tools/spot/README.md) for other cuts.
+`--car cala|bruma|filo` sets the vehicle. Automated runs default to the Bruma S6. The garage GPU test creates a disposable profile and renders the three cars, two sets of menus and full history from a simulated five-lap session. `--at` advances seconds from the grid or selected lap. `--follow` varies that lap's line and braking, or varies lap two from the grid. `--ghost best|previous|hidden` chooses a reference. The default is `best`. Automated runs never use personal records. The optional exports write new 1080p H.264 files at 60 frames per second with 48 kHz AAC stereo. The Mount Panorama edit is 45 seconds long. The 30-second Spa edit operates the garage with a disposable profile, then follows the same Filo V8 through the start, La Source, Eau Rouge and classification of a one-lap mixed race. All race cuts come from one continuous simulation. A synthesized idle under the menu and a coasting engine fade under the results are part of the edit. The export renders offline and does not capture the desktop. The encoding rate is independent of live display performance. See [social video tools](../tools/spot/README.md) for other cuts.
 
 ## Packaging
 
@@ -118,7 +151,7 @@ Use an empty destination. The packager installs the bundle, checks arm64, verifi
 
 In a Git checkout the source packager reads the working contents of tracked files. Review and stage intended additions first. It includes community files and licenses. Build products and full measurement records stay out. An offline extraction can reconstruct the archive using a restricted source file list.
 
-The verification script checks both ZIPs, installs into a temporary path with spaces, rebuilds the app and the optional video exporter with CMake, runs CTest and report tests, then checks six captures from each app. On the same reference machine add `--exact` to compare all twelve images against the checked-in PNGs, generated assets, license files and the repacked source ZIP byte for byte. Signed executables and app ZIP metadata can differ between builds.
+The verification script checks both ZIPs, installs into a temporary path with spaces, rebuilds the app and both optional video exporters with CMake, runs CTest and report tests, checks the corner times used by the short edit and verifies six captures from each app. On the same reference machine add `--exact` to compare all twelve images against the checked-in PNGs, generated assets, license files and the repacked source ZIP byte for byte. Signed executables and app ZIP metadata can differ between builds.
 
 ## Historical evidence
 

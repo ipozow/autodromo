@@ -87,7 +87,7 @@ int main() {
     CHECK(!defaults.view.profileGPU && parse({"--benchmark","12","--csv","timings.csv","--profile-gpu"}).view.profileGPU);
     rejects({"--profile-gpu","--benchmark","12"});
     CHECK(defaults.view.bloom && !parse({"--no-bloom"}).view.bloom);
-    CHECK(defaults.session.timed() && defaults.circuit==Circuit::panorama && defaults.ghost==GhostMode::previous);
+    CHECK(defaults.session.timed() && defaults.circuit==Circuit::panorama && defaults.ghost==GhostMode::best);
     CHECK(!parse({"--track","bahia","--practice"}).session.timed());
     auto race=parse({"--race","--track","spa","--car","filo","--laps","5","--difficulty","2"});
     CHECK(race.circuit==Circuit::spa && race.view.car==Car::filo && race.session.racing());
@@ -109,6 +109,8 @@ int main() {
     rejects({"--completed","--capture","invalid.png"});
     {
         TrialView view{};
+        CHECK(view.mode==GhostMode::best);
+        view.mode=GhostMode::previous;
         view.corner=5;
         view.corners={3,4,3.9996,6,5.5,7};
         view.lastCorners={3.211,3.9,4,5.9,0,1};
@@ -189,7 +191,8 @@ int main() {
     rejects({"--trial-smoke","--benchmark","50"});
     CHECK(parse({"--panel","--smoke","--latency","2"}).latency==2);
     CHECK(parse({}).latency==0);
-    CHECK(parse({}).ghost==GhostMode::previous);
+    CHECK(parse({}).ghost==GhostMode::best);
+    CHECK(parse({"--ghost","previous"}).ghost==GhostMode::previous);
     CHECK(parse({"--ghost","best"}).ghost==GhostMode::best);
     CHECK(parse({"--ghost","hidden"}).ghost==GhostMode::hidden);
     CHECK(parse({"--no-ghost"}).ghost==GhostMode::hidden);

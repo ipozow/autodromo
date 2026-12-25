@@ -47,7 +47,7 @@ struct GarageView {
     std::vector<DriverCard> profiles;
     std::array<CircuitOutline,circuits.size()> maps{};
     Light light{Light::day};
-    GhostMode ghost{GhostMode::previous};
+    GhostMode ghost{defaultGhost};
     Car liveCar{Car::bruma};
     GarageHit hover{};
     SessionConfig session{};

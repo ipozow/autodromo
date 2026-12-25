@@ -38,7 +38,7 @@ Hold the phone in landscape with the screen facing you. The first usable [Core M
 | Camera icon and pause | Change view or open session settings. **CONTINUAR** resumes the current run. **GARAJE** opens the garage with the selected track, lighting and mode. **NUEVA TANDA** starts a new session. |
 | **TIEMPOS** and **REPETIR** during a time trial | Compare sectors and nearby corners, then review the selected turn. **GANÉ** and **PERDÍ** find the largest gains and losses. **PISTA** returns to driving. |
 
-The default session is a time trial at Mount Panorama. Complete a valid lap for a previous-lap ghost and synchronized corner comparisons. All valid lap times and each best trajectory stay in the app’s Application Support directory. Keep the same bundle identifier when updating to retain this store. Removing the app can remove local results. Switching away pauses the session and releases held controls. The ambient audio session respects silent mode.
+The default session is a time trial at Mount Panorama. The default **Mejor personal** ghost uses the fastest valid recording on this iPhone for your driver, car and circuit. It appears when you first cross the timing line, even after relaunching. A new combination needs one valid lap first. Tap **Fantasma** in the garage for the previous lap or a hidden ghost. All valid lap times and each best trajectory stay in the app’s Application Support directory. Keep the same bundle identifier when updating to retain this store. Removing the app can remove local results. Switching away pauses the session and releases held controls. The ambient audio session respects silent mode.
 
 ## Graphics and measurement
 

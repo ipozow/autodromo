@@ -31,13 +31,33 @@ Mouse and [touch](iphone.md) controls operate on the same layout. After a restar
 - **R** recovers the car in an available gap at or behind its current position. Recovery cannot advance the driver. **P** or **Esc** pauses the race, including the countdown. Entering the garage with **B** lets you choose a different car, circuit, mode or field.
 - At the finish the results freeze as you cross the line. Finished drivers show their actual time. Drivers still running show metres remaining. The dot marks the fastest completed lap. Use **Enter** or **A** to race again, or **P** or gamepad **B** to return to the garage.
 
-![Side by side on the climb to Raidillon](spa.png)
+![A Filo V8 approaches Eau Rouge in second place](spa.png)
 
 ## How opponents drive
 
-The [planner](../src/sim/Race.cpp) computes a braking envelope for each model from curvature, vertical profile and available grip. It samples lanes and nearby motion at 30 Hz. Reaction delay and pace vary by driver. Steering, throttle and braking feed the same [240 Hz dynamics](../src/sim/Vehicle.cpp) as the player's. There is no speed bonus for trailing cars. Cars exchange impulses and can leave the road. The contact model uses oriented boxes on the road plane. It does not simulate body damage or stewarding.
+The [line planner](../src/sim/RacingLine.cpp) uses the width of the road to open up a bend and join successive apexes. Every model has its own braking points for an open track and for traffic. On **Inicial**, drivers leave a larger margin for braking and use less throttle. **Sport** uses the full throttle range. **Experto** takes more corner speed, brakes later, reacts sooner to the lights and needs less closing speed to try a pass.
+
+Every 1/30 s [each driver](../src/sim/Racecraft.cpp) checks the available space on both sides, the direction of the next bend and where nearby cars are heading. A driver can take the inside before a braking zone, hold one side through a pass, defend against an approaching car or leave room for a car already alongside. The planner can also back out when two rivals occupy a hairpin. Cars exchange impulses and can leave the road. Contact uses oriented boxes on the road plane. The game has no body damage or stewarding.
+
+Drivers and players share the [240 Hz vehicle model](../src/sim/Vehicle.cpp). There is no catch-up bonus. At speed, following another car reduces drag and costs some aerodynamic grip. Pull out of the slipstream before committing to the corner. Abrupt steering and throttle compete for the same rear tyre grip. To catch a slide, ease the throttle, steer in the direction the rear is moving and unwind as the car straightens.
 
 The renderer shares model geometry across cars. Paint, lighting, wheel transforms and animation remain independent. Secondary views use their own visibility and detail decisions. Tyre slip and loose surfaces generate two seconds of physical contact history per car. The audio mixer uses firing frequency, distance, relative velocity and direction for nearby engines.
+
+## Race pace in 0.5
+
+The [stationary grid test](../tests/race_tests.cpp) keeps the player on the brakes in fourth. The other five drivers have to get around that car and complete a one-lap race. The table gives the winner's time in seconds from lights out, including the standing start. All six cars are the Bruma S6. The two builds use their own driver and tyre models. These numbers measure the combined change, including traffic.
+
+| Circuit | Inicial 0.4 → 0.5 | Sport 0.4 → 0.5 | Experto 0.4 → 0.5 |
+| --- | ---: | ---: | ---: |
+| Bahía Clara | 85.95 → 79.14 | 75.87 → 62.20 | 70.38 → 59.02 |
+| Mount Panorama | 226.46 → 203.12 | 201.28 → 166.80 | 188.00 → 161.14 |
+| Spa-Francorchamps | 254.67 → 228.24 | 225.32 → 187.25 | 210.49 → 181.39 |
+
+Run `build/release/race_tests assets all` from the repository root in the [release build](testing.md#development-builds) and compare the `Bruma S6 | one-make` lines. The earlier build is revision `1e968fe`. The test also covers all other models and mixed grids.
+
+[The independent controller test](../tests/competition_tests.cpp) uses a moving player. Run `build/release/competition_tests assets`. The player uses the time-trial controller with its speed targets increased by 10%. The opponents use Experto. Both drivers starting behind the player passed it on all three circuits. In these three runs the player finished sixth with zero contacts and zero automatic recoveries. This controller cannot react to traffic and does not represent human skill.
+
+The separate `build/release/race_tests assets matrix` run uses the race controller for the player as well. All 162 combinations of car, circuit, grid, difficulty and length reached classification without an automatic recovery or a contact in this build. These are deterministic scenarios. A driver who ignores traffic, brakes unexpectedly or spins across the racing line can still cause contact.
 
 ## Repeatable measurements
 
@@ -45,8 +65,8 @@ Build the [release target](testing.md). The first command takes a screenshot. Th
 
 ```sh
 APP=build/release/Autodromo.app/Contents/MacOS/Autodromo
-"$APP" --track spa --car filo --race --mixed-grid --laps 1 --difficulty 1 \
-  --size 1920x1080 --at 17.65 --no-hints --light afternoon --capture build/hairpin.png
+"$APP" --track spa --car filo --race --laps 3 --difficulty 1 \
+  --size 1920x1080 --at 13.5 --no-hints --light afternoon --capture build/hairpin.png
 python3 tools/grid_benchmark.py build/rival-comparison
 "$APP" --window-benchmark 12960 --warmup 90 --panel --track spa --race \
   --car filo --laps 1 --mixed-grid --at 0 --no-hints --mute --csv build/spa-panel.csv
@@ -57,7 +77,29 @@ python3 tools/medir.py build/spa-panel.csv --warmup 90 --screen --race
 
 Use `--full-grid` only in an offscreen race to disable opponent geometry reduction in the main, shadow and rear passes. Both paths keep reduced geometry in the reflection probe. The [paired benchmark](../tools/grid_benchmark.py) alternates order and checks input, motion and timing-state parity before reporting medians. Its results measure offscreen GPU work. Use the displayed timestamps in a window run for screen cadence.
 
-### Field geometry on the M1 Pro
+### One-make Experto race in 0.5
+
+Run the following after installing the Release app on a Mac. This is a separate test from the stationary and independent controller runs. Here all six drivers use the racing line and traffic planner.
+
+```sh
+APP=/Applications/Autodromo.app/Contents/MacOS/Autodromo
+"$APP" --size 1920x1080 --benchmark 11460 --warmup 60 --track spa --race \
+  --car bruma --laps 1 --difficulty 2 --no-hints --mute --csv build/spa-expert.csv
+python3 tools/medir.py build/spa-expert.csv --warmup 60 --frames 11460 \
+  --race --lap --output 1920x1080
+```
+
+The 0.5.0 arm64 build on an M1 Pro with macOS 26.6.2 and Xcode 27.3 finished second in 183.188 s. The test recorded 10,992 racing frames with 4× MSAA, native scale, motion blur, bloom and the exterior camera. Each frame advances all six cars by four simulation steps. The process peaked at 900.9 MiB and Metal reported 456.0 MiB. Thermal state stayed nominal.
+
+| Offscreen duration in ms | Median | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation | 0.042 | 0.176 | 0.628 | 55.865 |
+| CPU encoding | 0.354 | 1.441 | 3.578 | 49.495 |
+| GPU | 6.284 | 8.145 | 8.994 | 54.747 |
+
+These are single-run wall-clock measurements. The timings alone do not identify the cause of an outlier. The largest interval between submissions reached 184.223 ms. GPU work overlaps across submissions. This test checks the render loop and classification without measuring display FPS or input latency.
+
+### Field geometry on the M1 Pro in 0.4
 
 The following runs used the arm64 Release build, a 16-inch M1 Pro MacBook Pro, macOS 26.6.2 and Xcode 27.2. Each offscreen process rendered 60 warmup and 300 measured frames at 1920 × 1080 with 4× MSAA, the exterior camera, daylight and the stands occupied. The scripted Filo V8 drove against Sport opponents. The two sample windows start four and 32 seconds from the grid. The table shows medians across three runs of each setting. The timing columns give the median and 95th percentile of each run in milliseconds. Triangle counts include all passes that submitted rival geometry.
 
@@ -82,7 +124,7 @@ These measurements do not establish sustained 60 FPS across all circuits, camera
 
 ### Full offscreen lap with the stands occupied
 
-The final lap check used the same mixed field at 3456 × 2234, 4× MSAA and native scale with the grandstands enabled. The renderer consumed four physics steps per frame. The scripted driver finished second in 212.601 s. The race-only sample contained 12,757 frames and the thermal state stayed nominal. Metal feedback reported 13.868 ms median, 19.867 ms p95 and 23.263 ms p99 per submission. The p95 CPU encoding time was 0.768 ms. Advancing all six vehicles by four physics steps took 0.076 ms at p95. The process peaked at 1,220.3 MiB, including 702.6 MiB reported by Metal. GPU submissions overlap. These durations are not directly comparable to the foreground test or to an interval between displayed frames.
+The 0.4 lap check used the same mixed field at 3456 × 2234, 4× MSAA and native scale with the grandstands enabled. The renderer consumed four physics steps per frame. The scripted driver finished second in 212.601 s. The race-only sample contained 12,757 frames and the thermal state stayed nominal. Metal feedback reported 13.868 ms median, 19.867 ms p95 and 23.263 ms p99 per submission. The p95 CPU encoding time was 0.768 ms. Advancing all six vehicles by four physics steps took 0.076 ms at p95. The process peaked at 1,220.3 MiB, including 702.6 MiB reported by Metal. GPU submissions overlap. These durations are not directly comparable to the foreground test or to an interval between displayed frames.
 
 ```sh
 APP=build/release/Autodromo.app/Contents/MacOS/Autodromo

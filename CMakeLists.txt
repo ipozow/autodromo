@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.27)
 set(CMAKE_OSX_ARCHITECTURES arm64 CACHE STRING "Only Apple Silicon")
 set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "Metal 4")
-project(Autodromo VERSION 0.4.0 LANGUAGES CXX OBJCXX)
+project(Autodromo VERSION 0.5.1 LANGUAGES CXX OBJCXX)
 if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|iOS)$" OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"
     OR CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 26.0 OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   message(FATAL_ERROR "Autódromo requires macOS 26+ or iOS 26+, arm64 and Clang")
@@ -60,6 +60,9 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+  add_executable(competition_tests tests/competition_tests.cpp)
+  target_link_libraries(competition_tests PRIVATE dynamics)
+  add_test(NAME dynamics.competition COMMAND competition_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")
   add_executable(race_tests tests/race_tests.cpp)
   target_link_libraries(race_tests PRIVATE dynamics)
   add_test(NAME dynamics.race COMMAND race_tests "${CMAKE_CURRENT_SOURCE_DIR}/assets")

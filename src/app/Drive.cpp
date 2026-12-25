@@ -45,15 +45,18 @@ void Drive::resetClock() {
     presented_->cadence={};
     presented_->last=0;
 }
+void Drive::pauseInput() {
+    input_.clear();
+    simulation_->controls({},true,false,options_.ghost);
+}
 void Drive::openGarage(bool resume) {
     if(!options_.profiles || change_ || garage_) return;
     auto& view=options_.view;
-    input_.clear();
+    pauseInput();
     reset_=false;
     review_={};
     view.paused=true;
     view.sheet=false;
-    simulation_->controls({},true,false,options_.ghost);
     simulation_->flushRecords();
     if(audioReady_) audio_.publish({.gain=0});
     Options pending=options_;
@@ -133,14 +136,13 @@ void Drive::press(float x,float y) {
 }
 void Drive::suspend() {
     if(options_.frames || options_.sessionSmoke) return;
-    input_.clear();
+    pauseInput();
     options_.view.paused=true;
     options_.view.sheet=false;
     review_={};
     options_.view.selected=options_.circuit;
     options_.view.session=options_.session;
     options_.view.selectedLight=options_.light;
-    simulation_->controls({},true,false,options_.ghost);
     audio_.publish({.gain=0});
     release();
     resetClock();
@@ -151,9 +153,13 @@ Panel Drive::panel() const {
     if(view.sheet) return review_.playing?Panel::replay:Panel::times;
     return view.paused?Panel::pause:Panel::driving;
 }
-void Drive::key(Key key,bool held) {
+void Drive::key(Key key,bool held,KeySource source) {
     if(held) options_.view.padHints=false;
-    activate(input_.change(key,held));
+    auto action=input_.change(key,held,source);
+    if((key==Key::left || key==Key::right || key==Key::up || key==Key::down)
+       && panel()==Panel::driving && !change_ && !options_.view.race.complete())
+        simulation_->keyboard({input_.steering(),input_.pressed(Key::up),input_.pressed(Key::down)});
+    activate(action);
 }
 void Drive::button(Button button,bool down) {
     if(down) options_.view.padHints=true;
@@ -198,7 +204,7 @@ void Drive::activate(Key key) {
             // Snapshot first. The next display callback resolves whether
             // the last turn belongs to this lap or the one just completed.
             if(!view.trial.corner && !view.trial.last) break;
-            input_.clear();
+            pauseInput();
             view.paused=view.sheet=true;
             view.selected=options_.circuit;
             view.session=options_.session;
@@ -210,7 +216,7 @@ void Drive::activate(Key key) {
             if(view.sheet && review_.playing) {review_.playing=false;break;}
             if(!view.paused) {
                 view.paused=true;
-                input_.clear();
+                pauseInput();
                 view.selected=options_.circuit;
                 view.session=options_.session;
             }
@@ -224,7 +230,7 @@ void Drive::activate(Key key) {
         case Key::ghost:
             if(view.paused && !view.sheet && view.session.racing()) view.session.pace();
             else if(options_.session.timed() || (view.paused && view.session.timed()))
-                view.ghostMode=options_.ghost=GhostMode((unsigned(options_.ghost)+1)%3);
+                view.ghostMode=options_.ghost=nextGhost(options_.ghost);
             break;
         case Key::up: case Key::down:
             if(view.sheet) review_.move(key==Key::up?-1:1);
@@ -270,8 +276,8 @@ void Drive::activate(Key key) {
             view.selected=options_.circuit;
             view.session=options_.session;
             view.selectedLight=options_.light;
-            input_.clear();
-            if(!view.paused) resetClock();
+            if(view.paused) pauseInput();
+            else {input_.clear();resetClock();}
             break;
         case Key::hud: view.hud=!view.hud;if(!view.hud) view.details=false;break;
         case Key::details:
@@ -298,11 +304,10 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     req.intervalMs=last_==Clock::time_point{} ? 0 : milliseconds(last_,now);
     last_=now;
     auto pressed=[this](Key k) {return input_.pressed(k) ? 1.f : 0.f;};
-    Controls input{std::max(pressed(Key::up),pad.throttle),std::max(pressed(Key::down),pad.brake),
+    Controls input{pad.throttle,pad.brake,
         std::clamp(pad.steer,-1.f,1.f),
         pressed(Key::reverse)>0 || pad.reverse,pressed(Key::handbrake)>0 || pad.handbrake};
-    int keys=int(input_.pressed(Key::right))-int(input_.pressed(Key::left));
-    simulation_->controls(input,req.paused,reset_,options_.ghost,keys);
+    simulation_->controls(input,req.paused,reset_,options_.ghost);
     reset_=false;
     auto snapshot=simulation_->read(req.sheet && review_.completed,req.session.racing()?&traffic_:nullptr);
     if(req.sheet) {
@@ -318,8 +323,7 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     req.traffic=req.race.active()?&traffic_:nullptr;
     if(req.race.complete() && !req.paused && !options_.frames) {
         req.paused=true;
-        simulation_->controls({},true);
-        input_.clear();
+        pauseInput();
     }
     req.time=float(snapshot.elapsed);
     req.steps=snapshot.steps;
@@ -413,7 +417,7 @@ bool Drive::finish() {
             log[0].lap==2 && log[0].hasGhost &&
             log[16].paused && log[16].lap==2 && log[17].lap==1 && log[18].lap==2 &&
             log[21].camera==unsigned(Camera::trackside) && log[21].paused &&
-            log[42].simTime>log[21].simTime && log[43].ghostMode==unsigned(GhostMode::best) &&
+            log[42].simTime>log[21].simTime && log[43].ghostMode==unsigned(GhostMode::previous) &&
             !log[53].hasGhost && log[61].hasGhost &&
             log[70].camera==unsigned(Camera::chase) && log[84].camera==unsigned(Camera::cabin) &&
             !log[106].motion && log[116].simTime!=log[106].simTime &&
@@ -427,19 +431,23 @@ bool Drive::finish() {
     }
     if(options_.smoke) {
         unsigned cameras=0,scales=0,paused=0;
-        bool turn=false,brake=false,reverse=false;
+        bool tap=false,turn=false,overlap=false,brake=false,reverse=false;
         for(const auto& row:data.log) {
             cameras|=1u<<row.camera;
             float ratio=float(row.width)/row.outputWidth;
             scales|=ratio<.72f?1u:ratio<.9f?2u:4u;
             paused+=row.paused;
-            turn|=row.steer>.01f;
+            if(row.presentTime>0) {
+                tap|=row.id>=7 && row.id<47 && row.steer<-.001f;
+                turn|=row.id>=48 && row.id<=56 && row.steer>.01f;
+                overlap|=row.id>56 && row.id<=65 && row.steer<-.01f;
+            }
             brake|=row.brake>.2f;
             reverse|=row.gear==-1 && row.kmh>1;
         }
-        bool controls=cameras==31 && scales==7 && paused==1 && turn && brake && reverse;
-        std::printf("AppKit | camera mask=%u scales=%u paused=%u turn=%d brake=%d reverse=%d | %s\n",
-                    cameras,scales,paused,turn,brake,reverse,controls?"PASS":"FAIL");
+        bool controls=cameras==31 && scales==7 && paused==1 && tap && turn && overlap && brake && reverse;
+        std::printf("AppKit | camera mask=%u scales=%u paused=%u tap=%d turn=%d overlap=%d brake=%d reverse=%d | %s\n",
+                    cameras,scales,paused,tap,turn,overlap,brake,reverse,controls?"PASS":"FAIL");
         ok=ok && controls && maxKmh_>2 && snapshot.ticks>60 && audioReady_ && audio_.callbacks()>0;
     }
     std::fflush(stdout);

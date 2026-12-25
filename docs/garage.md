@@ -10,11 +10,11 @@ Drag across the car to inspect it. Use the arrows to change models. The [vehicle
 
 | Model | Engine | Peak power | Peak torque | Mass | 0–100 km/h | Braking distance | Bahía Clara | Mount Panorama | Spa-Francorchamps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cala R4 | Inline four | 145 kW | 236 Nm | 1,190 kg | 6.193 s | 39.29 m | 1:21.653 | 3:32.405 | 4:00.550 |
-| Bruma S6 | V6 | 296 kW | 437 Nm | 1,325 kg | 4.272 s | 36.34 m | 1:18.000 | 3:17.903 | 3:43.654 |
-| Filo V8 | V8 | 456 kW | 623 Nm | 1,280 kg | 3.508 s | 31.64 m | 1:16.631 | 3:10.937 | 3:36.895 |
+| Cala R4 | Inline four | 145 kW | 236 Nm | 1,190 kg | 6.202 s | 39.63 m | 1:21.645 | 3:32.377 | 4:00.546 |
+| Bruma S6 | V6 | 296 kW | 437 Nm | 1,325 kg | 4.307 s | 36.66 m | 1:18.008 | 3:18.011 | 3:43.759 |
+| Filo V8 | V8 | 456 kW | 623 Nm | 1,280 kg | 3.557 s | 32.00 m | 1:16.690 | 3:11.214 | 3:37.103 |
 
-These are **in-simulation measurements** from the 0.4 development build. Run `build/release/fleet_tests assets` and [the Spa test](../tests/spa_tests.cpp) with `build/release/spa_tests assets` after building. The [test](../tests/fleet_tests.cpp) applies full throttle from rest on the Bahía Clara grid, interpolates the crossing of 100 km/h and measures stopping distance from the next simulation tick under full braking. Lap times use the same deterministic driving controller from the standard grid at 240 Hz. They describe that controller and setup. They do not predict real cars, human lap records or GPU performance.
+These are **in-simulation measurements** from the 0.5 development build. Run `build/release/fleet_tests assets` and [the Spa test](../tests/spa_tests.cpp) with `build/release/spa_tests assets` after building. The [test](../tests/fleet_tests.cpp) applies full throttle from rest on the Bahía Clara grid, interpolates the crossing of 100 km/h and measures stopping distance from the next simulation tick under full braking. Lap times use the same deterministic driving controller from the standard grid at 240 Hz. They describe that controller and setup. They do not predict real cars, human lap records or GPU performance.
 
 ## Garage controls
 
@@ -46,7 +46,7 @@ On Mac, type a name and press Enter. A name accepts up to 16 characters, includi
 
 **Tiempos** lists completed valid laps for the active driver, car and circuit, newest first. Switch car or circuit to inspect another combination. The table shows local date and time, the lap, three sectors and the gap to the personal record. Open a lap to see the corner times, including all 23 turns at Mount Panorama, 19 at Spa-Francorchamps and eight at Bahía Clara. An orange edge shows the selected row. Teal marks personal bests. **Empate** means the displayed lap time matches the record to a millisecond. Full-precision crossing times determine which recording the game retains.
 
-The default cyan ghost follows the previous valid lap of the live session. Select **Mejor personal** to race the fastest saved recording from the first crossing of the line. Historical lap entries keep split times. Only the best trajectory persists between sessions. See [the timing guide](time-trial.md) for turn replay, validity and comparison clocks.
+**Mejor personal** is the default. At the first timed crossing the cyan ghost starts the fastest valid lap saved for the current driver, car and circuit on this device. A faster finish replaces it immediately for the next lap. An exact tie, a slower time or an invalid lap keeps the record intact. Choose **Vuelta anterior** to chase the last valid lap of the current session. Historical lap entries keep split times. Only the best trajectory persists between sessions. See [the timing guide](time-trial.md) for turn replay, validity and comparison clocks.
 
 ## Local storage and migration
 

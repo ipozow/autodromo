@@ -1,4 +1,5 @@
 #include "Race.hpp"
+#include "Tire.hpp"
 #include <numeric>
 #include <stdexcept>
 
@@ -7,11 +8,12 @@ namespace {
 constexpr std::array<unsigned,fieldSize> slots{3,0,1,2,4,5};
 constexpr unsigned decisionStride=FixedClock::hz/30;
 constexpr int trailStride=FixedClock::hz/TireTrail::hz;
-static_assert(FixedClock::hz%TireTrail::hz==0);
+static_assert(FixedClock::hz%TireTrail::hz==0 && FixedClock::hz%30==0);
+float lookAhead(float u) {return std::min(3.42f+.765f*u,5.84f+.58f*u);}
 }
 
-Race::Race(const Track& t,Vehicle& player,SessionConfig rules):track_(t),rules_(rules) {
-    if(!rules.racing() || rules.level>2 || (rules.laps!=1 && rules.laps!=3 && rules.laps!=5))
+Race::Race(const Track& t,Vehicle& player,SessionConfig rules):track_(t),rules_(rules),line_(t) {
+    if(!rules.racing() || rules.level>=driverSkills.size() || (rules.laps!=1 && rules.laps!=3 && rules.laps!=5))
         throw std::invalid_argument("Configuración de carrera no válida");
     crossings_.resize(1+size_t(t.length()*rules.laps/intervalSpacing));
     auto grid=startingGrid(t.id());
@@ -28,7 +30,7 @@ Race::Race(const Track& t,Vehicle& player,SessionConfig rules):track_(t),rules_(
         auto d=grid.station(slots[i]),x=grid.offset(slots[i]);
         auto model=cars_[i]->model();
         entries_[i].model=model;
-        if(limits_[unsigned(model)].empty()) buildPace(model);
+        if(limits_[unsigned(model)].empty()) limits_[unsigned(model)]=line_.speeds(model,driverSkills[rules_.level]);
         cars_[i]->reset(d,x);
         entries_[i].station=cars_[i]->contact().road.distance;
         entries_[i].progress=d;
@@ -37,163 +39,136 @@ Race::Race(const Track& t,Vehicle& player,SessionConfig rules):track_(t),rules_(
     for(unsigned i=1;i<fieldSize;++i) plan(i);
 }
 
-void Race::buildPace(Car model) {
-    // A backward braking envelope in squared speed. Run through the seam twice
-    // so that the first bend can constrain the end of the previous lap.
-    auto road=track_.stations();
-    int count=int(road.size());
-    auto& limits=limits_[unsigned(model)];
-    limits.resize(count);
-    auto& data=spec(model);
-    float grip=std::sqrt(data.grip);
-    for(int i=0;i<count;++i) {
-        float k=std::abs(road[i].curvature);
-        float crest=std::min(0.f,road[i].verticalCurve);
-        limits[i]=std::min(square(track_.elevated()?76.f:50.f),
-            6.75f*grip/std::max(.0001f,k-.75f*crest));
-    }
-    for(int i=count*2-1;i>=0;--i) {
-        int at=i%count,next=(i+1)%count;
-        float delta=11.6f*grip*track_.spacing()+19.6133f*(road[next].height-road[at].height);
-        limits[at]=std::min(limits[at],limits[next]+delta);
-    }
-    for(auto& limit:limits) limit=std::sqrt(std::max(20.f,limit));
-}
-
 void Race::plan(unsigned id) {
     auto& d=drivers_[id];
     auto& self=*cars_[id];
     auto& here=self.contact();
     float s=here.road.distance,u=std::max(0.f,self.state().speed),x=here.offset;
     const auto& limits=limits_[unsigned(self.model())];
-    auto limit=[&](float ahead) {
-        return limits[unsigned(here.segment+int(ahead/track_.spacing()))%limits.size()];
-    };
-    float ahead=std::clamp(5.2f+u*.22f,7.f,17.f);
-    float speed=std::min({limit(0),limit(ahead*.5f),limit(ahead)});
-    float factor=std::array{.843f,.977f,1.075f}[rules_.level]*entrants[id].pace;
-    speed*=factor;
-    float reach=6.3f+u*.61f;
+    auto limit=[&](float ahead) {return line_.at(limits,s+ahead);};
+    float ahead=std::clamp(3.50f+u*.211f,3.5f,14.7f);
+    auto v0=limit(0),v1=limit(ahead),v2=limit(.5f*ahead);
+    float factor=std::lerp(1.f,entrants[id].pace,.83f);
+    float speed=std::min({v0.free,v1.free,v2.free})*factor;
+    float traffic=std::min({v0.traffic,v1.traffic,v2.traffic})*factor;
+    float reach=lookAhead(u);
     auto target=track_.at(s+reach),following=track_.at(s+reach*2);
-    const float width=std::min({here.road.width,target.width,following.width});
-    const float room=std::min(ticks_<FixedClock::hz*2?3.45f:2.93f,width-1.84f);
-    const float bend=std::max({std::abs(here.road.curvature),std::abs(target.curvature),std::abs(following.curvature)});
-    float desired=.49f*std::tanh(68.f*(target.curvature-.62f*following.curvature))+
-                  .34f*std::sin(.006f*s+float(id)*2.42f);
-    if(ticks_<FixedClock::hz*2) desired=startingGrid(track_.id()).offset(slots[id]);
-    d.maxThrottle=std::array{.73f,.94f,1.f}[rules_.level];
-    if(entries_[id].finish) {
-        // Finishers clear the line and continue on a cool-down lap.
-        speed=std::min(speed,36.f);
-        desired=1.5f;
-    }
-    struct Target {float gap{},x{},speed{},drift{};};
-    std::array<Target,rivals> others{};
+    float width=std::min({here.road.width,target.width,following.width});
+    float room=std::min(3.78f,width-2.38f);
+    bool start=ticks_<FixedClock::hz*2;
+    bool finished=entries_[id].finish && ticks_*FixedClock::period>entries_[id].finish+2;
+    float desired=start?startingGrid(track_.id()).offset(slots[id]):line_.at(s+reach).offset;
+    if(finished) speed=std::min(speed,35.f);
+
+    std::array<Rival,rivals> others;
     unsigned count=0;
+    auto velocity=[](const Vehicle& v) {
+        auto& p=v.state();
+        auto axis=direction(p.heading);
+        V2 travel=axis*p.speed+rightOf(axis)*p.lateral;
+        auto tangent=v.contact().road.forward;
+        return V2{simd_dot(travel,tangent),simd_dot(travel,rightOf(tangent))};
+    };
     for(unsigned j=0;j<fieldSize;++j) {
         if(j==id) continue;
-        auto& vehicle=*cars_[j];
-        float gap=std::remainder(vehicle.contact().road.distance-s,track_.length());
-        if(gap < -24 || gap>112) continue;
-        auto& p=vehicle.state();
-        V2 velocity=direction(p.heading)*p.speed+rightOf(direction(p.heading))*p.lateral;
-        auto tangent=vehicle.contact().road.forward;
-        others[count++]={gap,vehicle.contact().offset,simd_dot(velocity,tangent),
-                         simd_dot(velocity,rightOf(tangent))};
-    }
-    // Rank a small set of feasible lanes by progress, lateral travel and
-    // predicted clearance. Keep a chosen passing side while alongside.
-    float best=1e6f,choice=desired;
-    for(float lane:{desired,-room,room,-.54f*room,.54f*room,0.f}) {
-        float cost=.73f*std::abs(lane-desired)+.48f*std::abs(lane-x);
-        if(d.commit && lane*d.side<.6f) cost+=7.5f;
-        if(bend>.032f) cost+=.55f*std::abs(lane);
-        for(unsigned j=0;j<count;++j) {
-            auto t=others[j];
-            float distance=std::abs(lane-t.x);
-            float closure=u-t.speed;
-            float approach=std::max(0.f,t.gap-std::clamp(closure*1.15f,-12.f,42.f));
-            if(t.gap>=-5.f && distance<2.77f && (t.gap<10.f || closure>.15f || t.speed<3.f)) {
-                cost+=(3.1f-distance)*std::max(0.f,1-approach/32.f)*9.f;
-                if(std::abs(t.gap)<6.f) cost+=(3.1f-distance)*70;
-            }
-            if(t.gap>-7 && t.gap<5.1f && (x-t.x)*(lane-t.x)<0) cost+=100.f;
-            if(t.gap<0 && t.gap>-.82f*std::max(-closure,0.f)-6.f && distance<2.6f)
-                cost+=18.f;
+        auto& v=*cars_[j];
+        float gap=std::remainder(v.contact().road.distance-s,track_.length());
+        if(gap < -38 || gap>std::max(115.f,3*u)) continue;
+        auto travel=velocity(v);
+        // A driver already in the braking zone will be slower than a
+        // follower on the straight, even when both follow the same pace.
+        // Compare at the same station before committing to a different line.
+        float local=limit(gap+ahead).free*factor;
+        float closing=std::min(u,local+1.f)-travel.x;
+        V2 axis=direction(v.state().heading);
+        auto tangent=v.contact().road.forward;
+        float widthAcross=Vehicle::halfWidth*std::abs(simd_dot(axis,tangent))+
+                          Vehicle::halfLength*std::abs(simd_dot(axis,rightOf(tangent)));
+        auto& rival=others[count++];
+        rival={j,gap,v.contact().offset,travel.x,travel.y,closing,std::max(0.f,widthAcross-1.14f)};
+        // An overlapping rival might stay near the centre instead of
+        // sharing the road equally. Yield some of our normal kerb buffer
+        // only while squeezed, leaving clearance to the road edge.
+        if(!start && std::abs(gap)<5.8f && std::abs(x-rival.offset)>1.f) {
+            float side=x>rival.offset?1.f:-1.f;
+            float need=side*rival.offset+2.52f+rival.extraWidth;
+            room=std::max(room,std::min(need,width-1.57f));
         }
-        if(cost<best) {choice=lane;best=cost;}
     }
-    // On a short staggered grid the driver at the back only has
-    // 6.5 m of free road to get around a stalled car. Aim beyond its
-    // flank to allow for steering rate and the low-speed turning circle.
-    // If already on a clear line, do not converge on the same opening.
-    float obstacle=17;
-    for(unsigned j=0;j<count;++j) {
-        auto t=others[j];
-        if(t.gap<=0 || t.gap>=obstacle || t.speed>=1.5f || u>=10 || std::abs(t.x-x)>2.64f) continue;
-        float sign=std::abs(t.x)>1.f?(t.x>0?-1:1):(choice<t.x?-1:1);
-        choice=std::clamp(t.x+sign*4.92f,-room,room);
-        obstacle=t.gap;
+    auto motion=velocity(self);
+    float turn=0;
+    for(float delay:{.84f,1.52f,2.24f,3.f}) {
+        float curve=line_.at(s+8+u*delay).bend;
+        if(std::abs(curve)>std::abs(turn)) turn=curve;
+        if(std::abs(turn)*square(u)>8) break;
     }
-    // Hold our half of the road while door to door. A pure pursuit
-    // target pulls both cars toward the apex in a decreasing-radius
-    // corner. Reserve space for the other driver's actual lateral motion
-    // and ease off to leave enough tyre grip for the change of line.
-    float low=-room,high=room;
-    for(unsigned j=0;j<count;++j) {
-        auto t=others[j];
-        if(u<6 || t.speed<5 || t.gap < -7.2f || t.gap>7.8f || std::abs(t.x-x)<.92f) continue;
-        float predicted=t.x+std::clamp(t.drift*.55f,-1.22f,1.22f);
-        if(t.x>x) high=std::min(high,std::max(-room,std::min(-1.34f,predicted-3.04f)));
-        else low=std::max(low,std::min(room,std::max(1.34f,predicted+3.04f)));
-        if(bend>.012f) speed=std::min(speed,limit(ahead)*factor*.936f);
-    }
-    choice=low<=high?std::clamp(choice,low,high):.5f*(low+high);
-    if(d.commit) --d.commit;
-    if(std::abs(choice)>room*.75f && (!d.commit || d.side*choice<0)) {
-        d.side=choice>0?1:-1;
-        d.commit=36;
-    }
-    float lateralStep=u<12.f?.24f:std::clamp(.105f-.0009f*u,.05f,.096f);
-    d.offset+=std::clamp(choice-d.offset,-lateralStep,lateralStep);
+    float aggression=std::clamp(driverSkills[rules_.level].aggression+(entrants[id].pace-1.f)*2.f,0.f,1.f);
+    Approach a{x,u,motion.y,desired,room,std::clamp(turn*square(u)/15.f,-1.f,1.f),aggression,
+               std::max(std::abs(here.road.curvature),std::abs(target.curvature)),
+               u<=v0.traffic*factor*1.025f+1.2f,start,finished};
+    auto choice=d.tactics.decide(a,{others.data(),count});
+    // Forecast where the current lateral velocity would take us while
+    // changing line. Reduce demand before reaching a kerb at full load.
+    float projected=x+.78f*motion.y;
+    float risk=saturate((std::abs(projected)-width+2.00f)/1.36f)*saturate((u-12)/10);
+    float deviation=std::abs(x-line_.at(s).offset);
+    float pressure=saturate(std::max(std::abs(choice.offset-desired),deviation-.72f)/2.f);
+    d.traffic=std::max({pressure,risk,d.traffic-.024f});
+    if(projected*choice.offset>0) choice.offset-=std::copysign(.62f*risk,projected);
+    float rate=std::lerp(6.2f,3.25f,d.traffic);
+    if(u<12) rate=7.2f;
+    if(u<6 && choice.action==Racecraft::Action::avoid) rate=22.f;
+    float delta=choice.offset-d.offset;
+    d.offset+=std::clamp(delta,-rate/30,rate/30);
     d.offset=std::clamp(d.offset,-room,room);
-    for(unsigned j=0;j<count;++j) {
-        auto t=others[j];
-        if(t.gap<.01f) continue;
-        float separation=std::abs(x-t.x);
-        if(t.speed<1.5f && separation>2.15f && std::abs(choice-t.x)>2.75f) continue;
-        if(separation>2.64f && std::abs(d.offset-t.x)>2.51f) continue;
-        if(separation>2.34f && (d.offset-t.x)*(x-t.x)>0 && std::abs(choice-t.x)>2.68f) continue;
-        // Leave enough braking distance to follow a slower car, including a
-        // stopped car. As soon as the lane clears, the speed cap goes away.
-        if(t.speed<1.5f && t.gap>5.15f && u<4 && std::abs(choice-t.x)>2.45f) {
-            speed=std::min(speed,3.6f);
-            continue;
-        }
-        float gap=std::max(0.f,t.gap-5.5f-.145f*u);
-        float braking=std::sqrt(square(std::max(0.f,t.speed))+12.8f*gap);
-        float followingSpeed=std::max(0.f,t.speed+.72f*(t.gap-6.1f-.17f*u));
-        speed=std::min({speed,braking,followingSpeed});
-        if(t.gap<5.7f && separation<2.16f) speed=std::min(speed,t.speed*.8f);
-    }
-    d.desiredSpeed=std::max(0.f,speed);
+    speed=std::lerp(speed,std::min(speed,traffic),d.traffic);
+    d.desiredSpeed=std::min(speed*(1-.073f*risk),choice.limit);
 }
 
 Controls Race::drive(unsigned id) {
     auto& v=*cars_[id];
     auto& d=drivers_[id];
-    if(ticks_<int(entrants[id].reaction*FixedClock::hz)) return {.brake=1};
+    auto& skill=driverSkills[rules_.level];
+    float delay=entrants[id].reaction*skill.reaction;
+    if(ticks_<int(delay*FixedClock::hz)) return {.brake=1};
     auto& p=v.state();
     float u=std::max(0.f,p.speed);
     auto& road=v.contact().road;
-    float lead=u<6.f?3.4f+u*1.16f:6.7f+u*.61f;
+    float lead=lookAhead(u);
     auto goal=track_.at(road.distance+lead);
     V2 rel=goal.at(d.offset)-p.position;
-    float k=2*simd_dot(rel,rightOf(direction(p.heading)))/std::max(1.f,simd_length_squared(rel));
+    float fast=saturate((u-9.f)/10);
+    const auto& car=spec(v.model());
+    auto path=line_.at(road.distance+.20f*u);
+    float curve=std::lerp(path.bend,road.curvature,d.traffic);
+    constexpr float g=9.80665f,base=Vehicle::front+Vehicle::rear;
+    constexpr float frontShare=Vehicle::rear/base;
+    // Predict axle loads per unit mass, including pitch transfer and the
+    // suspension's aero balance. Invert the rising branch of the tyre curve
+    // to aim along the expected velocity rather than the bonnet axis.
+    float aero=.6125f*car.downArea*square(u)/car.mass;
+    float normal=std::max(.65f*g,g+square(u)*std::min(.00035f,path.crest));
+    float transfer=car.cg/base*std::clamp(g*p.longitudinalG+.6125f*car.dragArea*square(u)/car.mass,-3.75f,3.6f);
+    float front=normal*frontShare+.42f*aero-transfer;
+    float back=normal+aero-front;
+    float demand=(square(u)*curve+g*road.bank)/(.956f*car.grip*Track::grip(Surface::asphalt));
+    float frontAngle=std::atanh(std::clamp(demand*frontShare/front,-.89f,.89f))/corneringStiffness(true);
+    float rearAngle=std::atanh(std::clamp(demand*(1-frontShare)/back,-.86f,.86f))/corneringStiffness(false);
+    float pathAngle=fast*(Vehicle::rear*curve-rearAngle);
+    float k=2*simd_dot(rel,rightOf(direction(p.heading+pathAngle)))/std::max(1.f,simd_length_squared(rel));
     float yawError=k*u-p.yawRate;
-    float steer=(std::atan((Vehicle::front+Vehicle::rear)*k)+.115f*yawError)/(.047f+.505f/(1+square(u/10.8f)));
+    float angle=std::atan(base*k)+.114f*yawError+fast*(frontAngle-rearAngle);
+    // Once the rear starts sliding, unwind the rack and release the pedals.
+    float rear=std::atan2(p.lateral-Vehicle::rear*p.yawRate,std::max(6.f,u));
+    float sliding=std::max(0.f,std::abs(rear)-.074f);
+    angle+=fast*std::copysign(2.4f*sliding,rear);
+    float steer=angle/Vehicle::steeringLock(p,angle);
     float error=d.desiredSpeed-u;
-    return {std::min(d.maxThrottle,saturate(error*.62f)),saturate(-error*.36f),std::clamp(steer,-1.f,1.f)};
+    float throttle=std::min(skill.throttle,saturate(error*.92f));
+    float brake=saturate(-error*.5f);
+    throttle*=1-fast*saturate((std::abs(rear)-.052f)*26.f);
+    brake*=1-fast*saturate(sliding*23.f);
+    return {throttle,brake,std::clamp(steer,-1.f,1.f)};
 }
 
 void Race::score(unsigned id) {
@@ -245,7 +220,9 @@ void Race::rejoin(unsigned id) {
         e.progress=candidate;
         drivers_[id].offset=0;
         drivers_[id].reverseMetres=0;
-        drivers_[id].stuck=drivers_[id].commit=0;
+        drivers_[id].stuck=0;
+        drivers_[id].traffic=0;
+        drivers_[id].tactics={};
         if(id) {trails_[id-1].clear();++recoveries_;plan(id);}
         return;
     }
@@ -264,8 +241,12 @@ void Race::step(Controls playerInput) {
         if((ticks_+i)%decisionStride==0) plan(i);
         drivers_[i].input=drive(i);
     }
-    cars_[0]->step(playerInput);
-    for(unsigned i=1;i<fieldSize;++i) cars_[i]->step(drivers_[i].input);
+    std::array<AeroWake,fieldSize> wakes{};
+    for(unsigned i=0;i<fieldSize;++i) for(unsigned j=0;j<fieldSize;++j) {
+        if(i!=j) wakes[i].include(cars_[i]->state(),cars_[j]->state());
+    }
+    for(unsigned i=0;i<fieldSize;++i)
+        cars_[i]->step(i?drivers_[i].input:playerInput,wakes[i]);
     for(unsigned i=0;i<fieldSize;++i) for(unsigned j=i+1;j<fieldSize;++j) {
         if(cars_[i]->resolveContact(*cars_[j])) ++contacts_;
     }

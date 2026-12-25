@@ -118,7 +118,7 @@ void garage(MTL::Device* gpu,Options config) {
         submit(game);
         CHECK(game.garage()->page==Page::lap);
         click(game,A::home);
-        click(game,A::ghost);
+        CHECK(game.garage()->ghost==GhostMode::best);
         click(game,A::start);
         submit(game);
         CHECK(game.view().trial.best==best && game.view().trial.storage==RecordStatus::saved);
@@ -201,10 +201,17 @@ void keyboard(MTL::Device* gpu,Options config) {
     auto& v=game.view();
     CHECK(game.panel()==Panel::driving && v.selected==Circuit::panorama);
     CHECK(v.trial.phase==TrialPhase::approach && v.session.timed() && v.autoReplay);
-    CHECK(v.ghostMode==GhostMode::previous && !v.trial.hasGhost);
+    CHECK(v.ghostMode==GhostMode::best && !v.trial.hasGhost);
     game.key(Key::replay,true);
     game.key(Key::replay,false);
     CHECK(game.panel()==Panel::driving);
+    // Two edges between submissions used to leave the wheel straight.
+    constexpr auto arrows=KeySource::arrows;
+    game.key(Key::right,true,arrows);
+    game.key(Key::right,false,arrows);
+    std::this_thread::sleep_for(35ms);
+    submit(game);
+    CHECK(v.pose.steer>.001f);
     game.key(Key::up,true);
     game.key(Key::left,true);
     auto until=Clock::now()+2s;
@@ -213,6 +220,17 @@ void keyboard(MTL::Device* gpu,Options config) {
         std::this_thread::sleep_for(10ms);
     } while((v.pose.speed<1 || v.pose.steer>-.02f) && Clock::now()<until);
     CHECK(v.pose.speed>=1 && v.pose.steer<-.02f);
+    // Last key wins, then releasing that arrow restores the held A key.
+    for(bool held:{true,false}) {
+        game.key(Key::right,held,arrows);
+        auto sign=held?1:-1;
+        until=Clock::now()+2s;
+        do {
+            std::this_thread::sleep_for(10ms);
+            submit(game);
+        } while(v.pose.steer*sign<.02f && Clock::now()<until);
+        CHECK(v.pose.steer*sign>=.02f);
+    }
     game.suspend();
     submit(game);
     auto pausedTime=v.time;
@@ -317,11 +335,11 @@ void review(MTL::Device* gpu,Options config) {
     press(Key::handbrake);
     CHECK(game.idle());
     press(Key::ghost);
-    CHECK(v.trial.mode==GhostMode::best && v.trial.hasGhost);
+    CHECK(v.trial.mode==GhostMode::previous && v.trial.hasGhost);
     press(Key::ghost);
     CHECK(v.trial.mode==GhostMode::hidden && !v.trial.hasGhost);
     press(Key::ghost);
-    CHECK(v.trial.mode==GhostMode::previous && v.trial.hasGhost);
+    CHECK(v.trial.mode==GhostMode::best && v.trial.hasGhost);
     press(Key::times);
     CHECK(game.panel()==Panel::times && v.trial.elapsed==time);
     press(Key::left);

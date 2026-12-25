@@ -5,6 +5,30 @@ using namespace std::chrono_literals;
 using namespace autodromo;
 int main() {
     Track track;
+    {
+        // Submit both edges before the first physics step. A presentation
+        // callback must never be necessary to deliver a direction change.
+        Simulation input(track,false,-40,true);
+        auto waitFor=[&](auto condition) {
+            auto stop=std::chrono::steady_clock::now()+2s;
+            while(!condition(input.read().pose)) {
+                CHECK(std::chrono::steady_clock::now()<stop);
+                std::this_thread::sleep_for(1ms);
+            }
+        };
+        input.keyboard({1});
+        input.keyboard({});
+        input.controls({},false);
+        waitFor([](const Pose& p){return p.steer>.001f;});
+        waitFor([](const Pose& p){return p.steer<.001f;});
+        input.keyboard({-1});
+        waitFor([](const Pose& p){return p.steer<-.03f;});
+        input.keyboard({1});
+        waitFor([](const Pose& p){return p.steer>.03f;});
+        input.controls({},true);
+        input.controls({},false);
+        waitFor([](const Pose& p){return std::abs(p.steer)<.001f;});
+    }
     Simulation simulation(track,false,-40,true);
     std::this_thread::sleep_for(40ms);
     CHECK(simulation.read().ticks==0);

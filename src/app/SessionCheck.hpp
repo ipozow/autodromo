@@ -44,7 +44,7 @@ struct SessionCheck {
                 direction(0,1);break;
             case 1: check(panel==Panel::replay && v.padHints);action(pad.buttonA);break;
             case 2: check(drive.idle());action(pad.buttonY);break;
-            case 3: check(drive.idle() && v.ghostMode==GhostMode::best);action(pad.buttonB);break;
+            case 3: check(drive.idle() && v.ghostMode==GhostMode::previous);action(pad.buttonB);break;
             case 4: check(panel==Panel::times && v.selectedTurn==14);direction(0,1);break;
             case 5: check(v.selectedTurn==13);action(pad.buttonX);break;
             case 6: check(v.trial.completed && v.trial.lap==1);action(pad.buttonB);break;

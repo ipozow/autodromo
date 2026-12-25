@@ -3,9 +3,10 @@
 #include "render/View.hpp"
 namespace autodromo {
 inline Sound driveSound(const Pose& pose,bool cabin,bool silent,Car model=Car::bruma) {
-    Sound sound{pose.rpm,pose.throttle,pose.speed,pose.slip,silent?0.f:.57f,cabin?1.f:0.f,pose.torqueCut?0.f:1.f};
+    float speed=pose.groundSpeed();
+    Sound sound{pose.rpm,pose.throttle,std::copysign(speed,pose.speed),pose.slip,silent?0.f:.57f,cabin?1.f:0.f,pose.torqueCut?0.f:1.f};
     sound.car=model;
-    float motion=std::min(1.f,std::hypot(pose.speed,pose.lateral)/31.f);
+    float motion=std::min(1.f,speed/31.f);
     for(int i=0;i<4;++i) {
         const auto& tire=pose.wheels[i];
         float load=2.f*motion*tire.load/spec(model).weight();

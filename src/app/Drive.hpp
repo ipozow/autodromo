@@ -10,7 +10,7 @@ namespace autodromo {
 class Drive {
 public:
     Drive(MTL::Device* device,const Options& opts);
-    void key(Key key,bool held);
+    void key(Key key,bool held,KeySource source=KeySource::standard);
     void button(Button button,bool down);
     void disconnect();
     const GarageView* garage() const {return garage_?&garage_->view():nullptr;}
@@ -66,6 +66,7 @@ private:
     void leaveGarage(Garage::Result result);
     GarageHit locate(float x,float y) const;
     void syncSession();
+    void pauseInput();
     void resetClock();
     ReviewPanel review_;
     std::shared_ptr<Presentation> presented_;

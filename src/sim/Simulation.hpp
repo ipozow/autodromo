@@ -1,5 +1,6 @@
 #pragma once
 #include "LapRun.hpp"
+#include "SteeringInput.hpp"
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -29,7 +30,8 @@ public:
     ~Simulation();
     Simulation(const Simulation&)=delete;
     Simulation& operator=(const Simulation&)=delete;
-    void controls(Controls state,bool paused,bool reset=false,GhostMode mode=GhostMode::previous,int steeringKeys=0);
+    void controls(Controls state,bool paused,bool reset=false,GhostMode mode=defaultGhost);
+    void keyboard(DrivingKeys keys);
     void flushRecords();
     Snapshot read(bool completed=false,RivalTrails* traffic=nullptr);
     std::optional<TurnReplay> review(bool completed,unsigned turn,double position,bool telemetry=false);
@@ -44,9 +46,11 @@ private:
     RaceView raceBefore_{},raceAfter_{};
     TrailSnapshot trail_;
     RivalTrails traffic_;
-    GhostMode mode_{GhostMode::previous};
+    GhostMode mode_{defaultGhost};
     Controls controls_{};
-    int steeringKeys_{};
+    DrivingKeys drivingKeys_{};
+    int pressedKey_{};
+    bool clearSteering_{};
     Pose previous_,current_;
     bool scripted_, stop_{},paused_{},reset_{},stepping_{};
     Timer::time_point boundary_;

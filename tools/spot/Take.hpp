@@ -62,13 +62,13 @@ inline void sample(std::vector<Take>& shots,const Track& track) {
             firstTick=engine.ticks;
         }
         if(s.replay()) {
-            auto review=engine.trial.review(GhostMode::previous,true,turn,s.time,true);
+            auto review=engine.trial.review(defaultGhost,true,turn,s.time,true);
             if(!review || !review->timing.hasGhost || review->timing.lap!=2 || s.time>=review->clip.duration)
                 throw std::runtime_error("No se pudo reconstruir la comparación de The Dipper");
             auto& clip=review->clip;
             auto ms=[](double seconds){return std::lround(1000*seconds);};
-            if(!clip.trace || ms(clip.turnTime)!=4868 || ms(clip.comparison)!=4721 ||
-               ms(clip.trace->apexGap)!=87 || ms(clip.turnTime-clip.comparison)!=147)
+            if(!clip.trace || ms(clip.turnTime)!=4868 || ms(clip.comparison)!=4722 ||
+               ms(clip.trace->apexGap)!=87 || ms(clip.turnTime-clip.comparison)!=146)
                 throw std::runtime_error("Han cambiado los parciales del montaje");
             f=turnView(f,*review,track,s.camera,false);
         } else {

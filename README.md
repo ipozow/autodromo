@@ -2,7 +2,7 @@
 
 [![macOS CI](https://github.com/ipozow/autodromo/actions/workflows/ci.yml/badge.svg)](https://github.com/ipozow/autodromo/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-A single-player driving simulator for Apple silicon Macs with an experimental native iPhone target. The 0.4 development build opens in a 3D garage. Choose a Cala R4, Bruma S6 or Filo V8, then race five AI drivers, practise or set a time at Spa-Francorchamps, Mount Panorama or Bahía Clara. Each local driver has a separate time-trial history and best ghost for every car and circuit.
+A single-player driving simulator for Apple silicon Macs with an experimental native iPhone target. The 0.5 development build opens in a 3D garage. Choose a Cala R4, Bruma S6 or Filo V8, then race five AI drivers, practise or set a time at Spa-Francorchamps, Mount Panorama or Bahía Clara. Each local driver has a separate time-trial history and best ghost for every car and circuit.
 
 ![A mixed grid on the Spa-Francorchamps start straight, rendered with Metal 4](docs/grid.png)
 
@@ -32,7 +32,7 @@ Use `./tools/iphone.sh build` on the same Mac with an iOS 26 or later SDK to pro
 
 ## Set up a race
 
-Open **Circuito** and select a track by its map and elevation profile. Choose **Sesión → Carrera**. Set **Distancia** to 1, 3 or 5 laps and **Dificultad** to Inicial, Sport or Experto. **Monomarca** puts everyone in your car. **Mixta** puts two of each model on the grid. Choose **Aceptar**, select your car with the arrows and press **A parrilla**. You start fourth. The race clock starts when the lights change. See the [racing guide](docs/racing.md) for controls and classification.
+Open **Circuito** and select a track by its map and elevation profile. Choose **Sesión → Carrera**. Set **Distancia** to 1, 3 or 5 laps and **Dificultad** to Inicial, Sport or Experto. **Monomarca** puts everyone in your car. **Mixta** puts two of each model on the grid. Choose **Aceptar**, select your car with the arrows and press **A parrilla**. You start fourth. The race clock starts when the lights change. See the [racing guide](docs/racing.md) for controls and classification and the [race pace tests](docs/racing.md#race-pace-in-05) for the differences between difficulties.
 
 ![Track selection with outlines and elevation profiles taken from the simulation](docs/circuits.png)
 
@@ -42,9 +42,13 @@ The interface is in Spanish. Open **Pilotos** to rename the first driver or add 
 
 Start 43 m before the line. Press **W** to accelerate and brake with **S** before the left turn at Hell Corner. The clock starts at the line. Finish a full lap without resetting the car.
 
-![The previous lap in cyan at The Esses, with a corner replay inset rendered by Metal 4](docs/mount-panorama.png)
+Use smooth steering at speed. If the front pushes wide, ease off and unwind a little to regain grip. If the rear steps out under power, ease the throttle, steer briefly into the slide and straighten as it settles. A hard turn at full throttle can overwhelm the rear tyres even without the handbrake.
 
-On lap two the cyan ghost follows the **previous valid lap** on its original clock. The main delta tells you how far ahead or behind you are at the same distance. The inset starts both cars at the entry to the last corner. A green negative number means you gained time there. Press **E** to replay that corner or **F** for the full timing sheet. In the sheet press **D**, **Space**, then **T** to inspect your biggest loss. **P** returns to the track.
+On Mac, tap **←** or **→** for small corrections. If the keys overlap, the most recently pressed direction wins. Release it to return to the other held direction. **A** and **D** work the same way. The [keyboard controller](docs/testing.md#mac-keyboard-recovery-in-051) eases digital throttle during wheelspin in a turn and helps the wheel settle after a slide. The stick and analog pedals keep their own response.
+
+![The personal best in cyan at The Esses, with a corner replay inset rendered by Metal 4](docs/mount-panorama.png)
+
+The cyan ghost follows your **fastest valid lap** for this driver, car and circuit. It starts at your first timed crossing if you have a saved record on this device. With a new combination, finish the first valid lap to set the reference. The main delta tells you how far ahead or behind you are at the same distance. The inset starts both cars at the entry to the last corner. A green negative number means you gained time there. Press **E** to replay that corner or **F** for the full timing sheet. In the sheet press **D**, **Space**, then **T** to inspect your biggest loss. **P** returns to the track.
 
 | Action | Keyboard | Extended gamepad |
 | --- | --- | --- |
@@ -61,7 +65,7 @@ On lap two the cyan ghost follows the **previous valid lap** on its original clo
 | Toggle HUD / mute | H / M | — |
 | Full screen / quit | Control + Command + F / Command + Q | — |
 
-**Tiempos** in the garage lists valid laps for the selected driver, circuit and car. Open a lap to inspect its sectors and individual corners. Select **Mejor personal** in **Garaje** to compare against a saved ghost. See [driver controls, lap history and migration](docs/garage.md).
+**Tiempos** in the garage lists valid laps for the selected driver, circuit and car. Open a lap to inspect its sectors and individual corners. **Mejor personal** is the default. Press **G** to switch to **Vuelta anterior** or hide the ghost. See [driver controls, lap history and migration](docs/garage.md).
 
 While paused, use **Tab** or the arrow keys to choose the track, **L** to cycle through time trial, race and practice, and **K** to choose daylight, afternoon or sunset. **Enter** starts a new session. **P** keeps the current one. Losing focus pauses and mutes the game.
 
@@ -71,8 +75,8 @@ Native resolution is the default. **1** and **2** request 67% or 80% per axis wi
 
 | Area | Current implementation | Limits |
 | --- | --- | --- |
-| Simulation | [C++23 dynamics](src/sim) at 240 Hz, four unsprung masses, springs, dampers, anti-roll bars, combined tire forces, Ackermann steering, transmission, drag and downforce | Road-relative chassis, simplified collisions and uncalibrated tires |
-| Race | [Vehicle-based AI](src/sim/Race.cpp), contact, reaction time, shared timing points and local results | Five opponents, standing starts and fixed race lengths |
+| Simulation | [C++23 dynamics](src/sim) at 240 Hz, four unsprung masses, springs, dampers, anti-roll bars, combined tire slip, load sensitivity, Ackermann steering, transmission, drag and downforce | Road-relative chassis, simplified collisions and uncalibrated tires |
+| Race | [Racing lines](src/sim/RacingLine.cpp), [passing and defence](src/sim/Racecraft.cpp), slipstream, contact, shared timing points and local results | Five opponents, standing starts and fixed race lengths |
 | Time trial | 120 Hz recordings, sector and corner splits, synced replays and [local SQLite history](src/sim/Records.cpp) | One persistent best trajectory per driver, car and circuit |
 | Scene | [Track geometry](src/world), three original procedural coupes, articulated driver, terrain, vegetation and three HDR skies | Approximate road survey, interpreted buildings, fixed light per session |
 | Graphics | [Metal 4](src/render), [MSL](shaders/Race.metal), GPU visibility, clear coat, local reflections, diffuse irradiance, shadows, MSAA, motion vectors and spatial upscaling | Raster pipeline, SDR output, manual scale |

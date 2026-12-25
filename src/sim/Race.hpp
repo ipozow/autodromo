@@ -1,5 +1,7 @@
 #pragma once
 #include "TireTrail.hpp"
+#include "RacingLine.hpp"
+#include "Racecraft.hpp"
 #include <cstdint>
 
 namespace autodromo {
@@ -85,9 +87,9 @@ public:
 private:
     struct Driver {
         Controls input{};
-        float offset{},desiredSpeed{},maxThrottle{1};
-        int side{};
-        unsigned stuck{},commit{};
+        float offset{},desiredSpeed{},traffic{};
+        Racecraft tactics;
+        unsigned stuck{};
         double lineTime{};
         float reverseMetres{};
     };
@@ -95,7 +97,8 @@ private:
     SessionConfig rules_;
     std::vector<Vehicle> bots_;
     std::vector<TireTrail> trails_{rivals};
-    std::array<std::vector<float>,cars.size()> limits_;
+    RacingLine line_;
+    std::array<std::vector<RacingLine::Pace>,cars.size()> limits_;
     static constexpr float intervalSpacing=10;
     std::vector<std::array<float,fieldSize>> crossings_;
     std::array<Vehicle*,fieldSize> cars_{};
@@ -103,7 +106,6 @@ private:
     std::array<Driver,fieldSize> drivers_{};
     int ticks_{-startTicks};
     unsigned contacts_{},recoveries_{};
-    void buildPace(Car);
     void plan(unsigned id);
     Controls drive(unsigned id);
     void score(unsigned id);

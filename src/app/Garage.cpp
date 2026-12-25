@@ -224,7 +224,7 @@ Garage::Result Garage::choose(GarageHit hit) {
         case difficulty: m.session.pace(hit.index? -1:1);break;
         case lineup: if(m.session.racing()) m.session.mixed=!m.session.mixed;break;
         case done: m.page=GaragePage::cars;break;
-        case ghost: if(m.session.timed()) m.ghost=GhostMode((unsigned(m.ghost)+1)%3);break;
+        case ghost: if(m.session.timed()) m.ghost=nextGhost(m.ghost);break;
         case light: m.light=Light((unsigned(m.light)+1)%3);break;
         case driver:
             if(db_ && m.firstDriver+hit.index<m.profiles.size()) select(m.profiles[m.firstDriver+hit.index].driver);

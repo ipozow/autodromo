@@ -24,8 +24,8 @@ inline void hookTitle(Art& g,bool wide,int i) {
     wordmark(g,cx,y-271,340);
     // A second, converging silhouette echoes the paired cars on the track.
     if(slip>0)
-        g.type("0.147",numeric,cx-54+slip*18,y,306,aqua.alpha(.39*slip),.5,-6,.19,625);
-    g.type("0.147",numeric,cx-54,y,306,white,.5,-6,.19,625);
+        g.type("0.146",numeric,cx-54+slip*18,y,306,aqua.alpha(.39*slip),.5,-6,.19,625);
+    g.type("0.146",numeric,cx-54,y,306,white,.5,-6,.19,625);
     g.type("s",heavy,cx+299,y,185,aqua,.5,0,0,100);
     g.type("LOST IN ONE CORNER",bold,cx,y+82,45,white,.5,4.2);
     g.bar(cx-65-50*slip,y+124,130,7,3,flame);
@@ -78,7 +78,7 @@ inline void lapTitle(Art& g,bool wide,int i) {
     g.offset(-78*(1-t),-25*(1-out));
     g.bar(x+8,y-144,69,9,4,aqua);
     g.type("LAP 02    /    TIME TRIAL",bold,x+106,y-126,35,aqua,0,3.);
-    g.type("RACE YOUR LAST LAP",title,x,y,wide?123:118,white,0,-1,0,875);
+    g.type("RACE YOUR BEST LAP",title,x,y,wide?123:118,white,0,-1,0,875);
     g.restore();
 }
 inline void comparison(Art& g,bool wide,int i,const Take& s) {

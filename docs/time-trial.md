@@ -4,17 +4,17 @@ Choose Mount Panorama, Bahía Clara or Spa-Francorchamps from the [garage](garag
 
 ## Three clocks
 
-1. **Lap time.** Cross the line to start recording. On lap two the cyan ghost follows the previous valid recording at equal elapsed time. It can be ahead, behind or outside the view. Orange marks your position on the map. The cyan marker follows the reference. Use the cockpit mirror, the automatic exterior rear view or hold **V**. The ghost fades near your silhouette and has no physical contact or sound.
+1. **Lap time.** Cross the line to start recording. The cyan ghost follows your fastest valid recording at equal elapsed time, including a record from an earlier session. It can be ahead, behind or outside the view. Orange marks your position on the map. The cyan marker follows the reference. Use the cockpit mirror, the automatic exterior rear view or hold **V**. The ghost fades near your silhouette and has no physical contact or sound.
 2. **Distance delta.** The main clock compares the first time both cars reached the same position. Green negative values mean time gained. Orange positive values mean time lost. A ghost can finish and disappear while its timing data remains available.
 3. **Corner time.** The right panel compares just the last completed corner. Each recording starts at its own crossing of the corner entry. The live inset plays up to 3.25 seconds around the apex at normal speed. Driving continues. **I** toggles the inset. Rear view, telemetry and pause hide it.
 
 ![Cockpit at The Esses with the replay above the windshield](cabina-contrarreloj.png)
 
-Here the driver took 3.630 s through turn 12 against 3.692 s previously. That gained 62 ms in the corner, while the car was still 825 ms behind for the lap.
+In this example the driver took 3.629 s through turn 12. The personal best took 3.691 s through the same gates. The driver gained 62 ms in that corner and was still 818 ms behind for the lap.
 
-**G** cycles previous lap, personal best and hidden. Hiding the car keeps comparison against the previous lap. Selecting a saved best allows comparison from the first crossing in a later session. With no record the first run has no ghost.
+**G** cycles **Mejor personal** (default), **Vuelta anterior** and **Oculto**. The first mode looks up the saved record for the selected local profile, car and circuit. Its ghost and split times are available on lap one after a restart. With no saved record, finish a valid lap to set one. A faster finish becomes the next reference. The other two modes compare against the last valid lap in this session, with the car hidden in **Oculto**.
 
-**H** hides the HUD. The cockpit timer still shows lap, sector, time and delta. For keyboard corrections the first 125 ms of steering are gentle, then the available angle grows to full input at 625 ms. Reversing direction restarts the ramp. The stick is analog. Reverse brakes the car if it is still moving forward.
+**H** hides the HUD. The cockpit timer still shows lap, sector, time and delta. At speed the first 125 ms of ordinary keyboard steering are gentle, then the available angle grows to full input at 625 ms. If you press the opposite key during a slide, the rack crosses centre faster. When two keys overlap, the newest direction takes priority. The stick is analog. Reverse brakes the car if it is still moving forward.
 
 ## Review a braking zone
 
@@ -27,13 +27,13 @@ Here the driver took 3.630 s through turn 12 against 3.692 s previously. That ga
 
 ## Example at The Dipper
 
-![Second lap timing sheet with the largest loss selected](tiempos-sector.png)
+![Second lap timing sheet identifying the largest loss in turn 14](tiempos-sector.png)
 
-The [reference run](../tests/fixtures/panorama/parciales.csv) took 3:17.903 and 3:18.917. The second lap lost 1,014 ms, including 919 ms in sector one. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
+The [scripted drive](testing.md#captures-and-preview) took 3:18.011 and 3:19.019. The second lap lost 1,008 ms, including 913 ms in sector one. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
 
 ![Track plan and speed comparison for turn 14](analisis-dipper.png)
 
-The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 60 ms by the exit. These add to 147 ms. The 96 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
+The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 59 ms by the exit. These add to 146 ms. The 96 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
 
 ## Extended gamepad
 
