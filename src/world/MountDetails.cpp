@@ -1,8 +1,9 @@
 #include "BathurstLand.hpp"
+#include "Foliage.hpp"
 
 namespace autodromo::landscape {
 // Plants are three intersecting sprays with independent inclination. Their
-// alpha masks and animation share the last row of the eucalypt atlas.
+// alpha masks and animation share the last row of the foliage atlas.
 void shrub(Builder& m,V3 foot,float height,float spread,Random& rng) {
     constexpr U32 colours[]={0x66713F,0x5C693F,0x3F5238,0x7F804B,0x7C7846,0x505E39};
     auto tint=colours[int(rng()*std::size(colours))];
@@ -12,9 +13,10 @@ void shrub(Builder& m,V3 foot,float height,float spread,Random& rng) {
         auto normal=V3{std::sin(angle),0,std::cos(angle)};
         auto span=V3{normal.z,0,-normal.x}*spread*(.86f+.41f*rng());
         auto top=foot+up*height*(.84f+.29f*rng())+normal*(spread*.59f);
-        float cell=.25f*int(4*rng());
+        float variation=rng();
+        auto uv=Foliage::spray(variation<.72f?Spray::scrub:Spray::oak,(j&1)!=0);
         m.quad(foot-span,foot+span,top+span,top-span,{Bough,tint},unit(normal+up*.55f),
-               {cell+.001f,.999f},{cell+.249f,.667f});
+               uv.root,uv.tip);
     }
 }
 
@@ -182,9 +184,9 @@ void district(SectorBuilder& m,const Ground& field) {
                 auto a=xz(point,y-.17f);
                 auto radius=p.axes.forward*1.87f;
                 float h=1.56f+.46f*rng();
-                float tile=.25f*int(4*rng());
+                auto uv=Foliage::spray(Spray::scrub,rng()<.5f);
                 m.quad(a-radius,a+radius,a+radius+up*h,a-radius+up*h,{Bough,0x5D6738},
-                       unit(p.axes.right+up*.84f),{tile+.001f,.999f},{tile+.249f,.667f});
+                       unit(p.axes.right+up*.84f),uv.root,uv.tip);
                 if(k%5==2) p.axes.box(m,a+up*.58f,.116f,1.96f,.104f,wood);
             }
         }
@@ -290,28 +292,40 @@ void verges(SectorBuilder& m,const Ground& field) {
         }
         m.finish(0,287.f);
     }
-    // Fine seed heads along the beam rail. They follow the same
-    // cross slope as the apron. Small geometry is limited to nearby batches.
+    // Alternating tufts lean along the rail, with a few slender stalks
+    // crossing in front to give the short grass depth at wheel height.
     for(auto [a,b,side]:{Verge{485,1289,-1},Verge{4225,4998,1}}) {
-        constexpr U32 shades[]={0x796934,0x927E46,0x7B713B,0x6B5C2B,0x908148};
-        for(float d=a;d<b;d+=.208f) {
+        constexpr U32 shades[]={0x706437,0x867345,0x796D41,0x605A33,0x85764B};
+        float group=a;
+        for(float d=a;d<b;d+=.34f+.28f*rng()) {
             auto st=field.track.at(d);
-            auto dir=xz(st.forward);
-            float x=.09f+rng()*1.58f;
-            V3 foot=st.world(side*(st.boundary(side)-x),-.048f);
-            float cluster=.19f+.58f*rng();
-            for(int i=0;i<5;++i) {
+            float strip=st.boundary(side)-st.width-2.2f;
+            if(strip<.72f) continue;
+            float margin=.36f+rng()*std::min(1.29f,strip-.72f);
+            float x=side*(st.boundary(side)-margin);
+            V3 foot=st.world(x,Track::elevation(x,st.width)-.026f);
+            auto dir=xz(st.forward,st.grade);
+            auto across=xz(rightOf(st.forward),st.bank);
+            float wave=.5f+.5f*std::sin(.61f*d)*std::sin(.17f*d);
+            float height=.092f+wave*(.095f+.175f*rng());
+            auto span=(dir+across*(rng()-.5f)*1.49f)*(.23f+.18f*rng());
+            auto rise=up*height+dir*(.082f*rng());
+            auto uv=Foliage::spray(Spray::grass,rng()<.5f);
+            auto normal=unit(up*.76f-side*across);
+            m.quad(foot-span,foot+span,foot+span+rise,foot-span+rise,
+                   {Bough,shades[int(5*rng())]},normal,uv.root,uv.tip);
+            for(int i=0;i<2;++i) {
                 float tilt=rng()-.3f;
-                auto root=foot+dir*(rng()-.5f)*.22f;
-                auto tip=root+dir*tilt*.24f+up*cluster*(.12f+.32f*rng());
-                auto stroke=(dir+xz(rightOf(st.forward))*.48f)*(.011f+.015f*rng());
+                auto root=foot+span*(2*rng()-1);
+                auto tip=root+dir*tilt*.22f+up*height*(.59f+.49f*rng());
+                auto stroke=(dir+across*.48f)*(.008f+.011f*rng());
                 auto material=SurfaceStyle{Matte,shades[int(5*rng())]|0xE6000000u};
-                auto n=unit(up*.79f-side*xz(rightOf(st.forward))+.7f*tilt*dir);
+                auto n=unit(normal+.7f*tilt*dir);
                 U32 l=m.vertex(root-stroke,n,material),r=m.vertex(root+stroke,n,material);
                 material.color&=0xffffffu;
                 m.tri(l,r,m.vertex(tip,n,material));
             }
-            if(int((d-a)/.208f)%330==329) m.finish(0,141);
+            if(d-group>=69) {m.finish(0,141);group=d;}
         }
         m.finish(0,141);
     }

@@ -6,6 +6,7 @@
 
 namespace autodromo {
 enum class TrialPhase : unsigned { practice, approach, timed, invalid };
+enum class TrialInvalid : unsigned { none, recovery, limits, discontinuity, timeout, incomplete };
 enum class RecordStatus : unsigned { memory, saving, saved, failed };
 // Keep the numeric values used by earlier telemetry recordings.
 enum class GhostMode : unsigned { previous, best, hidden };
@@ -31,9 +32,14 @@ struct TrialView {
     std::array<double,3> sectorTimes{}, referenceTimes{}, lastTimes{},bestTimes{};
     CornerTimes corners{},lastCorners{},bestCorners{};
     bool improved{}, wrongWay{}, hasGhost{},completed{};
+    bool justFinished{}; // previous crossing completed a valid lap in this live session
+    TrialInvalid invalid{}; // set only during the current invalid lap
     Pose ghost{};
     float ghostDistance{};
     std::optional<CornerInset> inset;
+    Reward reward{};
+    unsigned rewardLap{};
+    std::optional<std::int64_t> reputationAfter;
 };
 
 // Equal-distance samples, independent of each lap's passage time. Only filled
@@ -71,7 +77,8 @@ struct TurnReplay {
 class TimeTrial {
 public:
     explicit TimeTrial(const Track&,bool enabled=true,std::filesystem::path records={},
-                       DriverID driver=0,Car model=Car::bruma);
+                       DriverID driver=0,Car model=Car::bruma,
+                       Weather weather=Weather::dry,DrivingAids aids={});
     static void importLegacy(const Track&,const std::filesystem::path&,RecordBook&);
     void flush();
     ~TimeTrial();

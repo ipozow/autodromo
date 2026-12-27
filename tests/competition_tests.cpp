@@ -190,6 +190,23 @@ void challenge(const Track& track) {
     std::printf("%s | expert %.3f s, independent driver P%u %.3f s | peak impact %.3f\n",
                 track.name(),leader,end.position,end.seconds,impact);
 }
+
+void mixedHairpin(const Track& track) {
+    // In a mixed grid the Bruma following the Filo needs extra room when
+    // the pack brakes into La Source. Check all six cars through the exit.
+    for(auto weather:{Weather::dry,Weather::rain,Weather::storm}) {
+        Vehicle car(track,Car::arco);
+        Race race(track,car,{Discipline::race,1,2,true,weather});
+        bool clear=false;
+        for(int tick=0;tick<30*FixedClock::hz && !clear;++tick) {
+            race.step(race.scriptedInput());
+            if(tick%24) continue;
+            auto field=race.read();
+            clear=std::ranges::all_of(field.entries,[](auto& e){return e.progress>320 && !e.retired;});
+        }
+        CHECK(clear && !race.contacts() && !race.recoveries());
+    }
+}
 }
 int main(int argc,char** argv) {
     CHECK(argc==2);
@@ -199,5 +216,6 @@ int main(int argc,char** argv) {
         Track track(id,argv[1]);
         lineAndPace(track);
         challenge(track);
+        if(track.spa()) mixedHairpin(track);
     }
 }

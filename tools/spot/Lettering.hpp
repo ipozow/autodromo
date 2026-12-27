@@ -23,9 +23,11 @@ inline void hookTitle(Art& g,bool wide,int i) {
     g.offset(-52*(1-a),0);
     wordmark(g,cx,y-271,340);
     // A second, converging silhouette echoes the paired cars on the track.
+    char time[24];
+    std::snprintf(time,sizeof time,"%.3f",exitGapMs/1000.);
     if(slip>0)
-        g.type("0.146",numeric,cx-54+slip*18,y,306,aqua.alpha(.39*slip),.5,-6,.19,625);
-    g.type("0.146",numeric,cx-54,y,306,white,.5,-6,.19,625);
+        g.type(time,numeric,cx-54+slip*18,y,306,aqua.alpha(.39*slip),.5,-6,.19,625);
+    g.type(time,numeric,cx-54,y,306,white,.5,-6,.19,625);
     g.type("s",heavy,cx+299,y,185,aqua,.5,0,0,100);
     g.type("LOST IN ONE CORNER",bold,cx,y+82,45,white,.5,4.2);
     g.bar(cx-65-50*slip,y+124,130,7,3,flame);

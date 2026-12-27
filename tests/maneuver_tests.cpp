@@ -159,6 +159,126 @@ void keyboardCatch(const Track& track,Car model) {
                 sideslip(neutral.state()),sideslip(released.state()),sideslip(car.state()));
 }
 
+void stormCatch(const Track& track) {
+    constexpr int hz=FixedClock::hz;
+    struct Result {
+        bool contact{},paved{true},abs{};
+        float slip{},yaw{};
+        bool stable() const {return !contact && std::abs(slip)<2 && std::abs(yaw)<.24f;}
+    };
+    for(auto model:{Car::filo,Car::arco}) for(int side:{-1,1}) {
+        const auto turn=side>0?DriveKey::right:DriveKey::left;
+        const auto opposite=side>0?DriveKey::left:DriveKey::right;
+        auto attempt=[&](float offset,int cornerTicks,int delay,int duration,bool keepGas=false) {
+            Vehicle car(track,model);
+            car.setWeather(Weather::storm);
+            car.setAids({.abs=true});
+            car.reset(-66,-side*offset);
+            DrivingKeyboard keyboard;
+            SteeringInput steering;
+            auto tick=[&] {
+                auto sample=keyboard.consume();
+                if(sample.tap) steering.press(sample.tap);
+                car.step(steering.apply({},sample.keys,car.state()));
+            };
+            const auto& p=car.state();
+            keyboard.change(DriveKey::up,true);
+            for(int i=0;i<limit && p.kmh()<80;++i) tick();
+            CHECK(p.kmh()>=80 && !p.impact);
+            keyboard.change(turn,true);
+            for(int i=0;i<cornerTicks;++i) tick();
+            CHECK(!p.impact && side*sideslip(p)>3 && side*sideslip(p)<8);
+            for(const auto& w:p.wheels) CHECK(w.surface==Surface::asphalt);
+            keyboard.change(turn,false);
+            if(!keepGas) {
+                keyboard.change(DriveKey::up,false);
+                keyboard.change(DriveKey::down,true);
+            }
+            Result result;
+            for(int i=0;i<3*hz/2;++i) {
+                if(i==delay && duration) keyboard.change(opposite,true);
+                if(i==delay+duration) keyboard.change(opposite,false);
+                tick();
+                result.contact|=p.impact>0;
+                result.abs|=p.absActive;
+                for(auto& w:p.wheels) result.paved&=w.surface==Surface::asphalt;
+                if(i+1>=delay+duration+SteeringInput::centerTicks) CHECK(!p.steer);
+            }
+            result.slip=sideslip(p);
+            result.yaw=p.yawRate;
+            return result;
+        };
+
+        // A stable chassis can still be headed into the runoff. Vary the
+        // response and release independently, with two different entry lines.
+        unsigned stable=0,latePaved=0,earlyPaved=0;
+        for(int delay:{18,24,30}) for(int duration:{60,72,84}) {
+            auto late=attempt(1.2f,144,delay,duration);
+            auto early=attempt(3.25f,120,delay,duration);
+            CHECK(late.abs && late.stable());
+            CHECK(early.abs && early.stable() && early.paved);
+            stable+=unsigned(late.stable())+unsigned(early.stable());
+            latePaved+=late.paved;
+            earlyPaved+=early.paved;
+        }
+        // Compare braking alone and staying on power. Holding the opposite
+        // key to the end can leave the body rotating the other way.
+        CHECK(!attempt(1.2f,144,0,0).stable());
+        CHECK(!attempt(1.2f,144,24,72,true).stable());
+        auto held=attempt(1.2f,144,24,2*hz);
+        CHECK(held.yaw*side<-.18f);
+        std::printf("%s | storm ABS %s | stable %u | on asphalt late %u, early %u\n",
+                    spec(model).name,side>0?"right":"left",stable,latePaved,earlyPaved);
+    }
+}
+
+
+void catchWindow(const Track& track,Car model) {
+    // Test a range of real driver timing errors. No steering, braking or
+    // traction aids. Use an unmetered throttle to reach comparable slips.
+    auto onRoad=[](const Pose& p) {
+        return !p.impact && std::ranges::all_of(p.wheels,[](const auto& wheel) {
+            return wheel.surface==Surface::asphalt;
+        });
+    };
+    unsigned attempts=0,recovered=0,snaps=0;
+    for(int sign:{1,-1}) for(bool keyboard:{false,true}) for(int speed:{75,95,115}) {
+        Vehicle straight(track,model);
+        straight.reset(-54,-4.9f*sign);
+        for(int i=0;i<limit && straight.state().kmh()<speed;++i) straight.step({1});
+        CHECK(straight.state().kmh()>=speed && onRoad(straight.state()));
+        for(int angle:{4,6,7,8}) {
+            Vehicle entry=straight;
+            SteeringInput keys;
+            for(int i=0;i<320 && sideslip(entry.state())*sign<angle;++i) {
+                auto input=keyboard?keys.apply({1},{sign},entry.state()):Controls{1,0,float(sign)};
+                entry.step(input);
+            }
+            // Some high-speed entries run out of straight before reaching
+            // the larger angle. Count only slides reached on dry tarmac.
+            if(sideslip(entry.state())*sign<angle || !onRoad(entry.state())) continue;
+            for(int wait:{0,12,24,36,48}) for(int duration:{30,38,46,54,62,70,78,86}) {
+                auto car=entry;
+                auto steering=keys;
+                bool valid=true;
+                for(int i=0;i<144;++i) {
+                    int direction=i>=wait && i<wait+duration?-sign:0;
+                    car.step(keyboard?steering.apply({},{direction},car.state()):Controls{0,0,.85f*direction});
+                    valid&=onRoad(car.state());
+                }
+                auto& p=car.state();
+                CHECK(std::isfinite(p.yawRate) && std::isfinite(sideslip(p)));
+                ++attempts;
+                recovered+=valid && std::abs(sideslip(p))<2 && std::abs(p.yawRate)<.24f;
+                snaps+=sideslip(p)*sign< -4;
+            }
+        }
+    }
+    std::printf("%s | countersteer timing sweep | %u/%u recovered | %u opposite slides\n",
+                spec(model).name,recovered,attempts,snaps);
+    CHECK(attempts>=1600 && recovered>.56*attempts && snaps<.01*attempts);
+}
+
 void keyboardRelease(const Track& track) {
     // Exercise short taps, sustained turns and slides. Steering travel must
     // be independent of the other keys still held after release.
@@ -330,9 +450,11 @@ int main() {
     steerPulse(track);
     keyboardRelease(track);
     keyboardPower(track);
+    stormCatch(track);
     for(auto model:cars) {
         slideAndCatch(track,model);
         keyboardCatch(track,model);
+        catchWindow(track,model);
         broadside(track,model);
     }
 }

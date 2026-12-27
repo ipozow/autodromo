@@ -7,7 +7,6 @@ constexpr float frontHub=37, rearHub=41;
 constexpr float pitchInertia=1770, rollInertia=488; // kg m²
 constexpr float dt=float(FixedClock::period);
 constexpr float base=Vehicle::front+Vehicle::rear;
-constexpr float aeroAt=.42f*base-Vehicle::rear;
 }
 
 float Suspension::staticLoad(int i,Car car) {
@@ -22,10 +21,11 @@ float Suspension::travel(int i) const {
     return hubs[i].height-(heave+pitch*arm.y+roll*arm.x);
 }
 void Suspension::step(const std::array<float,4>& loads,float forwardForce,float rightForce,float downforce,
-                      float normalCorrection) {
+                      float normalCorrection,float frontDownforceShare) {
     const auto& car=spec(model);
     const float sprungMass=car.mass-2*(frontHub+rearHub);
     const float inertiaScale=car.mass/Vehicle::mass;
+    const float aeroAt=frontDownforceShare*base-Vehicle::rear;
     float vertical=-downforce-sprungMass*normalCorrection;
     float pitchTorque=forwardForce*car.cg-downforce*aeroAt;
     float rollTorque=rightForce*car.cg;

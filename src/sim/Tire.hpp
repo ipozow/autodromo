@@ -4,10 +4,27 @@
 namespace autodromo {
 // The normal load defines an upper bound. Increased contact pressure gives
 // diminishing returns, particularly on the loaded tyre of a cornering axle.
-// These are dimensionless tuning curves for the three fictional road cars.
+// These are dimensionless tuning curves for the fictional road cars.
 inline float loadFactor(float normal,float reference) {
     float excess=std::max(0.f,normal/reference-1.18f);
     return 1.f-.11f*excess/(1.f+excess);
+}
+
+// Effective metres of fresh rubber through a loaded patch. Sliding a
+// locked wheel rubs the same spot. Wheelspin at low road speed presents
+// new tread to a smaller area of ground. Allow some additional scrubbing.
+inline float treadExposure(float vx,float vy,float treadSpeed,float relativeLoad,float dt) {
+    float rubber=std::abs(treadSpeed);
+    float ground=std::sqrt(square(vx)+square(vy));
+    float scrub=std::sqrt(square(treadSpeed-vx)+square(vy));
+    float sweep=.75f*std::min(rubber,ground)+.25f*rubber+.20f*std::min(rubber,scrub);
+    return sweep*dt*std::sqrt(std::clamp(relativeLoad,0.f,1.6f));
+}
+// Wet grass carries soil more readily. Only the empty fraction of the
+// tread can collect new material, even when crossing between loose surfaces.
+inline float collectPickup(float pickup,float metres,bool grass,float wet) {
+    float rate=grass?.115f+.17f*wet:.18f+.08f*wet;
+    return pickup+(1.f-pickup)*(-std::expm1(-metres*rate));
 }
 
 // Initial slope per radian, normalised by the peak force. The driving
@@ -75,4 +92,40 @@ inline RollingContact rollWheel(float omega,float vx,float driveTorque,float bra
     }
     return {(vx+delta)/radius,delta/denominator,force};
 }
+
+// Heat sources at one wheel. The two rear calipers can only be evaluated
+// after the axle solver has found the common regenerative torque.
+struct WheelHeat {
+    float brakeNm,slidingW,rollingW;
+
+    static float loss(float excess) {
+        float t=saturate(excess);
+        return t*t*(3-2*t);
+    }
+    static float grip(float tireC) {return 1.f-.18f*loss((tireC-128.f)/60.f);}
+    static constexpr float fadeStart=620.f;
+    static float fade(float brakeC) {return .39f*loss((brakeC-fadeStart)/160.f);}
+
+    // Three lumped masses exchange energy in watts. Effective heat capacities
+    // in J/K scale with the car's mass, with larger rotors at the front.
+    void integrate(float& tread,float& carcass,float& rotor,float mass,bool front,
+                   float omega,float regenNm,float speed,float wet,bool loaded,float dt) const {
+        const float air=22.f-5.f*wet,road=30.f-12.f*wet;
+        const float padW=std::max(0.f,brakeNm-regenNm)*std::abs(omega);
+        const float hubW=.74f*(rotor-carcass);
+        const float rubberW=64.f*(tread-carcass);
+        const float treadToAir=(tread-air)*(8.f+.53f*speed+wet*(11.f+.84f*speed));
+        const float treadToRoad=loaded?(tread-road)*(10.f+.38f*speed)*(1+wet):0.f;
+        const float tireToAir=(carcass-air)*(5.f+.24f*speed);
+        const float rotorToAir=(rotor-air)*(11.f+1.32f*speed+wet*(7.f+.62f*speed));
+        const float radiated=6.7e-9f*(square(square(rotor+273.15f))-square(square(air+273.15f)));
+        tread+=(.36f*slidingW-rubberW-treadToAir-treadToRoad)*dt/(mass*1.72f);
+        carcass+=(.65f*rollingW+rubberW+hubW-tireToAir)*dt/(mass*8.8f);
+        rotor+=(.90f*padW-hubW-rotorToAir-radiated)*dt/(mass*(front?3.27f:2.49f));
+        // Limit the model to its telemetry envelope. Material decomposition
+        // and rotor failure beyond these extremes are outside the model.
+        tread=std::min(tread,300.f);
+        rotor=std::min(rotor,1500.f);
+    }
+};
 }

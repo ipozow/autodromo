@@ -15,6 +15,7 @@ Simulation::Simulation(const Track& track,bool scripted,float startDistance,bool
     previous_=current_=session_.car.state();
     before_=after_=session_.trial.read();
     raceBefore_=raceAfter_=session_.field();
+    retired_=session_.retired();
     trail_=session_.wake();
     if(session_.race) session_.race->readTrails(traffic_);
     boundary_=Timer::now();
@@ -54,8 +55,16 @@ void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode) 
     if(paused_ && after_.mode!=mode_) before_=after_=session_.trial.read(mode_);
 }
 void Simulation::flushRecords() {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
     if(!paused_ || stepping_) return;
+    if(raceAfter_.saving || raceAfter_.saveFailed) {
+        // A garage transition may follow the finish immediately. Ask the
+        // worker to try now and give a fast commit time to reach the menu.
+        awardRequested_=true;
+        cv_.notify_all();
+        cv_.wait_for(lock,std::chrono::milliseconds(35),[&]{return !awardRequested_ || stop_;});
+        return;
+    }
     session_.trial.flush();
     before_=after_=session_.trial.read(mode_);
 }
@@ -69,14 +78,36 @@ Snapshot Simulation::read(bool completed,RivalTrails* traffic) {
             else (*traffic)[i].reset();
         }
     }
-    auto pose=raceAfter_.complete()?current_:interpolate(previous_,current_,blend);
+    auto pose=raceAfter_.complete() || raceAfter_.pending()?current_:interpolate(previous_,current_,blend);
     auto timing=completed && paused_ && !stepping_?session_.trial.read(mode_,true):blendTrial(before_,after_,blend);
-    return {pose,leadIn_+ticks_*FixedClock::period,std::exchange(work_,0.),std::exchange(steps_,0),ticks_,discarded_,timing,trail_,interpolateRace(raceBefore_,raceAfter_,blend)};
+    return {pose,leadIn_+ticks_*FixedClock::period,std::exchange(work_,0.),std::exchange(steps_,0),ticks_,discarded_,timing,trail_,interpolateRace(raceBefore_,raceAfter_,blend),retired_};
 }
 std::optional<TurnReplay> Simulation::review(bool completed,unsigned turn,double position,bool telemetry) {
     std::lock_guard lock(mutex_);
     if(!paused_ || stepping_ || reset_) return {};
     return session_.trial.review(mode_,completed,turn,position,telemetry);
+}
+void Simulation::retryAward(std::unique_lock<std::mutex>& lock) {
+    using namespace std::chrono_literals;
+    constexpr std::array delays{60ms,140ms,300ms,600ms,1200ms,2400ms,3000ms};
+    auto requested=[&]{return stop_ || awardRequested_;};
+    // The race is frozen. Keep the worker available while the driver
+    // inspects the standings, even if the display link has been paused.
+    unsigned next=0;
+    while(!stop_ && raceAfter_.saveFailed) {
+        if(next<delays.size()) {
+            raceAfter_.saving=true;
+            raceAfter_.saveFailed=false;
+            if(!cv_.wait_for(lock,delays[next],requested)) ++next;
+        } else cv_.wait(lock,requested);
+        if(stop_) return;
+        lock.unlock();
+        session_.retryAward();
+        lock.lock();
+        raceBefore_=raceAfter_=session_.field();
+        awardRequested_=false;
+        cv_.notify_all();
+    }
 }
 void Simulation::run() {
     pthread_setname_np("Autodromo • 240 Hz");
@@ -133,6 +164,7 @@ void Simulation::run() {
         stepping_=false;
         if(paused_) cv_.notify_all();
         if(n>0) {
+            retired_=session_.retired();
             previous_=session_.car.previous();
             current_=session_.car.state();
             before_=a;
@@ -149,7 +181,10 @@ void Simulation::run() {
             work_+=cpu;
             steps_+=n;
             discarded_=clock.discarded();
+            if(raceAfter_.saveFailed) retryAward(lock);
         }
     }
+    lock.unlock();
+    session_.retryAward(true);
 }
 }

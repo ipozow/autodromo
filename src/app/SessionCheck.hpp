@@ -60,15 +60,21 @@ struct SessionCheck {
             case 13: check(v.camera==Camera::cabin);action(pad.buttonMenu);break;
             case 14: check(panel==Panel::pause);direction(-1,0);break;
             case 15: check(v.selected==Circuit::panorama);direction(0,-1);break;
-            case 16: check(v.session.timed() && v.selectedLight==Light::afternoon);action(pad.rightShoulder);break;
-            case 17: check(v.selectedLight==Light::sunset);action(pad.buttonA);break;
-            case 18:
+            case 16:
+                check(v.inspecting && v.session.mode==Discipline::practice && drive.idle());
+                action(pad.buttonB);break;
+            case 17:
+                check(!v.inspecting && panel==Panel::pause && v.selected==Circuit::panorama);
+                action(pad.leftShoulder);break;
+            case 18: check(v.session.timed() && v.selectedLight==Light::afternoon);action(pad.rightShoulder);break;
+            case 19: check(v.selectedLight==Light::sunset);action(pad.buttonA);break;
+            case 20:
                 check(panel==Panel::driving && options.circuit==Circuit::panorama && v.session.timed() &&
                       v.trial.phase==TrialPhase::approach && !v.trial.last && !v.trial.best);
                 direction(1,0);break;
-            case 19:
+            case 21:
                 check(!v.autoReplay && options.light==Light::sunset);
-                std::puts("GameController | 19 actions, replay, pause, two circuits, three modes, three light settings | PASS");
+                std::puts("GameController | 21 actions, replay, inspection, pause, two circuits, three modes, three light settings | PASS");
                 return true;
             default:check(false);
         }

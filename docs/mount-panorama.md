@@ -42,7 +42,7 @@ The expected SHA-256 of `MountPanorama.bht` is `b0c169f4784038bb6a49cb0db5c016c9
 
 Terrain triangle steps are 5, 20 and 80 m. An internal test of 8,005 trees measured at most 0.000031 m between the trunk base and the rendered triangle. Minimum canopy clearance from the tested edge was 1.377 m. This checks the consistency of the generated mesh. Real trees and road features can differ substantially.
 
-Thirty braking boards mark distances to the selected apexes. The [tests](testing.md) check their projection and contrast from two cameras 35 m before each board. The bridge shows current and previous times. Pit stalls, seats, marshal posts, vineyards and power lines help identify different sections of the course.
+Thirty braking boards mark distances to the selected apexes. The [tests](testing.md) check their projection and contrast from two cameras at 35 and 48 m before each board. The roof pillars or the mirror may still obscure a board for part of the approach. The bridge shows current and previous times. Pit stalls, seats, marshal posts, vineyards and power lines help identify different sections of the course.
 
 ## Ground reflectance
 

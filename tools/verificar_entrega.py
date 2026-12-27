@@ -29,6 +29,51 @@ def verify_app(bundle):
     return exe
 
 
+def examples():
+    """Deterministic in-engine shots for release comparisons."""
+    trial = ["--lap", "2", "--follow"]
+    race = ["--track", "spa", "--race", "--car", "filo", "--light", "afternoon", "--no-hints"]
+    return [
+        ("spa", (1600, 900), race + ["--at", "28.5"]),
+        ("grid", (1600, 900), race + ["--at", "8.8", "--mixed-grid", "--camera", "front"]),
+        ("conditions", (1600, 900), ["--track", "spa", "--weather", "storm", "--race", "--mixed-grid",
+                                     "--car", "arco", "--at", "13", "--camera", "cabin", "--no-hud"]),
+        ("guide", (1600, 900), ["--track", "spa", "--car", "filo", "--light", "afternoon", "--guide",
+                                "--no-hud", "--at", "116.3"]),
+        ("mount-panorama", (1280, 800), trial + ["--at", "108.57"]),
+        ("cabina-contrarreloj", (1280, 800), trial + ["--at", "108.57", "--camera", "cabin"]),
+        ("tiempos-sector", (1200, 750), trial + ["--at", "199.7", "--completed", "--times"]),
+        ("analisis-dipper", (1200, 750),
+         trial + ["--at", "199.7", "--completed", "--review", "14", "--cursor", "4.8", "--telemetry"]),
+    ]
+
+
+def capture(executable, target, size, flags):
+    run(executable, "--size", f"{size[0]}x{size[1]}", *flags, "--capture", target, cwd=target.parent)
+    with target.open("rb") as f:
+        header = f.read(24)
+    if header[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", header[16:24]) != size:
+        raise RuntimeError(f"Invalid capture in {target}")
+
+
+def compare_session_views(project, work, resources):
+    """Exercise garage and crash views using generated profiles and shipped assets."""
+    fixtures = {
+        "garage_gpu_tests": {
+            "garage-filo": "garage", "mac-circuits": "circuits",
+            "mac-race-setup": "race-menu", "mac-settings": "settings",
+            "mac-awards": "awards",
+        },
+        "conditions_gpu_tests": {"impact-report": "inspection"},
+    }
+    for executable, images in fixtures.items():
+        with TemporaryDirectory(dir=work) as directory:
+            target = Path(directory)
+            run(project / "build" / "release" / executable, resources, target, cwd=work)
+            for result, reference in images.items():
+                identical(target / f"{result}.png", project / "docs" / f"{reference}.png")
+
+
 def verify(directory, work, exact):
     run("/usr/bin/shasum", "-a", "256", "-c", "SHA256SUMS", cwd=directory)
     run("/usr/bin/ditto", "-x", "-k", directory / "Autodromo-arm64.zip", work, cwd=directory)
@@ -55,29 +100,15 @@ def verify(directory, work, exact):
     subprocess.run([rebuilt.parent / "make_trailer", rebuilt / "Contents" / "Resources", "audio"],
                    cwd=work, stdout=subprocess.DEVNULL, check=True)
 
-    trial = ["--lap", "2", "--follow"]
-    race = ["--track", "spa", "--race", "--car", "filo", "--light", "afternoon", "--no-hints"]
-    for image, size, flags in [
-        ("spa", (1600, 900), race + ["--at", "28.5"]),
-        ("grid", (1600, 900), race + ["--at", "8.8", "--mixed-grid", "--camera", "front"]),
-        ("mount-panorama", (1280, 800), trial + ["--at", "108.57"]),
-        ("cabina-contrarreloj", (1280, 800), trial + ["--at", "108.57", "--camera", "cabin"]),
-        ("tiempos-sector", (1200, 750), trial + ["--at", "199.7", "--completed", "--times"]),
-        ("analisis-dipper", (1200, 750),
-         trial + ["--at", "199.7", "--completed", "--review", "14", "--cursor", "4.8", "--telemetry"]),
-    ]:
+    for image, size, flags in examples():
         for label, executable in [("paquete", shipped), ("fuentes", built)]:
             target = work / f"{label}-{image}.png"
-            run(executable, "--size", f"{size[0]}x{size[1]}",
-                *flags, "--capture", target, cwd=work)
-            with target.open("rb") as f:
-                header = f.read(24)
-            if header[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", header[16:24]) != size:
-                raise RuntimeError(f"Invalid capture in {target}")
+            capture(executable, target, size, flags)
             if exact:
                 identical(target, project / "docs" / f"{image}.png")
     if exact:
-        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Cala.admesh", "Bruma.admesh", "Filo.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient", "Spa.ambient", "Spa.bht"):
+        compare_session_views(project, work, installed / "Contents" / "Resources")
+        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Cala.admesh", "Bruma.admesh", "Filo.admesh", "Arco.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient", "Spa.ambient", "Spa.bht"):
             relative = Path("Contents", "Resources", name)
             identical(installed / relative, rebuilt / relative)
         run(sys.executable, "tools/fuentes.py", work / sources.name, cwd=project)

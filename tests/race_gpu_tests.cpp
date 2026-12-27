@@ -87,6 +87,26 @@ int main(int argc,char** argv) {
     CHECK(lightDelta(renderer.readIrradiance(),light)>.0001f);
 
     r.session={Discipline::race,1,1};
+    r.race=run.field();
+    r.race.clean=false;
+    // The first excursion changes bonus eligibility. It is the most
+    // recent adjudication that starts the timed penalty notification.
+    auto& driver=r.race.entries[0];
+    driver.lastCutAt=r.race.cutAt=r.race.seconds-.1;
+    driver.cuts=1;
+    driver.penalty=1;
+    auto firstPenalty=capture("spa-track-limits");
+    CHECK(changes(moving,firstPenalty)>800 && sample.trackCuts==1 && sample.penalty==1);
+    r.race.seconds+=4;
+    driver.lastCutAt=r.race.seconds;
+    driver.cuts=2;
+    driver.penalty=2.3;
+    auto total=capture("spa-total-penalty");
+    CHECK(changes(total,firstPenalty)>150 && sample.trackCuts==2 && sample.penalty==2.3);
+    r.race.seconds+=4;
+    auto expired=capture(nullptr);
+    CHECK(changes(expired,total)>800 && sample.trackCuts==2 && sample.penalty==2.3);
+    r.race=run.field();
     r.touch.screen={844,390,47,0,47,21};
     r.width=2532;r.height=1170;r.scale=.67f;r.preferMSL=true;
     advance(0);
@@ -137,5 +157,26 @@ int main(int argc,char** argv) {
     auto extra=sample.mainTriangles-baseline;
     std::printf("Opponent wakes | %u triangles | %u changed pixels above threshold\n",extra,changes(wake,clean));
     CHECK(sample.mainTriangles>baseline && extra<=4*rivals*TireTrail::maxSegments && wake!=clean);
+    // Place the entire mixed field behind the chase camera. Under a
+    // completely overcast sky only the cube renders these competitors.
+    r.traffic=nullptr;
+    r.hud=false;
+    r.session.weather=Weather::storm;
+    for(unsigned i=0;i<rivals;++i) {
+        auto& p=r.race.opponents[i];
+        p=r.pose;
+        p.position-=direction(r.pose.heading)*(11.f+3.75f*i);
+        p.position+=rightOf(direction(r.pose.heading))*(i%2?2.f:-2.f);
+    }
+    auto overcast=capture(nullptr);
+    CHECK(sample.rivalsReflected==rivals && sample.rivalTriangles);
+    CHECK(!sample.rivalsShadow && !sample.rivalsMain && !sample.rivalsRear);
+    auto cube=renderer.readIrradiance();
+    r.session.weather=Weather::dry;
+    capture(nullptr);
+    CHECK(sample.rivalsShadow==rivals && sample.rivalsReflected==rivals);
+    r.session.weather=Weather::storm;
+    CHECK(!changes(overcast,capture(nullptr)));
+    CHECK(lightDelta(renderer.readIrradiance(),cube)<.0001f);
     std::puts("Race scene, lights, rear traffic, local reflections, LOD, phone layout, mixed field, tyre marks and results passed.");
 }

@@ -36,6 +36,7 @@ int offscreen(const Options& o) {
         req.physicsMs=o.scripted?milliseconds(physics):0;
         req.steps=o.scripted ? FixedClock::hz/60 : 0;
         req.pose=run.car.state();
+        req.retired=run.retired();
         if(run.race) {
             req.race=run.field();
             run.race->readTrails(traffic);

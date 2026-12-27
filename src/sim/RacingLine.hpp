@@ -1,6 +1,7 @@
 #pragma once
 #include "Track.hpp"
 #include "Cars.hpp"
+#include "Conditions.hpp"
 
 namespace autodromo {
 // Fractions of the grip and braking budget the driver aims to use,
@@ -23,8 +24,13 @@ public:
     // the next sample (m) and vertical curvature (1/m).
     struct Point {float offset{},bend{},distance{},crest{};};
     struct Pace {float free{},traffic{};};
+    struct Capacity {
+        float tire{1},brakes{1},downforce{1};
+        bool operator==(const Capacity&) const = default;
+    };
     explicit RacingLine(const Track&);
-    std::vector<Pace> speeds(Car,const DriverSkill&) const;
+    std::vector<Pace> speeds(Car,const DriverSkill&,Weather weather=Weather::dry) const;
+    void plan(std::vector<Pace>&,Car,const DriverSkill&,Weather,Capacity) const;
     Point at(float station) const;
     Pace at(std::span<const Pace>,float station) const;
     std::span<const Point> points() const {return path_;}

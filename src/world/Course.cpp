@@ -39,7 +39,7 @@ void carriageway(SectorBuilder& m,const Track& track) {
         // Give cast shade near concrete walls its own vertices instead of
         // interpolating two dark road edges across the entire lane.
         auto l=v(a,-a.width,s),p=v(b,-b.width,end);
-        for(float fraction:{-.81f,0.f,.81f,1.f}) {
+        for(float fraction:{-Track::asphaltSplit,0.f,Track::asphaltSplit,1.f}) {
             auto r=v(a,a.width*fraction,s),q=v(b,b.width*fraction,end);
             m.tri(l,r,q);m.tri(l,q,p);
             l=r;p=q;

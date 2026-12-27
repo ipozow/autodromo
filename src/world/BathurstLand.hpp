@@ -15,15 +15,17 @@ public:
     float height(V2 point,float* clearance=nullptr,bool coarse=false) const;
     // Height of the rendered ground. Does not change road physics or the DEM.
     float surface(V2 point,bool distant=false) const;
+    V3 approach(V2 point) const;
     V4 land(V2 point) const;
     const Track& track;
     std::vector<simd_uchar4> cover;
 private:
+    int nearest(V2 point,float& closest) const;
     static constexpr int cell=40, columns=54, rows=72;
     const V2 origin;
     std::vector<std::vector<int>> neighbours_;
 };
-U32 valley(SectorBuilder& m,const Ground& field);
+U32 valley(SectorBuilder& m,const Ground& field,TerrainCover& terrain);
 void bushland(SectorBuilder& m,const Ground& field);
 void landmarks(SectorBuilder& m,const Ground& field);
 void shrub(Builder& m,V3 foot,float height,float spread,Random& rng);

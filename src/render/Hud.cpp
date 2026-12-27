@@ -81,6 +81,16 @@ void map(Painter& ui,const Track& track,const Request& request,float h) {
     ui.tri(c+f*11,c-f*8+r*8.5f,c-f*8-r*8.5f,ink);
     ui.tri(c+f*8.6f,c-f*5.9f+r*6.1f,c-f*5.9f-r*6.1f,orange);
 }
+const char* invalidReason(TrialInvalid reason) {
+    switch(reason) {
+        case TrialInvalid::limits:return "LÍMITES DE PISTA";
+        case TrialInvalid::recovery:return "AUTO RECOLOCADO";
+        case TrialInvalid::timeout:return "TIEMPO AGOTADO";
+        case TrialInvalid::discontinuity:return "RECORRIDO INTERRUMPIDO";
+        case TrialInvalid::incomplete:return "VUELTA INCOMPLETA";
+        case TrialInvalid::none:return "VUELTA ANULADA";
+    }
+}
 void timings(Painter& ui,const Track& track,const Request& req,float w,float h) {
     auto& t=req.trial;
     if(t.phase==TrialPhase::practice) return;
@@ -90,18 +100,20 @@ void timings(Painter& ui,const Track& track,const Request& req,float w,float h) 
     bool live=t.phase==TrialPhase::timed;
     bool aborted=t.phase==TrialPhase::invalid;
     bool recording=t.mode!=GhostMode::hidden && !t.reference;
-    float height=live?166.f:(t.best>0?92.f:66.f)+(recording?21:0);
+    float reason=aborted?21.f:0.f;
+    float height=live?166.f:(t.best>0?92.f:66.f)+(recording?21:0)+reason;
     ui.rect(x,y,side,height,ink);
     ui.rect(x,y,2.6f,height,aborted?loss:aqua);
     ui.text("CONTRARRELOJ",x+14,y+20,10.9f,aqua,1.17f);
     if(!live) {
         ui.text(aborted?"ANULADA":"SALIDA",x+side-13,y+20,11,aborted?loss:muted,.7f,1);
+        if(aborted) ui.text(invalidReason(t.invalid),x+14,y+43,12,loss,.71f);
         if(t.toLine<1000) std::snprintf(temp,sizeof temp,"A %.0f m de la línea",t.toLine);
         else std::snprintf(temp,sizeof temp,"A %.2f km de la línea",t.toLine*.001f);
-        ui.text(temp,x+14,y+49,19,ice,-.4f);
+        ui.text(temp,x+14,y+49+reason,19,ice,-.4f);
         if(t.best>0) {
-            ui.text("MEJOR PERSONAL",x+14,y+76,10.4f,muted,.73f);
-            ui.text(d.stamp(t.best,true),x+side-13,y+76,15,ice,0,1);
+            ui.text("MEJOR PERSONAL",x+14,y+76+reason,10.4f,muted,.73f);
+            ui.text(d.stamp(t.best,true),x+side-13,y+76+reason,15,ice,0,1);
         }
         if(recording)
             ui.text("FANTASMA TRAS UNA VUELTA",x+14,y+height-13,10.35f,cyan,.71f);
@@ -211,11 +223,39 @@ void timings(Painter& ui,const Track& track,const Request& req,float w,float h) 
         ui.rect(cx-75,top+56,150,2,accent);
     };
     if(t.wrongWay) notification("DIRECCIÓN","Sentido contrario",loss);
-    else if(t.last && t.elapsed<4.9) {
+    else if(t.justFinished && t.elapsed<4.9) {
         const char* title=failed?"ERROR AL GUARDAR":t.storage==RecordStatus::saving?"GUARDANDO VUELTA":
             t.storage==RecordStatus::saved?(t.improved?"RÉCORD PERSONAL GUARDADO":"VUELTA GUARDADA"):
             t.improved?"MEJOR VUELTA PERSONAL":"VUELTA COMPLETADA";
-        notification(title,d.stamp(t.last,true),failed?loss:t.improved?gain:aqua);
+        // At the line the ghost mirror already occupies the upper middle.
+        // Keep the receipt out of the braking zone ahead. If telemetry or
+        // timing owns the right column, use a clear slot above the controls.
+        bool busy=req.details || (t.corner && t.corner<=track.turns().size());
+        float l=busy?.5f*w-.5f*side:w-27-side;
+        float top=busy?(rear>0 || showCorner(req)?h-171:25):(req.performance?66:25);
+        V4 accent=failed?loss:t.improved?gain:aqua;
+        ui.rect(l,top,side,t.reputationAfter?88:62,ink);
+        ui.rect(l,top,2.6f,t.reputationAfter?88:62,accent);
+        ui.text(title,l+13,top+19,11,accent,.84f);
+        ui.text(d.stamp(t.last,true),l+12,top+49,t.last<600?22.4f:19.7f,ice,-.2f,0,1);
+        if(t.reward.credits) {
+            std::snprintf(temp,sizeof temp,"+%u CR    +%u REP",t.reward.credits,t.reward.reputation);
+            ui.text(temp,l+side-12,top+48,13.f,aqua,.14f,1);
+        }
+        if(t.reputationAfter) {
+            Career earned{.reputation=*t.reputationAfter};
+            unsigned floor=earned.rankFloor(),next=earned.nextRank();
+            bool up=earned.reputation-t.reward.reputation<floor;
+            V4 color=up || !next?V4{1.f,.73f,.24f,1.f}:muted;
+            std::snprintf(temp,sizeof temp,"%s%s",up?"Ascenso a ":"",earned.rank());
+            ui.text(temp,l+13,top+72,std::min(13.f,132.f/ui.measure(temp,1,0)),color,.08f);
+            if(next) std::snprintf(temp,sizeof temp,"%u / %u REP",unsigned(earned.reputation),next);
+            else std::snprintf(temp,sizeof temp,"%lld REP",static_cast<long long>(earned.reputation));
+            ui.text(temp,l+side-12,top+72,std::min(12.5f,94.f/ui.measure(temp,1,0)),muted,.08f,1);
+            float filled=next?float(earned.reputation-floor)/(next-floor):1.f;
+            ui.rect(l+13,top+79,side-25,2.6f,faint);
+            ui.rect(l+13,top+79,(side-25)*filled,2.6f,up || !next?color:aqua);
+        }
     }
     else if(t.sector && t.splitAge<4.25) {
         unsigned i=t.sector-1;
@@ -251,9 +291,11 @@ void splitSheet(Painter& ui,const Track& track,const Request& request,float w,fl
     ui.rect(x+25,y+59,866,1,faint);
     char line[64];
     std::snprintf(line,sizeof line,"VUELTA  %02u",t.lap);
-    ui.text(t.phase==TrialPhase::timed?line:t.phase==TrialPhase::invalid?"VUELTA ANULADA":"ANTES DE LA LÍNEA",
-            x+28,y+91,11.4f,aqua,.87f);
-    ui.text(d.stamp(t.elapsed,true),x+25,y+134,35,ice,-.82f,0,1);
+    const bool invalid=t.phase==TrialPhase::invalid;
+    ui.text(t.phase==TrialPhase::timed?line:invalid?invalidReason(t.invalid):"ANTES DE LA LÍNEA",
+            x+28,y+91,11.4f,invalid?loss:aqua,.87f);
+    if(invalid) ui.text("VUELTA ANULADA",x+26,y+134,22,ice,.22f,0,1);
+    else ui.text(d.stamp(t.elapsed,true),x+25,y+134,35,ice,-.82f,0,1);
     if(t.reference && t.phase==TrialPhase::timed) {
         double gap=t.completed?shownGap(t.elapsed,t.reference):t.delta;
         ui.text(d.change(gap),x+287,y+129,18,difference(gap),0,1);
@@ -595,7 +637,8 @@ void replayHUD(Painter& ui,const Track& track,const Request& r,float w,float h) 
     ui.rect(center-356,h-reviewBottom,712,r.touch.screen?49:85,ink);
     std::snprintf(temp,sizeof temp,"%s   %05.2f s",c.still?"PAUSA":"TIEMPO",c.position);
     ui.text(temp,center-340,h-86,12,ice,.32f);
-    std::snprintf(temp,sizeof temp,"%3.0f KM/H   /   %c",r.pose.kmh(),r.pose.gear<0?'R':char('0'+r.pose.gear));
+    std::snprintf(temp,sizeof temp,"%3.0f KM/H   /   %c",r.pose.kmh(),
+                  r.pose.gear<0?'R':spec(r.car).electric()?'D':char('0'+r.pose.gear));
     ui.text(temp,center-182,h-86,12.2f,ice,.1f);
     ui.rect(center-65,h-95,73,3.5f,faint);
     ui.rect(center-65,h-88,73,3.5f,faint);
@@ -917,12 +960,14 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
     }
     ui.rect(x+27,y+301,331,43,V4{.16f,.23f,.32f,.44f});
     ui.text(pad?"A   INICIAR NUEVA SESIÓN":"ENTER   INICIAR NUEVA SESIÓN",x+192,y+328,13,ice,.58f,.5f);
+    if(r.pose.damage.peak()>.008f)
+        ui.text("La nueva sesión empieza con el auto reparado.",x+192,y+358,11.2f,aqua,.1f,.5f);
     ui.rect(x+383,y+88,1,255,faint);
     ui.text("CONTROLES",x+410,y+98,11,aqua,1.07f);
     int i=0;
     auto line=[&](const char* key,const char* value){
-        ui.text(key,x+410,y+126+i*24,12,muted,.45f);
-        ui.text(value,x+697,y+126+i*24,13.1f,ice,.07f,1);++i;
+        ui.text(key,x+410,y+122+i*20,12,muted,.45f);
+        ui.text(value,x+697,y+122+i*20,13.1f,ice,.07f,1);++i;
     };
     if(pad) {
         line("RT / LT","Acelerar y frenar");line("STICK IZQ.","Girar");
@@ -949,6 +994,9 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
         line("T / H / M","Datos, interfaz y silencio");line("1 / 2 / 3","Escala 67%, 80% y 100%");
         line("4","Rendimiento al 80% con MSL");
     }
+    ui.rect(x+410,y+316,287,38,V4{.16f,.23f,.32f,.44f});
+    ui.text(pad?"ABAJO    INSPECCIONAR AUTO":"J    INSPECCIONAR AUTO",x+553,y+340,12.8f,
+            r.pose.damage.peak()>.02f?orange:aqua,.54f,.5f);
     ui.rect(x+26,y+365,671,1,faint);
     ui.text(pad?"MENÚ   CONTINUAR":"P   CONTINUAR",x+28,y+400,15.6f,orange,1.f);
     if(r.trial.phase!=TrialPhase::practice) ui.text(pad?"X   TIEMPOS POR CURVA":"F   TIEMPOS POR CURVA",x+369,y+399,12.3f,aqua,.76f,.5f);
@@ -957,7 +1005,10 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
         ui.text(pad?"ARRIBA   GARAJE":"B   GARAJE",x+610,y+399,13.1f,ice,.95f,.5f);
     } else ui.text(track.name(),x+697,y+399,12,muted,.63f,1);
 }
-void drive(Painter& ui,const Pose& p,Car car,float w,float h) {
+void exteriorGauges(Painter& ui,const Request& request,float w,float h) {
+    const auto& p=request.pose;
+    auto car=request.car;
+    bool electric=spec(car).electric();
     float x=w-261,y=h-137;
     ui.quad(V2{x+26,y},V2{w-27,y},V2{w-27,h-27},V2{x,h-27},black);
     char temp[48];
@@ -965,20 +1016,137 @@ void drive(Painter& ui,const Pose& p,Car car,float w,float h) {
     ui.text(temp,x+158,y+74,64,ice,-1.7f,1,1);
     ui.text("KM/H",x+155,y+95,11,muted,1.9f,1);
     ui.rect(x+173,y+31,1,58,V4{1,1,1,.28f});
-    std::snprintf(temp,sizeof temp,"%c",p.gear<0?'R':char('0'+p.gear));
-    ui.text(temp,x+202,y+72,38,orange,.2f,.5f,1);
-    ui.text("AUTO",x+202,y+90,9,muted,.75f,.5f);
+    std::snprintf(temp,sizeof temp,"%c",p.gear<0?'R':electric?'D':char('0'+p.gear));
+    ui.text(temp,x+202,y+72,38,electric?aqua:orange,.2f,.5f,1);
+    if(electric) std::snprintf(temp,sizeof temp,"%.0f%%",100*p.battery);
+    ui.text(electric?temp:"AUTO",x+202,y+90,10,muted,.75f,.5f);
     for(int i=0;i<28;++i) {
         float start=x+32+i*6.84f;
         V4 color=i<25?aqua:orange;
-        if(p.rpm/spec(car).redline<(i+.5f)/28) color.w=.19f;
+        if(electric) {
+            bool regen=i<7;
+            color=regen?gain:aqua;
+            float load=regen?-p.powerKW/spec(car).regenKW:p.powerKW/spec(car).peakKW();
+            if(load<(regen?(6.5f-i)/7.f:(i-6.5f)/21.f)) color.w=.19f;
+        } else if(p.rpm/spec(car).redline<(i+.5f)/28) color.w=.19f;
         ui.quad(V2{start,y+18},V2{start+5,y+18},V2{start+7,y+10},V2{start+2,y+10},color);
     }
-    std::snprintf(temp,sizeof temp,"%04d RPM",int(p.rpm));
-    ui.text(temp,x+18,y+95,11,muted,.34f);
+    if(electric) std::snprintf(temp,sizeof temp,"%+.0f kW",p.powerKW);
+    else std::snprintf(temp,sizeof temp,"%04d RPM",int(p.rpm));
+    ui.text(temp,x+18,y+95,11,electric && p.powerKW<-1?gain:muted,.34f);
     ui.rect(x+4,h-29,230,2,V4{1,1,1,.19f});
     ui.rect(x+4,h-29,230*p.throttle,2,aqua);
     ui.rect(x+4,h-32,230*p.brake,3,orange);
+}
+void drive(Painter& ui,const Request& request,float w,float h) {
+    const auto& p=request.pose;
+    float base=h-137;
+    if(request.camera==Camera::cabin) {
+        // Reserve the right-hand clock's sightline for all combinations of
+        // heat, damage and assist alerts. Leave a small native-resolution
+        // speed repeat for low internal scales and large steering angles.
+        bool electric=spec(request.car).electric();
+        base=h-73;
+        float x=w-243;
+        ui.rect(x,base,216,46,black);
+        char text[30];
+        std::snprintf(text,sizeof text,"%.0f",p.kmh());
+        ui.text(text,x+61,base+31,26,ice,-.53f,1,1);
+        ui.text("KM/H",x+69,base+29,10.6f,muted,.43f);
+        if(electric) std::snprintf(text,sizeof text,"%.0f%%",p.battery*100);
+        else std::snprintf(text,sizeof text,"%.0f",p.rpm);
+        ui.text(text,x+160,base+23,14.1f,electric?aqua:ice,.21f,1);
+        ui.text(electric?"CARGA":"RPM",x+160,base+34,8.2f,muted,.6f,1);
+        ui.rect(x+171,base+10,1,25,faint);
+        text[0]=p.gear<0?'R':electric?'D':char('0'+p.gear);
+        text[1]=0;
+        ui.text(text,x+193,base+31,23,electric?aqua:orange,.24f,.5f,1);
+        ui.rect(x,base+43,216,3,faint);
+        ui.rect(x,base+43,216*p.throttle,3,aqua);
+        ui.rect(x,base+40,216*p.brake,3,orange);
+    } else exteriorGauges(ui,request,w,h);
+    const auto& a=request.session.aids;
+    if(a.active() || a.line) {
+        base-=27;
+        float right=w-27;
+        auto indicator=[&](const char* title,bool selected,bool engaged,float width) {
+            if(!selected) return;
+            right-=width;
+            ui.rect(right,base,width,23,engaged?orange:black);
+            ui.text(title,right+width*.5f,base+15.5f,11.4f,engaged?ink:ice,.44f,.5f);
+            right-=3;
+        };
+        indicator("ABS",a.abs,p.absActive,43);
+        indicator("ESC",a.stability,p.stabilityActive,43);
+        indicator("TCS",a.traction,p.tractionActive,43);
+        indicator("TRAZADA",a.line,false,69);
+    }
+    auto& damage=p.damage;
+    if(damage.peak()>.008f) {
+        base-=79;
+        auto severity=[](float f){return f>=.7f?loss:f>.13f?orange:f>.008f?V4{1,.79f,.38f,1}:faint;};
+        ui.rect(w-243,base,216,75,ink);
+        float center=w-204;
+        ui.rect(center-13,base+20,26,34,severity(damage.drive));
+        ui.rect(center-15,base+11,30,6,severity(damage.front));
+        ui.rect(center-15,base+57,30,6,severity(damage.rear));
+        ui.rect(center-24,base+31,8,12,severity(damage.left));
+        ui.rect(center+16,base+31,8,12,severity(damage.right));
+        bool puncture=false;
+        for(int i=0;i<4;++i) {
+            auto color=severity(damage.tires[i]);
+            float sx=center+(i%2?20:-20),sy=base+(i<2?20:54);
+            ui.rect(sx-4,sy-8,8,16,color);
+            if(damage.punctured(i)) {
+                puncture=true;
+                ui.line({sx-4,sy+6},{sx+4,sy-6},1.8f,ice);
+            }
+        }
+        ui.text(damage.wrecked()?"DAÑOS CRÍTICOS":puncture?"PINCHAZO":"DAÑOS",w-166,base+22,12.1f,
+                damage.wrecked() || puncture?loss:orange,.62f);
+        auto meter=[&](const char* label,float pos,float value) {
+            ui.text(label,w-166,pos,10.6f,muted,.48f);
+            ui.rect(w-106,pos-6,65,4,faint);
+            if(value>0) ui.rect(w-106,pos-6,65*value,4,severity(value));
+        };
+        meter("AERO",base+44,std::max(damage.front,damage.rear));
+        meter("MOTOR",base+61,damage.drive);
+        // Recovery cannot fix a flat on a driven wheel. Offer a hill-start
+        // cue only near a standstill and fade it out as the car pulls away.
+        if(!damage.wrecked() && (damage.punctured(2) || damage.punctured(3)) && p.gear>0) {
+            auto ramp=[](float x){x=saturate(x);return x*x*(3-2*x);};
+            float strength=ramp((p.roadPitch-.04f)/.031f)*(1.f-ramp((p.groundSpeed()-.7f)/2.7f));
+            if(strength>0.f) {
+                auto fade=[&](V4 color){color.w*=strength;return color;};
+                base-=48;
+                ui.rect(w-243,base,216,44,fade(ink));
+                ui.text("En subida, acelera con suavidad.",w-232,base+17,12,fade(ice),.07f);
+                ui.text(request.padHints?"MENÚ    /    Nueva sesión":"P    /    Nueva sesión en pausa",
+                        w-232,base+34,10.8f,fade(aqua),.32f);
+            }
+        }
+    }
+    // Show the hottest affected corner. These disappear only when the
+    // simulated loss of grip or braking force has cleared.
+    for(auto type:{HotTread,BrakeFade}) {
+        int corner=-1;
+        float temperature=0;
+        for(int i=0;i<4;++i) {
+            const auto& wheel=p.wheels[i];
+            float c=type==HotTread?wheel.tireC:wheel.brakeC;
+            if(c>temperature && (wheelWarning(p,i)&type)) {corner=i; temperature=c;}
+        }
+        if(corner<0) continue;
+        constexpr const char* location[]{"DI","DD","TI","TD"};
+        base-=27;
+        char text[64];
+        ui.rect(w-243,base,216,23,ink);
+        ui.rect(w-243,base,3,23,orange);
+        std::snprintf(text,sizeof text,"%s  %s",type==HotTread?"NEUMÁTICO":"FRENO",location[corner]);
+        ui.text(text,w-232,base+15.5f,11.4f,orange,.44f);
+        std::snprintf(text,sizeof text,"%.0f °C",temperature);
+        ui.text(text,w-36,base+15.5f,11.8f,ice,.28f,1);
+    }
 }
 void contactTelemetry(Painter& ui,const Pose& p,Car car,float y) {
     constexpr float x=27, width=226;
@@ -1070,7 +1238,9 @@ Atlas Atlas::build() {
         float em=face?128.f:52.f;
         auto font=CTFontCreateWithName(face?CFSTR("AvenirNext-BoldItalic"):CFSTR("AvenirNext-DemiBold"),em,nullptr);
         for(UniChar c=32;c<256;++c) {
-            if((c>126 && c<160) || (face && (c<'0' || c>'9') && (c<'A' || c>'Z') && c!=' ' && c!=':' && c!='.' && c!='+' && c!='-')) continue;
+            constexpr std::u16string_view headline=u" :.+-/%ÁÉÍÓÚÜÑ";
+            if((c>126 && c<160) || (face && (c<'0' || c>'9') && (c<'A' || c>'Z') &&
+                                    headline.find(c)==headline.npos)) continue;
             CGGlyph g;
             if(!CTFontGetGlyphsForCharacters(font,&c,&g,1)) continue;
             CGRect bounds=CTFontGetBoundingRectsForGlyphs(font,kCTFontOrientationHorizontal,&g,nullptr,1);
@@ -1094,31 +1264,45 @@ Atlas Atlas::build() {
     return atlas;
 }
 Mask Atlas::instruments() {
-    // 16 monospaced glyphs and four status labels. Internal coordinates in
-    // the physical LCD are top-down, like the font atlas and texture memory.
-    Canvas sheet(1024,192);
-    auto draw=[&](std::u16string_view value,CGFloat x,CGFloat baseline,CGFloat size) {
-        auto font=CTFontCreateWithName(CFSTR("Menlo-Bold"),size,nullptr);
+    // Four 96 px rows in the order used by Instruments.h. Leave a gutter
+    // around every cell for the mip chain, including the italic capitals.
+    Canvas sheet(1024,384);
+    auto draw=[&](std::u16string_view value,CGFloat x,CGFloat baseline,CGFloat size,CGFloat maxWidth,
+                  CFStringRef face) {
+        auto font=CTFontCreateWithName(face,size,nullptr);
         std::array<CGGlyph,16> glyphs{};
         std::array<CGPoint,16> points{};
-        CGFloat width=0;
+        CGFloat width=0,left=0,right=0;
         for(unsigned j=0;j<value.size();++j) {
             UniChar ch=value[j];
             CTFontGetGlyphsForCharacters(font,&ch,&glyphs[j],1);
+            auto bounds=CTFontGetBoundingRectsForGlyphs(font,kCTFontOrientationHorizontal,&glyphs[j],nullptr,1);
             CGSize advance;
             CTFontGetAdvancesForGlyphs(font,kCTFontOrientationHorizontal,&glyphs[j],&advance,1);
-            points[j]=CGPointMake(width,sheet.mask.height-baseline);
+            if(!j) left=bounds.origin.x;
+            right=width+CGRectGetMaxX(bounds);
+            points[j]=CGPointMake(width,0);
             width+=advance.width;
         }
-        for(unsigned j=0;j<value.size();++j) points[j].x+=x-.5*width;
+        for(unsigned j=0;j<value.size();++j) points[j].x-=.5*(left+right);
+        CGContextSaveGState(sheet.cg);
+        CGContextTranslateCTM(sheet.cg,x,sheet.mask.height-baseline);
+        CGContextScaleCTM(sheet.cg,std::min(1.,maxWidth/std::max(1.,right-left)),1.);
         CTFontDrawGlyphs(font,glyphs.data(),points.data(),value.size(),sheet.cg);
+        CGContextRestoreGState(sheet.cg);
         CFRelease(font);
     };
-    std::u16string_view digits=u"0123456789:.+-VS";
-    for(unsigned i=0;i<digits.size();++i) draw(digits.substr(i,1),32+i*64,81,91);
+    constexpr std::u16string_view digits=u"0123456789:.+-VS",dash=u"0123456789DR+-/%";
+    for(unsigned i=0;i<digits.size();++i) {
+        draw(digits.substr(i,1),32+i*64,80,87,50,CFSTR("AvenirNext-DemiBold"));
+        draw(dash.substr(i,1),32+i*64,273,92,55,CFSTR("AvenirNext-Bold"));
+    }
     unsigned label=0;
     for(std::u16string_view text:{u"LIBRE",u"LISTO",u"REC",u"ANULADA"})
-        draw(text,128+256*label++,162,52);
+        draw(text,128+256*label++,162,52,226,CFSTR("AvenirNext-BoldItalic"));
+    label=0;
+    for(std::u16string_view text:{u"km/h",u"RPM",u"kW",u"TCS",u"ESC",u"ABS",u"BAT",u"POS"})
+        draw(text,64+128*label++,354,52,111,CFSTR("AvenirNext-Bold"));
     return std::move(sheet.mask);
 }
 Mask Atlas::banner(bool mount,Car model,bool spa) {
@@ -1215,7 +1399,9 @@ Mask Atlas::banner(bool mount,Car model,bool spa) {
 unsigned drawHUD(std::span<OverlayVertex> vertices,const Atlas& atlas,const Track& track,
                  const Request& request,const Metrics& metrics) {
     if(request.garage) return drawGarage(vertices,atlas,request);
-    if(request.race.complete() && (request.hud || request.paused || request.touch.screen)) return results(vertices,atlas,request,track);
+    if(request.inspecting) return inspection(vertices,atlas,request);
+    if(request.race.pending() || (request.finished() && (request.hud || request.paused || request.touch.screen)))
+        return results(vertices,atlas,request,track);
     if(request.touch.screen) {
         Painter mobile{vertices,atlas,request.width/request.touch.screen.width};
         phoneHUD(mobile,request,track,metrics);
@@ -1237,12 +1423,12 @@ unsigned drawHUD(std::span<OverlayVertex> vertices,const Atlas& atlas,const Trac
         emblem(ui,42,42,21,orange);
         ui.text(track.name(),88,49,track.spa()?14.75f:16.6f,ice,track.spa()?.71f:1.04f);
         char label[64];
-        std::snprintf(label,sizeof label,"%s   /   %s",spec(request.car).title,circuitInfo(track.id()).lengthLabel);
+        std::snprintf(label,sizeof label,"%s  /  %s  /  %s",spec(request.car).title,circuitInfo(track.id()).lengthLabel,weatherTitle(request.session.weather));
         ui.text(label,89,67,10,muted,.81f);
         map(ui,track,request,h);
         if(request.race.active()) raceHud(ui,request,w,h);
         else timings(ui,track,request,w,h);
-        drive(ui,request.pose,request.car,w,h);
+        drive(ui,request,w,h);
         if(request.showScale && !request.paused && w>888) {
             ui.rect(w*.5f-141,h-59,282,32,black);
             scaleLabel(ui,request,w*.5f,h-38);

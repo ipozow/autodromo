@@ -7,6 +7,8 @@
 #include "sim/LapRun.hpp"
 #include "render/Renderer.hpp"
 #include "render/Device.hpp"
+#include "Recovery.hpp"
+#include <cstring>
 #include <array>
 #include <charconv>
 #include <cstdio>
@@ -36,7 +38,13 @@ struct Movie {
         auto url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
         writer=[[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:&error];
         if(!writer) throw std::runtime_error(error.localizedDescription.UTF8String);
-        NSDictionary* videoFormat=@{AVVideoCodecKey:AVVideoCodecTypeH264,
+        // The final Metal pass has already applied the sRGB display curve.
+        // Identify the primaries, transfer and Y'CbCr conversion in the file
+        // so decoders do not have to guess from its frame dimensions.
+        NSDictionary* color=@{AVVideoColorPrimariesKey:AVVideoColorPrimaries_ITU_R_709_2,
+                              AVVideoTransferFunctionKey:AVVideoTransferFunction_IEC_sRGB,
+                              AVVideoYCbCrMatrixKey:AVVideoYCbCrMatrix_ITU_R_709_2};
+        NSDictionary* videoFormat=@{AVVideoCodecKey:AVVideoCodecTypeH264,AVVideoColorPropertiesKey:color,
             AVVideoWidthKey:@(width),AVVideoHeightKey:@(height),
             AVVideoCompressionPropertiesKey:@{AVVideoAverageBitRateKey:@(27'000'000),
                 AVVideoExpectedSourceFrameRateKey:@(fps),AVVideoMaxKeyFrameIntervalKey:@(fps*2),
@@ -73,7 +81,7 @@ struct Movie {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
-    void frame(Renderer& renderer,int i) {
+    template<class Copy> void picture(int i,Copy copy) {
         waitFor(video,i);
         Reference<CVPixelBufferRef> pixel;
         check(frames.pixelBufferPool && CVPixelBufferPoolCreatePixelBuffer(nullptr,frames.pixelBufferPool,&pixel.ref)==kCVReturnSuccess,
@@ -81,10 +89,13 @@ struct Movie {
         check(CVPixelBufferLockBaseAddress(pixel.ref,0)==kCVReturnSuccess,writer,"Acceso a píxeles. ");
         auto base=static_cast<std::byte*>(CVPixelBufferGetBaseAddress(pixel.ref));
         auto stride=CVPixelBufferGetBytesPerRow(pixel.ref);
-        try { renderer.copyFrame({base,stride*height},stride); }
+        try { copy(base,stride); }
         catch (...) {CVPixelBufferUnlockBaseAddress(pixel.ref,0);throw;}
         CVPixelBufferUnlockBaseAddress(pixel.ref,0);
         check([frames appendPixelBuffer:pixel.ref withPresentationTime:CMTimeMake(i,fps)],writer,"Fotograma. ");
+    }
+    void frame(Renderer& renderer,int i) {
+        picture(i,[&](std::byte* base,size_t stride) {renderer.copyFrame({base,stride*height},stride);});
     }
     void sound(const std::array<float,samples*2>& input,int i) {
         waitFor(audio,i);
@@ -345,11 +356,159 @@ Reel spaRace(const Track& track,const char* assets) {
         throw std::runtime_error("No se alcanzó la meta en la secuencia de Spa");
     return result;
 }
-void record(const char* assets,const char* output,int duration,bool spa) {
+// A 30-second Mac capture of the four powertrains, driver feedback and
+// retirement. No profile store, saved ghost, external footage or music.
+Reel conditions(const Track& track) {
+    Reel reel;
+    reel.reserve(30*fps);
+    constexpr unsigned stride=FixedClock::hz/fps;
+    auto take=[&](LapRun& run,SessionConfig session,Light lighting,Camera camera,int frames,
+                  int fadeIn,int fadeOut,bool straight=false) {
+        for(int i=0;i<frames;++i) {
+            for(unsigned tick=0;tick<stride;++tick) {
+                if(straight) run.step(run.car.state().damage.wrecked()?Controls{}:Controls{1});
+                else run.step();
+            }
+            auto view=baseView(track);
+            view.car=run.car.model();
+            view.session=session;
+            view.selectedLight=lighting;
+            view.camera=camera;
+            view.hud=false;
+            view.time=float(run.ticks)/FixedClock::hz;
+            view.pose=run.car.state();
+            view.race=run.field();
+            view.trial=run.trial.read();
+            view.trail=run.wake();
+            float gain=fadeIn?saturate(float(i)/fadeIn):1.f;
+            if(fadeOut) gain*=saturate(float(frames-1-i)/fadeOut);
+            auto& shot=reel.emplace_back(view,gain);
+            if(run.race) {
+                shot.trails=std::make_unique<RivalTrails>();
+                run.race->readTrails(*shot.trails);
+                shot.view.traffic=shot.trails.get();
+            }
+        }
+    };
+    SessionConfig field{Discipline::race,3,1,true,Weather::storm};
+    LapRun electric(track,-43,false,{},Car::arco,0,field);
+    electric.seek(0,6.5);
+    take(electric,field,Light::day,Camera::chase,162,6,0);
+    take(electric,field,Light::day,Camera::cabin,222,0,8);
+    SessionConfig trial;
+    trial.aids.line=true;
+    LapRun guided(track,-43,true,{},Car::filo,0,trial);
+    guided.seek(0,53.4);
+    take(guided,trial,Light::afternoon,Camera::chase,252,8,0);
+    // The line has no actuator. Resume from the same tick, with the
+    // dashboard and the driver's steering as the only visual cues.
+    trial.aids.line=false;
+    guided.car.setAids(trial.aids);
+    take(guided,trial,Light::afternoon,Camera::cabin,228,0,8);
+
+    // Find the first destructive impact by driving straight through the
+    // La Source braking zone. Reproduce it at normal speed, retaining
+    // the complete run-up, coast and inspection state of the simulation.
+    LapRun scout(track,-43,true,{},Car::filo);
+    while(!scout.car.state().damage.wrecked() && scout.ticks<20*FixedClock::hz)
+        scout.step({1});
+    if(!scout.car.state().damage.wrecked() || scout.ticks<3*FixedClock::hz)
+        throw std::runtime_error("No se alcanzó la barrera de La Source");
+    LapRun impact(track,-43,true,{},Car::filo);
+    while(impact.ticks+3*FixedClock::hz<scout.ticks) impact.step({1});
+    take(impact,trial,Light::afternoon,Camera::cabin,75,8,0,true);
+    take(impact,trial,Light::afternoon,Camera::quarter,210,0,18,true);
+    for(unsigned i=0;i<FixedClock::hz && !impact.retired();++i) impact.step({});
+    if(!impact.retired()) throw std::runtime_error("La inspección requiere una retirada");
+    for(int i=0;i<180;++i) {
+        auto view=baseView(track);
+        view.car=impact.car.model();
+        view.pose=impact.car.state();
+        view.time=float(impact.ticks)/FixedClock::hz;
+        view.selectedLight=Light::afternoon;
+        view.inspecting=view.retired=view.paused=true;
+        float t=float(i)/179.f;
+        view.inspectionAngle=-.34f-.97f*t*t*(3-2*t);
+        reel.emplace_back(view,0.f);
+    }
+    field.weather=Weather::dry;
+    LapRun six(track,-43,false,{},Car::bruma,0,field);
+    six.seek(0,6.4);
+    take(six,field,Light::sunset,Camera::front,147,12,6);
+    while(six.ticks<26*FixedClock::hz && !six.race->complete()) six.step();
+    if(six.race->complete()) throw std::runtime_error("La carrera de Bruma terminó antes de Eau Rouge");
+    take(six,field,Light::sunset,Camera::chase,138,6,6);
+    LapRun four(track,-43,true,{},Car::cala);
+    four.seek(0,36.5);
+    take(four,trial,Light::sunset,Camera::chase,186,6,43);
+    if(reel.size()!=30*fps) throw std::runtime_error("Duración incorrecta de la demostración");
+    return reel;
+}
+void recordRecovery(const char* assets,const char* output) {
+    static_assert(fps==60 && width==2*recovery::width && height==1080);
+    auto device=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
+    if(!device) throw std::runtime_error("Falta el dispositivo Metal");
+    Track track(Circuit::bahia,assets);
+    recovery::Comparison traces(track);
+    Renderer renderer(device.get(),track,assets,0,4,Light::afternoon);
+    Movie movie(output);
+    std::vector<std::byte> image(size_t(width)*height*4);
+    // Both encoders may wait for the other track to advance. The traces
+    // are immutable, so either worker can render at its own rate.
+    auto audioTrack=std::async(std::launch::async,[&] {
+        @autoreleasepool {
+            std::array<Synth,2> engines;
+            for(int i=0;i<recovery::frames;++i) @autoreleasepool {
+                recovery::Cursor cursor(i);
+                std::array<float,samples*2> sound{};
+                for(int j=0;j<2;++j) {
+                    const auto& trace=j?traces.b:traces.a;
+                    auto view=recovery::view(trace[recovery::before+cursor.tick],cursor);
+                    auto controls=driveSound(view,&track);
+                    controls.gain*=cursor.slow?.69f:1.f;
+                    if(cursor.still) controls.gain=0;
+                    std::array<float,samples> left{},right{};
+                    engines[j].render(left.data(),right.data(),samples,controls);
+                    for(int k=0;k<samples;++k) {
+                        float frame=float(i)+float(k)/samples;
+                        float fade=saturate(std::min(frame/9.f,(recovery::frames-frame)/19.f));
+                        // Each car has its own channel. Re-synthesise at
+                        // measured RPM to preserve pitch at quarter speed.
+                        sound[2*k+j]=.5f*fade*(left[k]+right[k]);
+                    }
+                }
+                movie.sound(sound,i);
+            }
+            [movie.audio markAsFinished];
+        }
+    });
+    for(int i=0;i<recovery::frames;++i) @autoreleasepool {
+        recovery::Cursor cursor(i);
+        for(int j=0;j<2;++j) {
+            const auto& trace=j?traces.b:traces.a;
+            renderer.draw(recovery::view(trace[recovery::before+cursor.tick],cursor));
+            auto offset=4*(width*recovery::top+j*recovery::width);
+            renderer.copyFrame(std::span(image).subspan(offset),4*width);
+        }
+        {
+            spot::Art graphics(image.data(),width,height,true);
+            recovery::captions(graphics,traces,cursor);
+        }
+        movie.picture(i,[&](std::byte* destination,size_t stride) {
+            for(int y=0;y<height;++y)
+                std::memcpy(destination+stride*y,image.data()+4*width*y,4*width);
+        });
+    }
+    [movie.video markAsFinished];
+    audioTrack.get();
+    movie.finish(recovery::frames);
+    std::printf("%d frames, %d samples per channel. %s\n",recovery::frames,recovery::frames*samples,output);
+}
+void record(const char* assets,const char* output,int duration,bool spa,bool weather) {
     auto device=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
     queryDevice(device.get()).print();
-    Track track(spa?Circuit::spa:duration?Circuit::bahia:Circuit::panorama,assets);
-    auto shots=spa?spaRace(track,assets):duration?bay(track,duration):panorama(track);
+    Track track(spa || weather?Circuit::spa:duration?Circuit::bahia:Circuit::panorama,assets);
+    auto shots=weather?conditions(track):spa?spaRace(track,assets):duration?bay(track,duration):panorama(track);
     int count=int(shots.size());
     std::unique_ptr<Renderer> renderer;
     Light lighting=Light::day;
@@ -363,7 +522,7 @@ void record(const char* assets,const char* output,int duration,bool spa) {
                 const auto& view=shots[i].view;
                 std::array<float,samples> left{},right{};
                 std::array<float,samples*2> interleaved{};
-                auto sound=shots[i].sound.value_or(driveSound(view));
+                auto sound=shots[i].sound?*shots[i].sound:driveSound(view,&track);
                 sound.gain*=shots[i].gain;
                 motor.render(left.data(),right.data(),samples,sound);
                 for(int j=0;j<samples;++j) {interleaved[2*j]=left[j]; interleaved[2*j+1]=right[j];}
@@ -389,18 +548,19 @@ void record(const char* assets,const char* output,int duration,bool spa) {
 }
 }
 int main(int argc,char** argv) {
-    if(argc!=4) {std::fprintf(stderr,"make_preview resources output.mp4 --panorama | --spa-race | seconds\n");return 1;}
+    if(argc!=4) {std::fprintf(stderr,"make_preview resources output.mp4 --panorama | --spa-race | --conditions | --recovery | seconds\n");return 1;}
     @autoreleasepool {
         try {
             std::string_view arg=argv[3];
             int seconds{};
-            if(arg!="--panorama" && arg!="--spa-race") {
+            if(arg!="--panorama" && arg!="--spa-race" && arg!="--conditions" && arg!="--recovery") {
                 auto result=std::from_chars(arg.data(),arg.data()+arg.size(),seconds);
                 if(result.ec!=std::errc{} || result.ptr!=arg.end() || seconds<1 || seconds>180)
                     throw std::runtime_error("Duración esperada entre 1 y 180 s");
             }
             if(std::filesystem::exists(argv[2])) throw std::runtime_error("La salida ya existe");
-            record(argv[1],argv[2],seconds,arg=="--spa-race");
+            if(arg=="--recovery") recordRecovery(argv[1],argv[2]);
+            else record(argv[1],argv[2],seconds,arg=="--spa-race",arg=="--conditions");
             return 0;
         } catch(const std::exception& e) {std::fprintf(stderr,"Captura. %s\n",e.what());return 2;}
     }

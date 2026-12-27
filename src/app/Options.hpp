@@ -6,7 +6,7 @@ struct Options {
     Request view;
     DriverID driver{};
     std::string driverName;
-    bool profiles{},startInGarage{},carExplicit{},circuitExplicit{};
+    bool profiles{},startInGarage{},carExplicit{},circuitExplicit{},weatherExplicit{},aidsExplicit{};
     std::filesystem::path resources,capture,csv,records;
     Circuit circuit{Circuit::panorama};
     Light light{Light::day};
@@ -18,6 +18,7 @@ struct Options {
     bool completed{};
     SessionConfig session{};
     bool follow{};
+    bool noPresent{}; // Garage and gamepad event tests only. No display callbacks or timing samples.
     bool offscreen{},smoke{},trialSmoke{},sessionSmoke{},garageSmoke{},scripted{},help{},fullscreen{},panel{},explicitSize{};
     float startDistance{-43}, leadSeconds{};
 };

@@ -12,7 +12,7 @@ public:
     bool start();
     void stop();
     unsigned callbacks() const {return callbacks_.load(std::memory_order_relaxed);}
-    void publish(Sound sound) { controls_.publish(sound); }
+    void publish(const Sound& sound) noexcept {controls_.publish(sound);}
 private:
     AudioUnit unit_{};
     bool running_{};
@@ -20,6 +20,6 @@ private:
     Synth synth_;
     std::atomic<unsigned> callbacks_{};
     static OSStatus callback(void*, AudioUnitRenderActionFlags*, const AudioTimeStamp*,
-                             UInt32, UInt32, AudioBufferList*);
+                             UInt32, UInt32, AudioBufferList*) noexcept;
 };
 }

@@ -21,12 +21,15 @@ struct Drive::Presentation {
 Drive::Drive(MTL::Device* device,const Options& opts)
   :options_(opts),track_(opts.circuit,opts.resources),
    renderer_(device,track_,opts.resources,opts.offscreen?1:opts.frames+opts.warmup,opts.samples,opts.light),
-   simulation_(std::make_unique<Simulation>(track_,opts.scripted,opts.startDistance,true,opts.session.timed(),opts.records,
+   // The opening garage reads lap times. Defer loading the recording
+   // until Start in case another session improves the record.
+   simulation_(std::make_unique<Simulation>(track_,opts.scripted,opts.startDistance,true,
+                                             opts.session.timed() && !opts.startInGarage,opts.records,
                                              opts.lap,opts.leadSeconds,opts.follow,opts.view.car,opts.driver,opts.session,keyboard_)) {
     syncSession();
     if(opts.startInGarage) openGarage(false);
     presented_=std::make_shared<Presentation>(opts.frames+opts.warmup);
-    if(!opts.offscreen) {
+    if(!opts.offscreen && !opts.noPresent) {
         audioReady_=audio_.start();
         if(!audioReady_) options_.view.audioUnavailable=true;
     }
@@ -57,6 +60,7 @@ void Drive::openGarage(bool resume) {
     review_={};
     view.paused=true;
     view.sheet=false;
+    view.inspecting=false;
     simulation_->flushRecords();
     if(audioReady_) audio_.publish({.gain=0});
     Options pending=options_;
@@ -73,7 +77,9 @@ void Drive::leaveGarage(Garage::Result result) {
         // Keep the Metal residency set on a change of car or driver. Only
         // a different circuit or sun requires a new scene and light probe.
         change_=picked.driver.circuit!=options_.circuit || picked.light!=options_.light;
-        bool reset=!options_.startInGarage || picked.driver.id!=options_.driver ||
+        // Open the selected trial once at Start, before the worker drives.
+        // Resume keeps the current run and its reference intact.
+        bool reset=!options_.startInGarage || picked.session.timed() || picked.driver.id!=options_.driver ||
                     picked.driver.car!=view.car || picked.session!=options_.session;
         if(!options_.startInGarage) options_.startDistance=-43;
         garage_->apply(options_);
@@ -84,6 +90,7 @@ void Drive::leaveGarage(Garage::Result result) {
         }
         view.trial={};
         view.race={};
+        view.retired=false;
         view.pose={};
         view.trail={};
         view.traffic=nullptr;
@@ -114,11 +121,26 @@ void Drive::press(float x,float y) {
         return;
     }
     const auto& v=options_.view;
-    if(v.race.complete()) {
+    if(v.race.pending()) {
+        ResultsLayout layout(v.width,v.height,v.touch.screen);
+        auto button=layout.home;
+        button.w=layout.retry.x+layout.retry.w-button.x;
+        if(v.paused && button.contains(x*v.width/layout.scale,y*v.height/layout.scale)) activate(Key::pause);
+        return;
+    }
+    if(v.inspecting) {
+        InspectionLayout layout(v.width,v.height);
+        float px=x*v.width/layout.scale,py=y*v.height/layout.scale;
+        rotating_=layout.orbit.contains(px,py);
+        if(layout.back.contains(px,py)) activate(Key::inspect);
+        return;
+    }
+    if(v.finished()) {
         ResultsLayout layout(v.width,v.height,v.touch.screen);
         float px=x*v.width/layout.scale,py=y*v.height/layout.scale;
         if(layout.retry.contains(px,py)) activate(Key::confirm);
         if(layout.home.contains(px,py)) activate(Key::garage);
+        if(!v.touch.screen && layout.inspect.contains(px,py)) activate(Key::inspect);
         return;
     }
     if(!v.paused || v.sheet || !options_.profiles || v.touch.screen) return;
@@ -133,6 +155,7 @@ void Drive::press(float x,float y) {
     else if(px>26 && px<358 && py>=218 && py<244) activate(Key::ghost);
     else if(px>26 && px<358 && py>=244 && py<270) activate(Key::light);
     else if(px>26 && px<358 && py>=270 && py<293 && v.session.racing()) activate(Key::inset);
+    else if(px>=410 && px<=697 && py>=316 && py<=354) activate(Key::inspect);
 }
 void Drive::suspend() {
     if(options_.frames || options_.sessionSmoke) return;
@@ -156,7 +179,8 @@ Panel Drive::panel() const {
 void Drive::key(Key key,bool held,KeySource source) {
     if(held) options_.view.padHints=false;
     auto physical=drivingKey(key,source);
-    if(physical!=DriveKey::count && panel()==Panel::driving && !change_ && !options_.view.race.complete()) {
+    if(physical!=DriveKey::count && panel()==Panel::driving && !change_ && !options_.view.finished() &&
+       !options_.view.race.pending()) {
         keyboard_->change(physical,held);
         return;
     }
@@ -181,13 +205,32 @@ void Drive::activate(Key key) {
         leaveGarage(garage_->key(key,view.padHints));
         return;
     }
-    if(view.race.complete()) {
+    if(view.race.pending() && key!=Key::pause && key!=Key::mute) return;
+    if(view.inspecting) {
+        if(key==Key::pause || key==Key::inspect || key==Key::confirm || key==Key::garage) {
+            view.inspecting=false;
+            input_.clear();
+            release();
+        }
+        return;
+    }
+    if(key==Key::inspect && view.paused && !view.sheet && !view.touch.screen) {
+        const auto& d=view.pose.damage;
+        const float side=d.right>d.left?1.f:-1.f;
+        view.inspectionAngle=side*degrees(d.front>=d.rear?48.f:132.f);
+        view.inspecting=true;
+        input_.clear();
+        return;
+    }
+    if(view.finished()) {
         if(key==Key::garage || key==Key::pause) openGarage(false);
         else if(key==Key::confirm && !options_.frames) {
             simulation_.reset();
-            simulation_=std::make_unique<Simulation>(track_,false,-43,true,false,
+            simulation_=std::make_unique<Simulation>(track_,false,-43,true,options_.session.timed(),
                 options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_);
-            view.race={};view.paused=false;
+            view.race={};view.trial={};view.retired=false;view.paused=false;
+            view.pose={};view.time=0;view.trail={};view.traffic=nullptr;
+            review_={};
             input_.clear();
             resetClock();
         }
@@ -258,7 +301,7 @@ void Drive::activate(Key key) {
             if(!view.paused || view.sheet || options_.frames) break;
             if(options_.profiles && options_.driver) {
                 try {
-                    RecordBook(options_.records).choose({options_.driver,view.car,view.selected});
+                    RecordBook(options_.records).choose({options_.driver,view.car,view.selected,view.session.weather,view.session.aids});
                 } catch(const std::exception& e) {std::fprintf(stderr,"Selección: %s\n",e.what());}
             }
             options_.circuit=view.selected;
@@ -308,7 +351,7 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     Controls input{pad.throttle,pad.brake,
         std::clamp(pad.steer,-1.f,1.f),
         pressed(Key::reverse)>0 || pad.reverse,pressed(Key::handbrake)>0 || pad.handbrake};
-    simulation_->controls(input,req.paused,reset_,options_.ghost);
+    simulation_->controls(req.race.pending()?Controls{}:input,req.paused,reset_,options_.ghost);
     reset_=false;
     auto snapshot=simulation_->read(req.sheet && review_.completed,req.session.racing()?&traffic_:nullptr);
     if(req.sheet) {
@@ -320,12 +363,20 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     req.pose=snapshot.pose;
     req.trail=snapshot.trail;
     req.trial=snapshot.trial;
+    if(!req.race.pending() && snapshot.race.pending()) {
+        input_.clear();
+        keyboard_->clear();
+    }
     req.race=snapshot.race;
+    req.retired=snapshot.retired;
     req.traffic=req.race.active()?&traffic_:nullptr;
-    if(req.race.complete() && !req.paused && !options_.frames) {
+    if(req.finished() && !req.paused && !options_.frames) {
         req.paused=true;
         pauseInput();
+        if(req.pose.damage.wrecked()) activate(Key::inspect);
     }
+    if(req.inspecting)
+        rotate(float(std::min(65.,req.intervalMs))*.00033f*(pressed(Key::left)-pressed(Key::right)));
     req.time=float(snapshot.elapsed);
     req.steps=snapshot.steps;
     req.physicsMs=snapshot.physicsMs;
@@ -347,6 +398,7 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     }
     std::optional<Request> alternate;
     if(garage_) {
+        garage_->receipt(req.race);
         garage_->animate();
         alternate=req;
         alternate->garage=&garage_->view();
@@ -364,12 +416,12 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
             review_.duration=clip->clip.duration;
             alternate=turnView(req,*clip,track_,review_.camera,review_.still);
         } else review_.playing=false;
-    } else if(pressed(Key::lookBack) && !req.paused) {
+    } else if(pressed(Key::lookBack) && !req.paused && !req.race.pending()) {
         alternate=req;
         alternate->camera=Camera::front;
     }
     const auto& display=alternate?*alternate:req;
-    if(audioReady_) audio_.publish(driveSound(display));
+    if(audioReady_) audio_.publish(driveSound(display,&track_));
     renderer_.draw(display,drawable);
     ++frames_;
     bool finished=options_.frames && frames_>=options_.frames+options_.warmup;

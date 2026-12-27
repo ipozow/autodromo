@@ -1,4 +1,5 @@
 #include "Metrics.hpp"
+#include "sim/Vehicle.hpp"
 #include <mach/mach.h>
 #include <cstdio>
 #include <fstream>
@@ -15,6 +16,18 @@ double memoryMiB() {
 const char* thermalName(unsigned state) {
     constexpr const char* names[]={"NOMINAL","MODERADA","ALTA","CRITICA"};
     return state<4 ? names[state] : "N/D";
+}
+void Sample::setWheelState(const Pose& p) {
+    peakDeltaV=p.strike.peakDeltaV;
+    for(unsigned i=0;i<p.wheels.size();++i) {
+        const auto& w=p.wheels[i];
+        wheelLoad[i]=w.load;
+        wheelTravel[i]=w.compression;
+        tireC[i]=w.tireC;
+        brakeC[i]=w.brakeC;
+        deflation[i]=w.deflation;
+        pickup[i]=w.pickup;
+    }
 }
 void Cadence::add(double ms) {
     if(!(ms>0 && std::isfinite(ms))) return;
@@ -51,8 +64,13 @@ void Metrics::writeCSV(const char* path) const {
          "review_turn,sheet,completed,still,review_s,review_delta_s,inset_turn,inset_s,inset_ghost,light,preferred_latency,"
          "world_draws,mirror_batches,inset_batches,wire_batches,"
          "race_phase,race_position,race_laps,difficulty,rivals_main,rivals_rear,rivals_shadow,rival_triangles,"
-         "car,mixed_grid,full_grid,rivals_reflected,spectators_main,spectator_triangles";
-    if(profile) out<<",gpu_hz,visibility_ms,probe_ms,shadow_ms,mirror_ms,inset_ms,world_ms,bloom_ms,composite_ms";
+         "car,mixed_grid,full_grid,rivals_reflected,spectators_main,spectator_triangles,"
+         "weather,aids,interventions,damage_front,damage_rear,damage_left,damage_right,damage_drive,"
+         "damage_fl,damage_fr,damage_rl,damage_rr,battery_fraction,power_kw,yaw_rate_rad_s,sideslip_rad,"
+         "impact,retired,tire_fl_c,tire_fr_c,tire_rl_c,tire_rr_c,brake_fl_c,brake_fr_c,brake_rl_c,brake_rr_c,"
+         "deflation_fl,deflation_fr,deflation_rl,deflation_rr,peak_delta_v_m_s,mirror_views,"
+         "race_crossing_s,penalty_s,track_cuts,classification_pending,pickup_fl,pickup_fr,pickup_rl,pickup_rr";
+    if(profile) out<<",gpu_hz,visibility_ms,probe_ms,shadow_ms,wet_ms,mirror_ms,inset_ms,world_ms,bloom_ms,composite_ms";
     out<<'\n';
     out.precision(15);
     for(auto& s:log) {
@@ -78,7 +96,17 @@ void Metrics::writeCSV(const char* path) const {
            <<','<<s.racePhase<<','<<s.racePosition<<','<<s.raceLaps<<','<<s.difficulty
            <<','<<s.rivalsMain<<','<<s.rivalsRear<<','<<s.rivalsShadow<<','<<s.rivalTriangles
            <<','<<s.car<<','<<s.mixedGrid<<','<<s.fullGrid<<','<<s.rivalsReflected
-           <<','<<s.spectators<<','<<s.crowdTriangles;
+           <<','<<s.spectators<<','<<s.crowdTriangles
+           <<','<<s.weather<<','<<s.aids<<','<<s.interventions;
+        for(float value:s.damage) out<<','<<value;
+        for(float value:s.tireDamage) out<<','<<value;
+        out<<','<<s.battery<<','<<s.powerKW<<','<<s.yawRate<<','<<s.sideslip<<','<<s.impact<<','<<s.retired;
+        for(float value:s.tireC) out<<','<<value;
+        for(float value:s.brakeC) out<<','<<value;
+        for(float value:s.deflation) out<<','<<value;
+        out<<','<<s.peakDeltaV<<','<<s.mirrorViews<<','<<s.raceCrossing<<','<<s.penalty
+           <<','<<s.trackCuts<<','<<s.classificationPending;
+        for(float value:s.pickup) out<<','<<value;
         if(profile) {
             out<<','<<s.frequency;
             for(auto stage:s.stages) out<<','<<stage;

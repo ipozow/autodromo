@@ -9,7 +9,7 @@ namespace autodromo {
 class PassTimer {
     using Entry=MTL4::TimestampHeapEntry;
 public:
-    enum Mark : unsigned { start,visibility,reflection,shadow,mirror,inset,world,bloom,composite,count };
+    enum Mark : unsigned { start,visibility,reflection,shadow,wet,mirror,inset,world,bloom,composite,count };
     void begin(MTL::Device* gpu,MTL4::CommandBuffer* cmd,bool enabled) {
         active_=enabled;
         if(!active_) return;

@@ -85,7 +85,8 @@ int main(int argc,char** argv) {
     CHECK(fs::create_directory(root));
     upgrade(root,track);
     double last=500;
-    for(auto model:cars) {
+    // The enum is a stable storage key. Order the performance checks by pace.
+    for(auto model:{Car::cala,Car::bruma,Car::arco,Car::filo}) {
         LapRun drive(track,-43,true,root,model,7);
         float wide=0;
         for(unsigned tick=0;tick<FixedClock::hz*400 && drive.trial.lap()<2;++tick) {

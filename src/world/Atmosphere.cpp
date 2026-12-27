@@ -1,4 +1,5 @@
 #include "Atmosphere.hpp"
+#include "sim/RoadFilm.h"
 #include <dispatch/dispatch.h>
 #include <array>
 
@@ -11,12 +12,8 @@ V3 transmittance(float r,float m) {
     V3 t=-r*rayleigh-m*mie;
     return {std::exp(t.x),std::exp(t.y),std::exp(t.z)};
 }
-float noiseHash(int x,int y,int size) {
-    std::uint32_t v=std::uint32_t(x&(size-1))*0x31938fa9u ^ std::uint32_t(y&(size-1))*0x5bc838cdu;
-    v^=v>>16; v*=0x7feb352du;
-    v^=v>>15; v*=0x846ca68bu;
-    return float((v^(v>>16))>>8)/16777216.f;
-}
+static_assert(int(Noise::size)==roadFilm::size);
+using roadFilm::noiseHash;
 float field(float u,float v,int period=1024) {
     int i=int(std::floor(u)),j=int(std::floor(v));
     float a=u-i,b=v-j;

@@ -51,8 +51,8 @@ Result measure(Car model,const Track& flat,const Track& mount) {
 int main(int argc,char** argv) {
     CHECK(argc==2);
     Track flat, mount(Circuit::panorama,argv[1]);
-    std::array<Result,3> results{};
-    std::array<std::array<float,8192>,3> waves{};
+    std::array<Result,cars.size()> results{};
+    std::array<std::array<float,8192>,cars.size()> waves{};
     for(auto model:cars) {
         results[unsigned(model)]=measure(model,flat,mount);
         Request r;
@@ -71,6 +71,12 @@ int main(int argc,char** argv) {
     }
     for(unsigned i=1;i<cars.size();i++) {
         CHECK(waves[i]!=waves[i-1]);
+        if(spec(cars[i]).electric()) {
+            const auto& ev=results[i];
+            CHECK(ev.sprint<results[unsigned(Car::cala)].sprint);
+            CHECK(ev.stop<results[unsigned(Car::cala)].stop);
+            continue;
+        }
         const auto& a=results[i-1];
         const auto& b=results[i];
         CHECK(a.sprint>b.sprint+.2);

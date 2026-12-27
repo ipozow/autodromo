@@ -1,8 +1,11 @@
 #include "Garage.hpp"
+#include <chrono>
 #include <cstdio>
 
 namespace autodromo {
 namespace {
+constexpr auto storageError="No se pudo acceder a los tiempos";
+constexpr auto receiptError="Premio guardado. Saldo no disponible";
 CircuitOutline outline(const Track& track) {
     CircuitOutline out;
     float span=std::max(track.mapSize().x,track.mapSize().y);
@@ -41,6 +44,8 @@ void Garage::prepare(Options& options) {
         }
         if(!options.carExplicit) options.view.car=active.car;
         if(!options.circuitExplicit) options.circuit=active.circuit;
+        if(!options.weatherExplicit) options.session.weather=active.weather;
+        if(!options.aidsExplicit) options.session.aids=active.aids;
         options.driver=active.id;
         options.driverName=active.name;
     } catch(const std::exception& e) {
@@ -53,7 +58,7 @@ void Garage::prepare(Options& options) {
     }
 }
 Garage::Garage(const Options& settings,const Track& track,bool resume)
-  :driving_(settings.driver),resume_(resume) {
+  :folder_(settings.records),driving_(settings.driver),resume_(resume) {
     auto& m=menu_;
     m.canResume=resume;
     m.session=settings.session;
@@ -65,12 +70,58 @@ Garage::Garage(const Options& settings,const Track& track,bool resume)
         if(id!=track.id()) m.maps[unsigned(id)]=outline(Track(id,settings.resources));
     m.driver={settings.driver,settings.driverName,settings.view.car,settings.circuit};
     try {
-        if(settings.driver) db_=std::make_unique<RecordBook>(settings.records);
+        auto& race=settings.view.race;
+        auto wait=race.saving || race.saveFailed || race.reward.credits?
+                  RecordBook::LockWait::none:RecordBook::LockWait::normal;
+        if(driving_) db_=std::make_unique<RecordBook>(folder_,wait);
         m.storage=bool(db_);
         refresh();
+        credited_=m.storage && race.reward.credits;
     } catch(const std::exception& e) {
         error(e);
         m.storage=false;
+    }
+}
+void Garage::receipt(const RaceView& result) {
+    auto& m=menu_;
+    const bool owner=driving_ && driving_==m.driver.id;
+    m.saving=owner && !credited_ && (result.saving || receiptPending());
+    m.saveFailed=owner && !credited_ && result.saveFailed;
+    if(!driving_ || credited_ || !result.reward.credits || Clock::now()<nextReceipt_) return;
+    try {
+        // The payment is durable. Only retry the read, without waiting
+        // behind a second writer or mutating a partially refreshed menu.
+        auto reader=std::make_unique<RecordBook>(folder_,RecordBook::LockWait::none);
+        auto total=reader->career(driving_);
+        bool restore=!db_ || !m.storage;
+        bool prizes=owner && m.page==GaragePage::awards;
+        AwardPage awards;
+        History history;
+        if(prizes) awards=reader->awardPage(driving_,m.firstAward,m.awardRows);
+        if(restore) history=reader->history(m.key(),m.firstLap,m.lapRows);
+
+        for(auto& card:m.profiles)
+            if(card.driver.id==driving_) card.driver.career=total;
+        if(owner) m.driver.career=total;
+        if(prizes) m.awards=std::move(awards);
+        if(restore) {
+            db_=std::move(reader);
+            m.storage=true;
+            m.history=std::move(history);
+        }
+        if(m.message==receiptError || (restore && m.message==storageError)) m.message.clear();
+        m.saving=m.saveFailed=false;
+        credited_=true;
+        receiptFailures_=0;
+    } catch(const std::exception& e) {
+        nextReceipt_=Clock::now()+std::chrono::milliseconds(150);
+        // Stop waking an idle display after repeated failures. A later
+        // menu interaction can still retry without reissuing the award.
+        if(receiptFailures_<receiptLimit && ++receiptFailures_==receiptLimit) {
+            std::fprintf(stderr,"Premio guardado: %s\n",e.what());
+            if(owner && (m.message.empty() || m.message==storageError)) m.message=receiptError;
+        }
+        m.saving=owner && receiptPending();
     }
 }
 void Garage::apply(Options& settings) const {
@@ -85,7 +136,7 @@ void Garage::apply(Options& settings) const {
 }
 void Garage::error(const std::exception& e) {
     std::fprintf(stderr,"Pilotos: %s\n",e.what());
-    menu_.message="No se pudo acceder a los tiempos";
+    menu_.message=storageError;
 }
 bool Garage::hover(GarageHit hit) {
     if(hit==menu_.hover) return false;
@@ -104,10 +155,16 @@ void Garage::animate() {
 }
 void Garage::refresh(unsigned first) {
     auto& m=menu_;
-    m.firstLap=first;
+    m.firstLap=m.page==GaragePage::awards?0:first;
+    m.firstAward=m.page==GaragePage::awards?first:0;
     m.lapCursor=0;
     m.history={};
-    if(db_) m.history=db_->history(m.key(),first,m.lapRows);
+    m.awards={};
+    if(db_) {
+        m.driver.career=db_->career(m.driver.id);
+        if(m.page==GaragePage::awards) m.awards=db_->awardPage(m.driver.id,m.firstAward,m.awardRows);
+        m.history=db_->history(m.key(),m.firstLap,m.lapRows);
+    }
 }
 void Garage::drivers() {
     auto& m=menu_;
@@ -126,7 +183,8 @@ void Garage::select(DriverProfile selected) {
         // Keep any uncommitted car/track choice when renaming or going back.
         m.driver.name=selected.name;
     } else {
-        db_->choose({selected.id,selected.car,selected.circuit});
+        m.session.weather=selected.weather;
+        m.session.aids=selected.aids;
         m.driver=std::move(selected);
         m.orbit=0;
     }
@@ -190,10 +248,30 @@ Garage::Result Garage::choose(GarageHit hit) {
         case drivers:
             if(!db_) break;
             if(m.page!=GaragePage::drivers)
-                returnPage_=m.page==GaragePage::history || m.page==GaragePage::lap?GaragePage::history:GaragePage::cars;
+                returnPage_=m.page==GaragePage::history || m.page==GaragePage::lap?GaragePage::history:
+                            m.page==GaragePage::awards?GaragePage::awards:GaragePage::cars;
             this->drivers();
             break;
         case history: m.page=GaragePage::history;refresh();break;
+        case awards: m.page=GaragePage::awards;refresh();break;
+        case settings: m.choice=unsigned(m.session.weather);m.page=GaragePage::settings;break;
+        case weather:
+            if(hit.index<3) {
+                m.session.weather=Weather(m.choice=hit.index);
+                refresh();
+            }
+            break;
+        case aid: {
+            auto& aids=m.session.aids;
+            std::array toggles{&aids.line,&aids.traction,&aids.stability,&aids.abs};
+            if(hit.index<toggles.size()) {
+                m.choice=hit.index+3;
+                auto& flag=*toggles[hit.index];
+                flag=!flag;
+                refresh();
+            }
+            break;
+        }
         case previousCar: case nextCar:
             direction_=hit.action==nextCar?1:-1;
             m.driver.car=cycleCar(m.driver.car,direction_);
@@ -227,17 +305,19 @@ Garage::Result Garage::choose(GarageHit hit) {
         case ghost: if(m.session.timed()) m.ghost=nextGhost(m.ghost);break;
         case light: m.light=Light((unsigned(m.light)+1)%3);break;
         case driver:
-            if(db_ && m.firstDriver+hit.index<m.profiles.size()) select(m.profiles[m.firstDriver+hit.index].driver);
+            if(db_ && m.firstDriver+hit.index<m.profiles.size())
+                select(db_->selectDriver(m.profiles[m.firstDriver+hit.index].driver.id));
             break;
         case add: edit(false);break;
         case rename: edit(true);break;
         case previous: case next: {
             bool pilots=m.page==GaragePage::drivers;
-            unsigned page=pilots?m.driverRows:m.lapRows;
-            unsigned first=pilots?m.firstDriver:m.firstLap;
+            bool prizes=m.page==GaragePage::awards;
+            unsigned page=pilots?m.driverRows:prizes?m.awardRows:m.lapRows;
+            unsigned first=pilots?m.firstDriver:prizes?m.firstAward:m.firstLap;
             if(hit.action==previous && first==0) break;
             first=hit.action==previous?first-page:first+page;
-            if(first>=(pilots?m.profiles.size():m.history.total)) break;
+            if(first>=(pilots?m.profiles.size():prizes?m.awards.total:m.history.total)) break;
             if(pilots) m.firstDriver=m.driverCursor=first;
             else refresh(first);
             break;
@@ -311,8 +391,31 @@ Garage::Result Garage::key(Key key,bool pad) {
         }
         return Result::stay;
     }
+    if(key==Key::settings || (pad && key==Key::garage && m.page==GaragePage::cars))
+        return fire(m.page==GaragePage::settings?done:settings);
     if(key==Key::garage) return fire(home);
     if(key==Key::drivers) return fire(drivers);
+    if(key==Key::inspect || (pad && key==Key::track && m.page==GaragePage::drivers))
+        return fire(m.page==GaragePage::awards?home:awards);
+    if(m.page==GaragePage::awards) {
+        if(key==Key::up || (pad && key==Key::track)) return fire(drivers);
+        if(key==Key::left) return fire(previous);
+        if(key==Key::right) return fire(next);
+        if(key==Key::confirm) return fire(done);
+        return Result::stay;
+    }
+    if(m.page==GaragePage::settings) {
+        if(key==Key::up || key==Key::down) {
+            m.choice=(m.choice+(key==Key::up?7u:1u))%8;
+        } else if(key==Key::right && m.choice<3) m.choice+=3;
+        else if(key==Key::left && m.choice>=3) m.choice=unsigned(m.session.weather);
+        else if(key==Key::confirm) {
+            if(m.choice<3) return fire(weather,m.choice);
+            if(m.choice<7) return fire(aid,m.choice-3);
+            return fire(done);
+        }
+        return Result::stay;
+    }
     if(m.page==GaragePage::routes || m.page==GaragePage::format) {
         bool routes=m.page==GaragePage::routes;
         if(key==Key::left || key==Key::right || (routes && key==Key::track) || (!routes && key==Key::mode)) {

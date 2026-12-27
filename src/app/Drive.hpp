@@ -20,11 +20,18 @@ public:
     // AppKit uses a bottom-left origin. Only a single pointer owns a drag.
     void press(float x,float y);
     bool hover(float x,float y);
-    void rotate(float fraction) {if(garage_) garage_->rotate(fraction);}
+    void rotate(float fraction) {
+        if(garage_) garage_->rotate(fraction);
+        else if(options_.view.inspecting)
+            options_.view.inspectionAngle=std::remainder(options_.view.inspectionAngle-tau*fraction,tau);
+    }
     bool rotating() const {return rotating_;}
     void release() {rotating_=false;}
     Panel panel() const;
     const Request& view() const {return options_.view;}
+    bool receiptPending() const noexcept {
+        return options_.view.race.saving || (garage_ && garage_->receiptPending());
+    }
     void suspend();
     void touchState(const phone::State& state) {
         auto& view=options_.view;
@@ -48,6 +55,7 @@ public:
     bool paused() const { return options_.view.paused; }
     bool idle() const {
         if(garage_) return !garage_->moving();
+        if(options_.view.inspecting) return !input_.pressed(Key::left) && !input_.pressed(Key::right);
         return paused() && !(review_.playing && (!review_.still ||
                input_.pressed(Key::left) || input_.pressed(Key::right)));
     }

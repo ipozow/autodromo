@@ -32,6 +32,26 @@ void equilibrium(float fx,float fy,float aero) {
                 fx,fy,aero,fl,fr,rl,rr,s.pitch*180/pi,s.roll*180/pi);
 }
 
+void damagedBodywork() {
+    for(auto car:cars) {
+        const float load=.5f*1.225f*spec(car).downArea*square(55.f);
+        auto measure=[&](Damage damage) {
+            float front=damage.frontDownforceFactor(),rear=damage.rearDownforceFactor();
+            Suspension ride;
+            ride.model=car;
+            for(int i=0;i<1200;++i) ride.step(loads(ride),0,0,load*(front+rear),0,front/(front+rear));
+            auto [fl,fr,rl,rr]=loads(ride);
+            CHECK(std::abs(fl+fr+rl+rr-spec(car).weight()-load*(front+rear))<.15f);
+            return V2{fl+fr,rl+rr};
+        };
+        Damage splitter{.front=.75f},wing{.rear=.75f};
+        CHECK(splitter.extraDragArea()>0 && wing.extraDragArea()>0);
+        auto base=measure({}),nose=measure(splitter),tail=measure(wing);
+        CHECK(nose.x<base.x && std::abs(nose.y-base.y)<.15f);
+        CHECK(tail.y<base.y && std::abs(tail.x-base.x)<.15f);
+    }
+}
+
 void singleWheel() {
     CHECK(Track::elevation(Track::halfWidth)==0);
     CHECK(Track::elevation(Track::kerbPeak)==Track::kerbHeight);
@@ -72,5 +92,6 @@ int main() {
     equilibrium(-weight,0,0);
     equilibrium(0,weight,0);
     equilibrium(-.4f*weight,.7f*weight,1320);
+    damagedBodywork();
     singleWheel();
 }

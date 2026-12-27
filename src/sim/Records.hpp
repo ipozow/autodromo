@@ -1,5 +1,7 @@
 #pragma once
+#include "Career.hpp"
 #include "Cars.hpp"
+#include "Conditions.hpp"
 #include "Track.hpp"
 #include <array>
 #include <cstddef>
@@ -23,12 +25,16 @@ struct LapTimes {
 struct LapResult {
     LapTimes times;
     std::int64_t date{}; // Unix seconds, zero for a migrated time without a date
+    std::uint64_t event{}; // zero for imported or unscored laps
 };
 struct DriverProfile {
     DriverID id{};
     std::string name;
     Car car{Car::bruma};
     Circuit circuit{Circuit::panorama};
+    Weather weather{Weather::dry};
+    DrivingAids aids{};
+    Career career{};
 };
 struct DriverCard {
     DriverProfile driver;
@@ -39,6 +45,8 @@ struct RecordKey {
     DriverID driver{};
     Car car{Car::bruma};
     Circuit circuit{Circuit::panorama};
+    Weather weather{Weather::dry};
+    DrivingAids aids{};
 };
 struct History {
     double best{};
@@ -46,31 +54,82 @@ struct History {
     unsigned total{};
     std::vector<LapResult> laps;
 };
+enum class AwardKind {timeTrial,race};
+struct AwardEntry {
+    AwardKind kind{};
+    Reward reward{};
+    unsigned position{}; // zero for a time trial
+    std::int64_t date{}; // Unix seconds at the lap crossing or race payout
+    double seconds{}; // lap or race time, zero if missing
+    std::int64_t reputationAfter{};
+    const char* promotion{}; // static rank name, null when the rank did not change
+    bool details{},clean{}; // clean and level only apply to a known race
+    Car car{};
+    Circuit circuit{};
+    Weather weather{};
+    unsigned laps{},level{};
+    bool assisted{},personalBest{}; // time trials only, best at the time of the page read
+};
+struct AwardPage {
+    std::vector<AwardEntry> entries;
+    unsigned total{};
+};
+// The transaction returns a balance only if it published a new award.
+// A time-trial batch reports its combined payout and final balance.
+struct AwardReceipt {
+    Reward reward{};
+    std::optional<std::int64_t> reputationAfter;
+};
+struct LapReceipt : AwardReceipt {
+    double best{}; // winning time in this transaction's category
+    bool installed{}; // this batch supplied the winning recording
+};
 // A tape is borrowed only during a database call, never by a later transaction.
 struct TapeView {
+    static constexpr unsigned currentFormat=5;
     double seconds{};
     std::uint64_t geometry{},checksum{};
     std::span<const std::byte> keys;
+    unsigned format{currentFormat};
 };
 
 // One connection per owner. UI reads happen at menu transitions and page
 // changes. A background job opens a separate connection for a finish.
 class RecordBook {
 public:
-    explicit RecordBook(const std::filesystem::path& folder);
+    enum class LockWait { normal, none, shutdown };
+    explicit RecordBook(const std::filesystem::path& folder,LockWait wait=LockWait::normal);
     ~RecordBook();
     RecordBook(const RecordBook&)=delete;
     RecordBook& operator=(const RecordBook&)=delete;
     static constexpr unsigned nameLimit=16;
     static bool validName(std::string_view s);
     DriverProfile active() const;
+    Career career(DriverID id) const;
+    // Newest payment first. Old balances without a known payment order
+    // contribute to reputationAfter but cannot be shown as recent awards.
+    AwardPage awardPage(DriverID driver,unsigned offset,unsigned limit) const;
+    std::vector<AwardEntry> recentAwards(DriverID driver,unsigned limit=5) const {
+        return awardPage(driver,0,limit).entries;
+    }
     std::vector<DriverCard> drivers() const;
     DriverProfile create(std::string_view name);
+    // Activate by ID without writing back a potentially stale garage card.
+    DriverProfile selectDriver(DriverID id);
     void rename(DriverID id,std::string_view name);
     void choose(RecordKey key);
     History history(RecordKey key,unsigned offset=0,unsigned limit=6) const;
     bool imported(Circuit circuit) const;
-    void save(RecordKey key,std::span<const LapResult> finishes,TapeView fastest={},bool legacy=false);
+    // Live results require a nonzero event and a positive date. Unscored
+    // history rows are ignored outside the explicit one-time legacy import.
+    LapReceipt saveWithReceipt(RecordKey key,std::span<const LapResult> finishes,TapeView fastest={},bool legacy=false);
+    AwardReceipt awardRaceWithReceipt(RecordKey key,const RaceFinish&);
+    Reward save(RecordKey key,std::span<const LapResult> finishes,TapeView fastest={},bool legacy=false) {
+        return saveWithReceipt(key,finishes,fastest,legacy).reward;
+    }
+    Reward awardRace(RecordKey key,const RaceFinish& finish) {
+        return awardRaceWithReceipt(key,finish).reward;
+    }
     bool read(RecordKey key,const std::function<bool(const LapTimes&,TapeView)>& accept) const;
 private:
     sqlite3* db_{};

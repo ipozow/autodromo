@@ -19,6 +19,7 @@ struct Snapshot {
     TrialView trial{};
     TrailSnapshot trail;
     RaceView race{};
+    bool retired{};
 };
 
 // The render thread receives immutable snapshots while the physics thread steps the field.
@@ -38,6 +39,7 @@ public:
 private:
     using Timer=std::chrono::steady_clock;
     void run();
+    void retryAward(std::unique_lock<std::mutex>&);
     std::mutex mutex_;
     std::condition_variable cv_;
     LapRun session_;
@@ -51,7 +53,7 @@ private:
     std::shared_ptr<DrivingKeyboard> keyboard_;
     bool clearSteering_{};
     Pose previous_,current_;
-    bool scripted_, stop_{},paused_{},reset_{},stepping_{};
+    bool scripted_, stop_{},paused_{},reset_{},stepping_{},retired_{},awardRequested_{};
     Timer::time_point boundary_;
     std::uint64_t ticks_{};
     double work_{},discarded_{};

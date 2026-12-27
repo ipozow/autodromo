@@ -1,6 +1,6 @@
 # Architecture decision record
 
-The initial playable build established decisions 001–009. Mount Panorama, record keeping and replay work extended them through 030. Entries 031–034 cover the phone target, per-driver timing, the vehicle lineup and the garage. Decisions 035–038 cover Spa, race dynamics, field rendering and timing. See the [dependency review](references.md), [measurement protocol](performance.md) and [tests](testing.md) for the evidence behind the choices.
+Entries describe the build at the time of each decision. Later entries refine or replace earlier parameters. The initial playable build established decisions 001–009. Mount Panorama, record keeping and replay work extended them through 030. Entries 031–034 cover the phone target, per-driver timing, the vehicle lineup and the garage. Decisions 035–043 cover Spa, race dynamics, field rendering, records and steering. The 0.6 Mac work starts at [044](#044--one-surface-model-for-a-whole-event). See the [dependency review](references.md), [measurement protocol](performance.md) and [tests](testing.md) for the evidence behind the choices.
 
 ## 001 · Platform boundary
 
@@ -24,7 +24,7 @@ The fictional rear-drive coupe has a torque map, rev limiter, six forward gears,
 
 Grand Central Dispatch jobs prepare meshes, scenery, skies, photography, trees, noise and the atlas. The first frame waits for required work. Resize can prepare a scaler asynchronously with one request in flight per view. Indexed geometry and contiguous batches use shared buffers and Apple SIMD types. Manual NEON intrinsics need a measured benefit.
 
-The CPU coupe baker traces 48 directions per vertex against a bounding volume hierarchy and stores local visibility in the upper color byte. The `admesh` v4 loader validates signature, exact size, bounds, normal and coordinate values, indices, materials and triangle-aligned glass, exterior and cabin ranges before GPU allocation. Bruma S6 has 115,033 vertices of 40 bytes and 158,460 triangles with 32-bit indices. The exterior accounts for 93,790 triangles.
+The CPU coupe baker traces 48 directions per vertex against a bounding volume hierarchy and stores local visibility in the upper color byte. The `admesh` v4 loader validates signature, exact size, bounds, normal and coordinate values, indices, materials and triangle-aligned glass, exterior and cabin ranges before GPU allocation. The initial Bruma S6 had 115,033 vertices of 40 bytes and 158,460 triangles with 32-bit indices. In the 0.6 build it has 164,404 vertices and 229,864 triangles, of which 110,606 belong to the exterior.
 
 ## 005 · Metal 4 submission
 
@@ -32,7 +32,7 @@ One queue and reusable command buffer serve three in-flight slots. Each owns an 
 
 1. Generate mipmaps and capture the distant terrain into a static cube on startup.
 2. Select groups and LOD on the GPU with wind displacement included in bounds. Gather visible indices per view.
-3. Refresh a slot's 256²-per-face near probe after more than 22 cm of movement. Stabilize the 2048² sun shadow map on a texel grid. Render the 896 × 256 rear view when required.
+3. Refresh a slot's 256²-per-face near probe after more than 22 cm of movement or a change in the incident light field (see [053](#053--filter-local-and-distant-radiance-together)). Stabilize the 2048² sun shadow map on a texel grid. The 0.6 cockpit adds a 1024² vehicle shadow map and two 416 × 160 door mirrors to the 896 × 256 rear view.
 4. Render linear RGBA16F. Multisampled color, multisampled velocity and transient depth use memoryless storage. Resolve only data needed downstream.
 5. Derive motion from a previous pose estimated at 1/144 s, including wheel movement. RG8Snorm vectors encode output displacement. Reject incompatible velocities. Composite to an SDR BGRA8 sRGB output with the HUD last.
 
@@ -227,3 +227,149 @@ In 0.5.1, the controller could request up to 3.5° of steering for half a second
 [AppKit](../src/app/Main.mm) starts each turn and accepts releases even when the window's first responder changes. While the game window has focus, [GameController](https://developer.apple.com/documentation/gamecontroller/gckeyboard) can also release the eight driving keys on a [separate queue](https://developer.apple.com/documentation/gamecontroller/gcdevice/handlerqueue). This path can only clear a held key. It has a weak reference to the driving state and no access to the driver database or renderer. A missing keyboard profile leaves AppKit in charge.
 
 The [simulation worker](../src/sim/Simulation.cpp) consumes the held keys and latest tap under a short lock on each tick, including catch-up steps. Duplicate releases have no effect. Releasing a newer key can expose a held older direction without generating another tap. The [release tests](testing.md#mac-keyboard-recovery) separate steering travel from display timing.
+
+## 044 · One surface model for a whole event
+
+The event fixes its [weather](../src/sim/Conditions.hpp) for all six drivers. [RoadFilm.h](../src/sim/RoadFilm.h) evaluates a position-dependent coverage field in C++ and MSL. The solver samples each tire separately. Pickup, drainage and cooling continue at 240 Hz when the display misses a frame. Wet highlights, wheel spray and tire hiss follow the same conditions. Coverage is dimensionless. This model has no fluid transport between depressions.
+
+One phase function drives the wiper mechanism and its sound. On the GPU the blade path determines when each region of glass last cleared. The reverse-depth test keeps rain behind hands, controls and the mirror housing. A narrow strip of existing glass indices draws the ceramic border in the same render pass. The final glass layer adds dashboard reflection and carries the water height in the negative range of the floating-point alpha channel. The resolve reconstructs an optical slope without a second copy of the scene.
+
+## 045 · Recoverable slides and persistent damage
+
+The tire solver budgets longitudinal and lateral forces together. The direction of sliding friction at lock follows the contact velocity. Releasing the brake lets the wheel spin up again. Countersteer is subject to the same force, heat and load limits as the original turn. The [maneuver tests](dynamics.md#recovery-regression) distinguish a catch from an immediate return of the steering rack.
+
+Use the contact impulse per unit mass to assess a strike. A high-speed scrape along a barrier may do little mechanical damage. A perpendicular strike at the same road speed can end the session. Repeated contact passes within a tick separate a pile-up without billing the same pair for a second impact. The solver carries four damaged body regions, independent tire damage and a drivetrain state. Recovery preserves damage, toe error, temperatures and charge. Starting another event supplies a fresh car.
+
+The [shared deformation code](../shaders/Damage.h) maps those values and peak impact speed to panel motion, a folded mirror, a bent wing and tire shape. The mirror camera reflects the driver's incident ray about the rotated glass normal. The shadow, inspection view and running car use the same deformed geometry. Sparks, fragments and cracks are visual effects. This approximation has no material fracture solver or detachable rigid bodies.
+
+## 046 · Electric drive and acoustic feedback
+
+The [Arco E](dynamics.md#arco-e) uses the same axles, tire contact, steering input and race logic as the combustion cars. A fixed reduction connects the rear motor to the differential. The solver integrates signed battery power, limits regeneration near full charge, and assigns the remaining braking demand to the disks. Controls, instruments and the driver aids see the same available torque.
+
+The audio callback receives an immutable [control snapshot](../src/app/DriveSound.hpp). The display thread evaluates traffic, reflections and camera motion. [Synth](../src/audio/Synth.cpp) keeps oscillator, noise and delay state across buffers, including the independent front and rear contact sounds. Offline exports use this path too. See the [acoustic tests](sound.md#verification).
+
+## 047 · Assistance and comparable laps
+
+The four options have stable bit positions shared by settings, HUD and telemetry. [Guidance](../src/render/Guidance.hpp) computes a display-only profile using the car's available braking and cornering capacity. Thirty-two samples follow the car around the loop. Road-space labels take their speed at the center of the plate and use the instrument glyph atlas. The wet and dry lines stay on the road as the camera moves.
+
+Traction control, stability control and ABS operate through existing torque and brake inputs. Any combination of these three selects the assisted record class. The visual guide alone keeps the original class. Driver, vehicle, circuit, weather and class identify the fastest saved ghost. The [matrix](dynamics.md#comparing-assistance-on-a-timed-lap) checks identical states with the visual guide toggled.
+
+## 048 · The finish line and the official result
+
+[Race](../src/sim/Race.cpp) interpolates crossings within each physics tick. The physical crossing and official time are separate. A confirmed shortcut increments the penalty. The player stops at the flag and stops exchanging contact or wake forces. Rivals run until their times can no longer affect the player's place. During that interval the provisional table hides the stopped car, accepts pause and shows the remaining time. A bounded worker drain on exit covers a close immediately after crossing. Leaving before the finish earns no payment.
+
+The [track limits rules](racing.md#track-limits-and-classification) account for legal kerb use, re-entry and distance returned by recovery. They apply to every entrant. A lap with a recovery or a confirmed cut cannot set the race's fastest lap. Time trials use their own validity rule.
+
+## 049 · One award per event
+
+Use an event identifier across write attempts. The award ledger and its lap or race detail commit together in the local [record book](../src/sim/Records.cpp). Receipts carry the balance at that commit, so opening another driver's card cannot change an earlier promotion. The renderer performs no database queries. The local [career](career.md) tracks credits and seven reputation ranks. Neither currency buys grip or changes the AI. Profiles from earlier schemas retain their times without retroactive payment.
+
+## 050 · Reading performance and physics together
+
+The [frame log](../src/render/Metrics.hpp) carries the active weather and aid masks, actual interventions, energy, tire and brake state, damage, mirror count, penalties and classification state. The optional GPU pass timestamps include the wet reflection. [The report tool](../tools/medir.py) accepts archived schemas. On new runs it also checks the physical and corrected times, field ranges and validity of a pending result. A submitted frame, a timed GPU interval and a drawable presented on screen are distinct observations.
+
+## 051 · Light through the windows
+
+The local reflection cube already supplies 1,536 incoming directions for diffuse lighting. In the driver's view, weight these same samples toward the windscreen and the two side windows in chassis space. Normalize each lobe by its own integrated solid angle. Its RGB triplet fits in the spare lanes of the nine [irradiance coefficients](../src/render/Irradiance.h). Changing cameras or rotating in place invalidates that cache even if the car has not advanced.
+
+The [cabin shader](../shaders/Cabin.h) approximates the diffuse contribution of each window with a finite disk. Interpolate it from vertices, then evaluate grain, contact occlusion, direct shadows and the reflected direction per pixel. A reflection from a polished switch sees bright scenery only inside the projected bounds of the glass. Separate pipeline variants keep this interpolant out of the terrain, other vehicles and exterior cameras. Both stages use the same function constant.
+
+The cabin still uses approximate window shapes and an artistic bounce term. It does not trace multiple bounces between the dashboard and the driver's suit. `world.irradiance` integrates constant and linear incident fields. `metal4.conditions` reads the actual buffer in every frame slot while alternating cameras at rest.
+
+## 052 · Keep a driver visible in traffic
+
+A narrow LED strip can be thinner than one cell of the [opponent mesh reduction](../src/world/RivalGeometry.cpp). Keep the original outward-facing emitter vertices even at a distance. At the intermediate level keep wipers and wing endplates intact, cluster the driver separately from the shell, and retain the original transforms for steering and suspension. The helmet uses finer cells than the dashboard. Omit the live instrument faces. These cars do not display the player's lap time.
+
+Use the intermediate level above 32 projected pixels per metre, including in mirrors. It has three contiguous index ranges for glass, opaque surfaces and the masked deck. Render the glass after the opaque field using the same optical model as nearby cars. At or below 32 pixels per metre the glass is opaque. Above 108 pixels per metre the main camera draws the complete car. The independent shadow and reflection passes keep a lower triangle budget. The offscreen `--full-grid` option allows a matched comparison.
+
+## 053 · Filter local and distant radiance together
+
+After the [local scene](../src/render/Renderer.cpp) writes depth on the six cube faces, draw one far-plane triangle per face into the same attachments. Only uncovered samples need the sky, distant ridges and haze. [Both the GPU and the reference integrator](../src/render/Irradiance.h) derive their directions from the cube face projection. Generating mipmaps after compositing makes a coarse reflection an average over the whole scene, even along rooflines and trees. The clear coat, wet asphalt and diffuse convolution can each use a single cube lookup per direction. The sun disk stays in the direct lighting term.
+
+Each in-flight slot tracks translation, cabin orientation, weather, nearby opponents, bodywork damage and lamp state. The overcast sky moves with simulation time, so a parked car refreshes the cube as clouds advance. During pause the clock stops. The [GPU tests](../tests/conditions_gpu_tests.cpp) advance the sky on a stationary car and then restore the earlier time. A rival reflecting itself and distant architectural glass still use the separate horizon function because the probe origin follows the player.
+
+## 054 · Carry loose material across the surface boundary
+
+Each [wheel](../src/sim/Vehicle.hpp) owns its retained deposit. Contact and rolling distance change the deposit at simulation rate. Steering aids, lap recording and rendering consume the resulting state. The advisory estimates the grip of the dirtiest tire over the next few meters. Its transient adjustment stays outside the cached braking envelope. On an otherwise clean road the line recovers progressively without rebuilding a lap of pace samples.
+
+[TireTrail](../src/sim/TireTrail.hpp) distinguishes a slide from rolling off the shoulder. Sliding keeps its skid ribbon. A rolling tire leaves a faint plume which decays with its deposit. In dry gravel [Metal](../shaders/Race.metal) reuses the inactive ribbon triangles to throw individual stones on short ballistic arcs. A stone falls to its local road plane and cannot damage another car. The tire material uses the wheel's rotating coordinates in both the world and the [inspection bay](../shaders/Studio.h), so a paused car keeps the marks in place. These visual details do not feed forces back to the simulation.
+
+## 055 · Register damage to the glazing
+
+The windshield and rear window slope in opposite directions. [Projecting](../src/render/BladePath.h) each onto its own tangent plane keeps both drops and fracture lengths in local meters. The taller Cala roof uses its own rear tangent. [The mesh test](../tests/mesh_tests.cpp) compares every exposed rear triangle edge to its projection. The cabin, chase view and inspection stage share these coordinates.
+
+Two fixed sites on the laminated windshield respond to front and flank damage. An impact on the other side can add fissures without swapping the previous origin across the car. [The shader](../shaders/Weather.h) adds fine cell boundaries to simulate a broken side pane retained by film, with a distant average below pixel scale. The [Metal test](../tests/conditions_gpu_tests.cpp) follows bright pixels in the driver's field of view across two successive contacts. It allows small changes in reflected light and occlusion.
+
+Evaluate screen-space derivatives for both fracture sites before selecting their contributions. Evaluating one inside a divergent branch made a repeated draw of the same car produce different hairline cracks. Keep the droplet footprint continuous too. [WaterDrop.h](../src/render/WaterDrop.h) reserves space in the rotated cell for each bead's radius, stretch and travel. The car shader blends three body-local projections so a bead follows the paint through a change in heading.
+
+## 056 · Preserve the skyline in the mirrors
+
+A hard distance cutoff saved work but removed the hill behind the bridge at Spa. The circuit vertex function now skips vehicle deformation while retaining flags and moving branches. The [terrain builder](../src/world/BathurstLand.cpp) records each 5 m cell's highest vertex and minimum elevations over 3 × 3, 9 × 9 and 27 × 27 cells. This adds one 4.11 MiB buffer on the two elevated circuits. Bahía Clara uses the frustum alone.
+
+[Each camera](../src/render/Coverage.hpp) must start above the ground, including its entire near plane. The test extends at most 360 m and allows for the tile diagonal and elevation difference when verifying that every intervening tile uses the continuous high-detail surface. The [visibility kernel](../shaders/Race.metal) takes cross sections of the rays to a batch's bounding box. A batch can be skipped if an entire section lies below opaque ground. Sparse probes may miss opportunities to discard geometry. A missing height sample, oversized footprint or unsafe camera keeps the original draw.
+
+The Spa grandstand plinth uses separate depths for its concrete and metal returns. Coplanar faces made one of the stripes appear and disappear with changes in transform precision. The mesh test checks all twelve ends. The raked slab and the canopy run continuously along each stand, with a single structural frame at each shared aisle.
+
+## 057 · Follow the tyre footprint
+
+The suspension measures hub displacement from static equilibrium. Subtracting the whole normal load again would lift a resting tyre by its static spring deflection. Pass the preload and the current deflection separately, along with the road normal transformed into each spinning wheel's own frame. The same [profile](../shaders/Damage.h) drives shadows, reflections, traffic, the ghost and the close car. The contact patch cannot pull an airborne wheel down, change the brake disc or feed extra grip into the simulation.
+
+On steep bends, a nearest centreline chord can jump between two equally close neighbours on opposite sides of a road section. [Locate the foot between the cross sections](../src/render/TyreGround.hpp) and interpolate the height of the matching asphalt triangle. Use the smooth station normal to keep the sidewall from snapping at a diagonal. At a kerb, fit the plane across both shoulders of a nominal 280 mm footprint and move it up to clear the crest. Blend back to load-based deformation outside the paved runoff. This approximates a footprint with a single plane. Severe impacts on loose ground can still leave a gap or clip a tread edge.
+
+Keep the stagger of loads and hub positions in the live suspension solve. For stored laps, [interpolate](../src/sim/TimeTrial.cpp) the recorded normal forces between adjacent 120 Hz keys so the ghost and the audio in a slow-motion replay change continuously. This requires no new recording fields.
+
+## 058 · Look through the rear glass
+
+The interior mirror uses the same centre, orientation, setback and projection in the [mirror camera](../src/render/View.cpp) and the [rear-pane intersection](../src/render/RearGlass.h). Two tangent corrections place each reflected ray on a polynomial fit of the original canopy. Match the heater lines, ceramic border, droplets and fracture sites to the exterior glass in metres. The interior reflector stays dry. Outside mirrors still carry their own water.
+
+The Bruma and Filo render their own wing into the centre mirror from a contiguous range of original indices. The supports bend with rear damage. The separate HUD mirror in an exterior view keeps the unobstructed camera. The interior approximation excludes seat backs and trim reflected inside the glass.
+
+## 059 · Block direct sunlight under full cloud cover
+
+In the storm preset the overcast dome has already replaced the solar disc. A small direct term still produced hard reflections from polished surfaces and required both moving shadow maps. [Use the same test](../src/render/Frame.h) for solar irradiance, the two depth passes, foliage, the dashboard reflection and the scene. Rain keeps a weaker directional component. The inspection stage always has its own softboxes. Ambient occlusion, contact shadows, the light probe and reflected brake lamps remain active in all three weather presets.
+
+A competitor behind the camera may still be visible in a body panel. Populate the [opponent transforms](../src/render/Renderer.cpp) for the reflection cube independently of the shadow casters. The GPU tests alternate the weather through all three frame slots, check for stale depth and verify a mixed grid with five reflected cars outside the camera frustum.
+
+## 060 · Filter radiance and material coverage explicitly
+
+A readback on the M1 Pro showed that the previous mip generation path selected the lower-right texel of each 2 × 2 patch. In one local environment all 523,776 channel values below level zero matched that sample. This made narrow highlights, foliage and distance markers unstable. The observation applies to this configuration. The implementation does not depend on a driver choosing a particular reconstruction filter.
+
+[Material levels](../src/render/Filtering.hpp) use disjoint texture views and a linear-light area average. The colour channels of sRGB surfaces are decoded on read and encoded on write. Premultiplied leaf coverage, numeric maps and masks stay linear. The last 15-to-7 and 3-to-1 reductions integrate partial rows right through the bottom edge. A barrier separates dependent dispatches. Source and destination bindings expire after the load commands finish. Directional signs use anisotropic filtering and a slight increase in contrast once a stroke approaches one pixel.
+
+For the 256 × 256 cube faces, [one dispatch](../shaders/Filtering.h) builds five filtered levels. A group reads 32 × 32 samples, averages each 2 × 2 block and weights the next levels by the solid angle at each block centre. The same kernel processes the distant ridges once and the local radiance when a frame slot needs a fresh reflection. The filter keeps 3 KiB of scratch per group. Each group owns every output texel it writes. The local pass begins after the cube's fragments and completes before projecting the diffuse light onto spherical harmonics. Filtering inside each face approximates the footprint of a rough reflection. It omits GGX convolution across face boundaries.
+
+The [Metal shading language specification](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf) describes cube access in section 6.13.6. The [GPU capability tables](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) distinguish formats that can be written from those supporting simultaneous read and write through one view. The two views here reference separate levels of the same allocation. No second copy of the environment is required.
+
+## 061 · Preserve detail in headlights and sun glints
+
+The first bright band on a silver Bruma in the Spa grid test persisted when we disabled all lamp emission. Separating direct, indirect and emissive contributions identified the highlight as direct sunlight on the bumper. The [display curve](../shaders/Race.metal) adds a quadratic term to its denominator above 0.73 in scaled scene units. The curve and its first derivative are continuous at the join. Matching the second-order coefficients makes the limit one. It leaves the dark cabin response intact.
+
+[Headlights](../shaders/Lamps.h) retain a different origin for each optical profile in the V coordinate. The vertex stage selects the profile before rasterization. All vertices on a triangle must agree, since a partially covered pixel can have an extrapolated V at the pixel centre. Limit the profile at the edge of an emitter and blend towards its average when the footprint is too wide to resolve it. The [mesh checks](../tests/mesh_tests.cpp) enforce the profile boundaries, and [Metal checks](../tests/conditions_gpu_tests.cpp) look for a continuous, bright diffuser with unclipped highlights.
+
+## 062 · Fit the player's sun map to the car
+
+The [camera code](../src/render/View.cpp) projects an envelope around the body onto the two light axes and caps each extent by the former 2.70 m sphere. The high-sun preset aligns one axis with the projection of the car's longitudinal axis. For the evening presets, world up keeps the basis defined when the road crests towards the sun. The preset is fixed for an event.
+
+The CPU calculates the two half extents and both bias terms once per car projection. The full-size pass and corner replay read the same `carSunFilter` values from [the frame](../src/render/Frame.h) during [shadow filtering](../shaders/Race.metal). The depth slope uses each axis separately. The normal and depth offsets follow the mean texel footprint. Four bilinear comparisons integrate a separable 1-2-1 kernel on the car. The track and showroom keep their 1-1-1 kernels. The same 1024 × 1024 texture serves all live views of the player's car. [Camera tests](../tests/camera_tests.cpp) include the mirrors, splitter, spoiler and roof in the coverage checks.
+
+## 063 · Find suspension height across a corner
+
+[RideSurface](../src/sim/RideSurface.hpp) brackets each contact between adjacent transverse sections. A cubic Hermite curve connects their banked elevations with continuous longitudinal slope. Subtract the height of the chassis reference plane before converting back to single precision. The [rendered footprint](../src/render/TyreGround.hpp) uses the same section search and still meets the triangles of the rendered surface.
+
+The timing system keeps its original projection. The tyre still encounters the raised profile of each kerb. [Vehicle tests](../tests/vehicle_features_tests.cpp) exercise transitions through real lift, braking and changing steering load.
+
+## 064 · Rejoin without gaining ground
+
+[Race recovery](../src/sim/Race.cpp) searches backwards in 8 m intervals. After applying the existing longitudinal exclusion zone, it looks for traffic within two seconds that could run out of braking distance in the selected weather. When necessary it places the stationary car on the opposite side, inside both the track edge and the barrier. It checks the new position against the projection used by the lap clock and moves back if the projection would give the driver any distance. This preserves contact and damage rules for returning cars.
+
+## 065 · Water left in the air
+
+In wet races, [SprayMeter](../src/sim/Spray.h) samples the two halves of the player's windscreen against recent rear-tyre paths at 40 Hz. The CPU uses the same mean plume expansion, transport and suspension time as the particles. Path length, tyre load, standing water and the receiver's speed affect the signal. Only particle rendering adds the turbulent displacement.
+
+The [sound](sound.md) follows a 75 ms average. Each side keeps four integrals covering the last 75, 250, 600 and 1,400 ms. The [glass shader](../shaders/Weather.h) interpolates the history at the time since the last pass of the blade. The [wiper clock](../src/sim/Wipers.h) includes both strokes and the parked interval. Fine spray on unwiped glass drains over 600 ms. The history belongs to the race, so a camera cut or render stall cannot clear it. The plume is a local optical and acoustic estimate. It never alters the tyre contact forces.
+
+## 066 · Keep local light draws in order
+
+The probe draws geometry within 68 m of each bounding sphere. The near sun pass uses 94 m. Both formerly scanned all non-wire ranges at every submission. [LocalLightRanges](../src/render/Coverage.hpp) reserves room once and retains the original order. It rebuilds when the query point moves more than 48 m from the cached centre. The broad phase includes that extra distance and a rounding margin. Each pass still uses its own exact distance and LOD rule. The static sun map scans the original scene once.
+
+The CPU also regenerates the phase of spray particles at each draw, including during replay. [TireTrail](../src/sim/TireTrail.hpp) now divides the float inputs in double precision before subtracting the nearest multiple of the period with one fused operation. A float reciprocal changed the direction of some particles at the half-period boundary. The [replay test](../tests/trial_tests.cpp) checks both sides of these boundaries, ties and signed zero against the previous remainder function.

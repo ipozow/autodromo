@@ -1,20 +1,21 @@
 # Garage, drivers and saved laps
 
-On a fresh installation the first driver is **Piloto 1**. The starting combination is the Bruma S6, Mount Panorama, daylight and time trial. Each profile remembers the car and circuit from its last committed selection. Choose a driver's name to switch. Select **Renombrar** to change the active name without losing results. Select **Nuevo piloto** to create a separate history.
+On a fresh installation the first driver is **Piloto 1**. The starting combination is the Bruma S6, Mount Panorama, daylight, dry conditions and time trial. Starting a run saves its car, circuit, weather and four assist switches for the active driver. Choose a driver's name to switch. Select **Renombrar** to change the active name without losing results. Select **Nuevo piloto** to create a separate history, balance and rank.
 
 ![A Filo V8 on the Metal studio stage with the car, circuit, lighting and ghost controls](garage.png)
 
 ## Choosing a car
 
-Drag across the car to inspect it. Use the arrows to change models. The [vehicle specifications](../src/sim/Cars.hpp) drive the power, torque and mass shown on the left. A semi-automatic six-speed transaxle drives the rear wheels. The models share suspension hard points and tire radius.
+Drag across the car to inspect it. Use the arrows to change models. The [vehicle specifications](../src/sim/Cars.hpp) drive the power, torque and mass shown on the left. The three combustion cars use a six-speed transaxle. The [Arco E](dynamics.md#arco-e) drives through a single reduction and recovers energy under braking. All four cars use rear-wheel drive and share suspension hard points and tire radius.
 
 | Model | Engine | Peak power | Peak torque | Mass | 0–100 km/h | Braking distance | Bahía Clara | Mount Panorama | Spa-Francorchamps |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Cala R4 | Inline four | 145 kW | 236 Nm | 1,190 kg | 6.202 s | 39.63 m | 1:21.645 | 3:32.377 | 4:00.546 |
-| Bruma S6 | V6 | 296 kW | 437 Nm | 1,325 kg | 4.307 s | 36.66 m | 1:18.008 | 3:18.011 | 3:43.759 |
-| Filo V8 | V8 | 456 kW | 623 Nm | 1,280 kg | 3.557 s | 32.00 m | 1:16.690 | 3:11.214 | 3:37.103 |
+| Cala R4 | Inline four | 145 kW | 236 Nm | 1,190 kg | 6.202 s | 39.63 m | 1:21.645 | 3:32.344 | 4:00.528 |
+| Bruma S6 | V6 | 296 kW | 437 Nm | 1,325 kg | 4.307 s | 36.66 m | 1:18.008 | 3:17.997 | 3:43.748 |
+| Filo V8 | V8 | 456 kW | 623 Nm | 1,280 kg | 3.557 s | 32.00 m | 1:16.690 | 3:11.204 | 3:37.097 |
+| Arco E | Single motor | 346 kW | 520 Nm | 1,670 kg | 4.231 s | 34.51 m | 1:17.401 | 3:15.398 | 3:40.866 |
 
-These are **in-simulation measurements** from the 0.5 development build. Run `build/release/fleet_tests assets` and [the Spa test](../tests/spa_tests.cpp) with `build/release/spa_tests assets` after building. The [test](../tests/fleet_tests.cpp) applies full throttle from rest on the Bahía Clara grid, interpolates the crossing of 100 km/h and measures stopping distance from the next simulation tick under full braking. Lap times use the same deterministic driving controller from the standard grid at 240 Hz. They describe that controller and setup. They do not predict real cars, human lap records or GPU performance.
+These are **in-simulation measurements** from the 0.6 development build on dry asphalt with optional assists off. Run `build/release/fleet_tests assets` and [the Spa test](../tests/spa_tests.cpp) with `build/release/spa_tests assets` after building. The [test](../tests/fleet_tests.cpp) applies full throttle from rest on the Bahía Clara grid, interpolates the crossing of 100 km/h and measures stopping distance from the next simulation tick under full braking. Lap times use the same deterministic driving controller from the standard grid at 240 Hz. They describe that controller and setup. They do not predict real cars, human lap records or GPU performance.
 
 ## Garage controls
 
@@ -26,6 +27,10 @@ The interface uses Spanish labels. Click or tap the corresponding action, or use
 | Profiles / saved times | U / F or up / down | D-pad up / down |
 | Circuit / lighting | Tab / K | LB / RB |
 | Open the session selector | L | Y |
+| Weather and assists from the garage | O | Menu |
+| Move, select or toggle in Ajustes | Arrows, Enter | D-pad, A |
+| Rewards for the active driver | J | LB in Pilotos |
+| Previous / next rewards page | Left / right | D-pad left / right |
 | Select time trial, race or practice | Left / right, Enter | D-pad left / right, A |
 | Choose laps / difficulty in race setup | Up / down | LB / RB |
 | Switch between one-make and mixed in race setup | G | X |
@@ -42,17 +47,23 @@ On Mac, type a name and press Enter. A name accepts up to 16 characters, includi
 
 **A parrilla** starts a new race. For time trials and practice, use **Salir a pista** or **Nueva tanda** if a drive is already open. **Continuar** resumes the original run. The current driver must match the driver who started the run to resume it. Practice and [races](racing.md) leave time-trial records unchanged. Click or tap the circuit tile to compare all three maps and elevation profiles. **Tab** or **LB** cycles circuits directly.
 
+## Weather and rewards
+
+Open **Ajustes** before starting a run. Choose a weather card, then toggle any combination of **Trazada y velocidad**, **Control de tracción**, **Control de estabilidad** and **Frenos ABS**. The footer shows the class for the next event. Resuming an active drive preserves that event's existing conditions. See [weather and driving aids](conditions.md).
+
+Open **Premios** to check the current driver's balance, reputation, progress to the next rank and recent results. Use the arrows to page through older payments. The [reward guide](career.md) explains how position, race length, difficulty and clean driving affect each entry. A result belongs to the driver who started the event, even if a write finishes after switching profiles.
+
 ## Reading saved results
 
-**Tiempos** lists completed valid laps for the active driver, car and circuit, newest first. Switch car or circuit to inspect another combination. The table shows local date and time, the lap, three sectors and the gap to the personal record. Open a lap to see the corner times, including all 23 turns at Mount Panorama, 19 at Spa-Francorchamps and eight at Bahía Clara. An orange edge shows the selected row. Teal marks personal bests. **Empate** means the displayed lap time matches the record to a millisecond. Full-precision crossing times determine which recording the game retains.
+**Tiempos** lists completed valid laps for the active driver, car, circuit, weather and [assist class](career.md#comparing-lap-times), newest first. Change the selection to inspect another combination. The table shows local date and time, the lap, three sectors and the gap to the personal record. Open a lap to see the corner times, including all 23 turns at Mount Panorama, 19 at Spa-Francorchamps and eight at Bahía Clara. An orange edge shows the selected row. Teal marks personal bests. **Empate** means the displayed lap time matches the record to a millisecond. Full-precision crossing times determine which recording the game retains.
 
-**Mejor personal** is the default. At the first timed crossing the cyan ghost starts the fastest valid lap saved for the current driver, car and circuit on this device. A faster finish replaces it immediately for the next lap. An exact tie, a slower time or an invalid lap keeps the record intact. Choose **Vuelta anterior** to chase the last valid lap of the current session. Historical lap entries keep split times. Only the best trajectory persists between sessions. See [the timing guide](time-trial.md) for turn replay, validity and comparison clocks.
+**Mejor personal** is the default. At the first timed crossing the cyan ghost starts the fastest valid lap saved for that combination on this device. A faster finish replaces it immediately for the next lap. An exact tie, a slower time or an invalid lap keeps the record intact. Choose **Vuelta anterior** to chase the last valid lap of the current session. Historical lap entries keep split times. Only the best trajectory persists between sessions. See [the timing guide](time-trial.md) for turn replay, validity and comparison clocks.
 
 ## Local storage and migration
 
 On macOS, the game uses `~/Library/Application Support/Autodromo/Records/Autodromo.sqlite3`. On iPhone, the database is inside the app's Application Support directory under `Records`. The game has no account service or cross-device sync. Profiles share a device and anyone with access to the app can view or rename them. Use a nickname. To back up a Mac installation, quit the game normally and copy the entire Records directory.
 
-Version 0.4 upgrades the local SQLite schema from 1 to 2 in a single transaction. The new circuit key extends the two existing IDs. Profile IDs, active selection, lap IDs, sector and corner times, and best recordings are retained. An integrity failure rolls back the migration. Older builds cannot read schema 2. Keep a copy of the original Records directory if you intend to downgrade.
+Version 0.6 upgrades SQLite schemas 1 through 4 to schema 5 in a single transaction. Existing dry laps from before weather and assists belong to the manual class. Profile IDs, active selections, lap IDs, sector and corner times and best recordings are retained. An integrity failure rolls back the migration. Older builds cannot read schema 5. Keep a separate copy of the original Records directory before upgrading if you intend to downgrade. See the [migration and compatibility notes](career.md#storage-and-compatibility).
 
 On first launch with older files, each validated `mount-panorama.ghost` or `bahia-clara.ghost` becomes a lap and best recording for the first driver with the Bruma S6. Source files stay intact. Older versions only retained each circuit's best, so earlier, slower laps cannot be reconstructed. Reopening the game skips already imported circuits.
 

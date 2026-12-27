@@ -2,7 +2,10 @@
 #include "sim/LapRun.hpp"
 #include <cstdio>
 #include <fstream>
+#include <future>
+#include <latch>
 #include <sqlite3.h>
+#include <thread>
 #include <unistd.h>
 
 namespace fs=std::filesystem;
@@ -41,7 +44,7 @@ void profiles(const fs::path& folder,const Track& track) {
         free.seek(0,120);
         CHECK(free.trial.read().phase==TrialPhase::practice);
     }
-    CHECK(db.history(slot).total==0);
+    CHECK(db.history(slot).total==0 && db.career(slot.driver)==Career{} && db.recentAwards(slot.driver).empty());
 }
 void migrate(const fs::path& folder,const Track& track,const char* original) {
     auto old=folder/"mount-panorama.ghost";
@@ -57,6 +60,7 @@ void migrate(const fs::path& folder,const Track& track,const char* original) {
     CHECK(prior>0);
     for(int i=0;i<2;++i) TimeTrial::importLegacy(track,folder,db);
     CHECK(db.imported(track.id()));
+    CHECK(db.career(1)==Career{});
     auto results=db.history({1,Car::bruma,track.id()});
     CHECK(results.total==1 && results.best==prior && results.laps[0].times.lap==prior);
     CHECK(db.active().id==2 && db.history({2,Car::bruma,track.id()}).total==0);
@@ -88,9 +92,11 @@ void sessions(const fs::path& folder,const Track& track,Car model,DriverID drive
         for(int i=0;i<3;++i) CHECK(h.fastestSectors[i]<=live.lastTimes[i]);
         // Transaction rollback must also roll back an earlier valid row.
         auto faulty=h.laps;
+        faulty[0].event=newFinishId();
         faulty[1].times.sectors[1]=0;
+        auto balance=before.career(slot.driver);
         expectFailure([&]{before.save(slot,faulty);});
-        CHECK(before.history(slot).total==h.total);
+        CHECK(before.history(slot).total==h.total && before.career(slot.driver)==balance);
         CHECK(before.history(other).total==untouched.total);
     }
     RecordBook next(folder);
@@ -171,8 +177,8 @@ void unavailable(const fs::path& folder,const Track& track) {
         drive.seek(2,0);
         drive.trial.flush();
         auto first=drive.trial.read();
-        CHECK(first.best>0 && first.storage==RecordStatus::failed);
-        CHECK(db.history(key).total==0);
+        CHECK(first.best>0 && first.storage==RecordStatus::failed && first.reward==Reward{} && !first.reputationAfter);
+        CHECK(db.history(key).total==0 && db.career(key.driver)==Career{} && db.recentAwards(key.driver).empty());
         drive.seek(3,0,true);
         drive.trial.flush();
         CHECK(db.history(key).total==0 && drive.trial.read().storage==RecordStatus::failed);
@@ -181,6 +187,11 @@ void unavailable(const fs::path& folder,const Track& track) {
         drive.trial.flush();
         auto recovered=db.history(key);
         CHECK(recovered.total==2 && recovered.best==drive.trial.read().best);
+        CHECK((db.career(key.driver)==Career{80,4,0,0,0,2}));
+        auto paid=db.recentAwards(key.driver);
+        CHECK(paid.size()==2 && paid[0].seconds==recovered.laps[0].times.lap && paid[1].seconds==first.best);
+        CHECK(drive.trial.read().rewardLap==2 && drive.trial.read().reward==lapReward());
+        CHECK(drive.trial.read().reputationAfter==4);
         CHECK(recovered.laps[1].times.lap==first.best);
         CHECK(drive.trial.read().storage==RecordStatus::saved);
         // A failed slower result also retries even when it has no new tape.
@@ -188,11 +199,47 @@ void unavailable(const fs::path& folder,const Track& track) {
         drive.seek(4,0);
         drive.trial.flush();
         CHECK(drive.trial.read().storage==RecordStatus::failed && db.history(key).total==2);
+        CHECK(!drive.trial.read().reputationAfter);
         sql("DROP TRIGGER lose_slow");
     }
     CHECK(sqlite3_close(handle)==SQLITE_OK);
     CHECK(db.history(key).total==3);
+    CHECK((db.career(key.driver)==Career{120,6,0,0,0,3}));
+    CHECK(db.recentAwards(key.driver).size()==3);
     CHECK(TimeTrial(track,true,folder,1,key.car).read().best==db.history(key).best);
+}
+void closeDuringSave(const fs::path& folder,const Track& track) {
+    RecordBook db(folder);
+    RecordKey key{1,Car::bruma,track.id()};
+    auto other=db.create("Invitada").id;
+    sqlite3* writer{};
+    CHECK(sqlite3_open((folder/"Autodromo.sqlite3").c_str(),&writer)==SQLITE_OK);
+    // The lap worker can still hold a brief schema read at COMMIT.
+    // Only this lock fixture waits for it before releasing the writer.
+    CHECK(sqlite3_busy_timeout(writer,1000)==SQLITE_OK);
+    CHECK(sqlite3_exec(writer,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)==SQLITE_OK);
+    std::latch closing(1);
+    auto release=std::async(std::launch::async,[&] {
+        closing.wait();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(sqlite3_exec(writer,"COMMIT",nullptr,nullptr,nullptr)==SQLITE_OK);
+    });
+    double best{};
+    {
+        LapRun run(track,-43,true,folder,key.car,key.driver);
+        run.seek(3,0);
+        best=run.trial.read().best;
+        CHECK(best>0 && !run.trial.read().reward.credits && !db.history(key).total);
+        closing.count_down();
+        // The first write can still be running and the second lap queued.
+        // Normal shutdown must drain both without another simulation step.
+    }
+    release.get();
+    CHECK(sqlite3_close(writer)==SQLITE_OK);
+    CHECK((db.career(1)==Career{80,4,0,0,0,2}));
+    CHECK(db.active().id==other && db.active().career==Career{});
+    CHECK(db.history(key).total==2 && db.recentAwards(1).size()==2);
+    CHECK(TimeTrial(track,true,folder,key.driver,key.car).read().best==best);
 }
 void overlapping(const fs::path& folder,const Track& track) {
     // Both windows begin before either has a record. The second one must
@@ -205,13 +252,118 @@ void overlapping(const fs::path& folder,const Track& track) {
     slow.seek(1,0);
     for(int i=0;i<180;++i) slow.step({0,1});
     fast.trial.flush();
-    auto record=fast.trial.read().best;
+    auto winner=fast.trial.read();
+    auto record=winner.best;
+    // A locked store must leave driving available. On a later step
+    // publish the real winner without reopening the slower session.
+    sqlite3* lock{};
+    CHECK(sqlite3_open((folder/"Autodromo.sqlite3").c_str(),&lock)==SQLITE_OK);
+    CHECK(sqlite3_busy_timeout(lock,1000)==SQLITE_OK);
+    CHECK(sqlite3_exec(lock,"BEGIN IMMEDIATE",nullptr,nullptr,nullptr)==SQLITE_OK);
     slow.seek(2,0);
-    slow.trial.flush();
-    CHECK(record>0 && slow.trial.read().last>record);
+    auto pending=slow.trial.read();
+    CHECK(pending.justFinished && pending.storage==RecordStatus::saving && !pending.reward.credits);
+    for(int i=0;i<60;++i) slow.step(slow.car.benchmarkInput());
+    CHECK(slow.trial.read().elapsed>.24 && db.history(key).total==1);
+    CHECK(sqlite3_exec(lock,"ROLLBACK",nullptr,nullptr,nullptr)==SQLITE_OK);
+    CHECK(sqlite3_close(lock)==SQLITE_OK);
+    for(int i=0;i<1000 && slow.trial.read().storage==RecordStatus::saving;++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        slow.step(slow.car.benchmarkInput());
+    }
+    auto live=slow.trial.read();
+    CHECK(live.storage==RecordStatus::saved && live.reward==lapReward() && live.reputationAfter==4);
+    CHECK(record>0 && live.last>record && !live.improved && live.justFinished && live.hasGhost);
+    CHECK(live.best==record && live.reference==record && live.bestCorners==winner.bestCorners);
+    CHECK(slow.trial.read(GhostMode::previous).reference==live.last);
+    CHECK(blendTrial(pending,live,.5f).reference==record);
     auto visible=db.history(key);
     CHECK(visible.total==2 && visible.best==record && visible.laps.front().times.lap>record);
     CHECK(TimeTrial(track,true,folder,key.driver,key.car).read().best==record);
+
+    // Keep the local previous lap and the externally loaded tape alive
+    // through the next recording and its completed-lap comparison.
+    slow.seek(3,0,true);
+    slow.trial.flush();
+    auto replay=slow.trial.review(GhostMode::best,true,1,.5);
+    CHECK(replay && replay->timing.reference==record && !replay->timing.justFinished);
+    CHECK(slow.trial.read(GhostMode::previous,true).reference==live.last);
+    CHECK(db.history(key).total==3 && db.career(1).laps==3);
+}
+void slowerThanBoth(const fs::path& folder,const Track& track) {
+    // This instance has a previous best and never submits a candidate
+    // tape. Another session beats that best before this lap is saved.
+    RecordBook db(folder);
+    RecordKey key{1,Car::bruma,track.id()};
+    auto open=[&]{return LapRun(track,-43,true,folder,key.car,key.driver);};
+    auto drive=[](LapRun& run,float pace) {
+        while(run.trial.lap()<2 && run.ticks<200*FixedClock::hz)
+            run.step(run.car.benchmarkInput(pace));
+        run.trial.flush();
+        CHECK(run.trial.lap()==2 && run.trial.read().reward==lapReward());
+        return run.trial.read();
+    };
+    double seed{};
+    {
+        auto previous=open();
+        seed=drive(previous,.9f).best;
+    }
+    auto slower=open(),faster=open();
+    CHECK(slower.trial.read().best==seed);
+    auto winner=drive(faster,.99f);
+    auto final=drive(slower,.82f);
+    CHECK(winner.best<seed && seed<final.last && !final.improved);
+    CHECK(final.hasGhost && final.best==winner.best && final.reference==winner.best);
+    CHECK(db.history(key).total==3 && db.career(1).laps==3);
+}
+void tiedRecord(const fs::path& folder,const Track& track) {
+    RecordBook db(folder);
+    RecordKey key{1,Car::bruma,track.id()};
+    Vehicle car(track,key.car);
+    car.reset(-43);
+    TimeTrial first(track,true,folder,1,key.car),second(track,true,folder,1,key.car);
+    first.start(car.contact().road.distance);
+    second.start(car.contact().road.distance);
+    for(unsigned i=0;i<200*FixedClock::hz && first.lap()<2;++i) {
+        car.step(car.benchmarkInput());
+        first.advance(car);
+        if(first.lap()==2) first.flush();
+        // Identical timing and geometry, different tire temperature in
+        // the second tape. The first recording must win the exact tie.
+        auto a=car.previous(),b=car.state();
+        a.wheels[0].tireC=b.wheels[0].tireC=130.f;
+        second.advance(car.contact().road.distance,a,b);
+    }
+    second.flush();
+    auto winner=first.read(),tied=second.read();
+    CHECK(winner.justFinished && winner.improved && tied.justFinished && !tied.improved);
+    CHECK(tied.last==winner.last && tied.best==winner.best);
+    CHECK(tied.hasGhost && tied.ghost.wheels[0].tireC<100.f);
+    CHECK(second.read(GhostMode::previous).ghost.wheels[0].tireC==130.f);
+    CHECK(db.history(key).total==2 && db.career(1).laps==2);
+}
+void cancelledNotification(const fs::path& folder,const Track& track) {
+    RecordBook db(folder);
+    RecordKey key{1,Car::bruma,track.id()};
+    LapRun run(track,-43,true,folder,key.car,key.driver);
+    run.seek(1,0);
+    CHECK(!run.trial.read().justFinished);
+    run.seek(2,0);
+    run.trial.flush();
+    auto valid=run.trial.read();
+    CHECK(valid.justFinished && valid.reward==lapReward() && valid.rewardLap==1);
+    run.recover();
+    CHECK(run.trial.read().invalid==TrialInvalid::recovery && !run.trial.read().justFinished);
+    run.seek(3,0);
+    auto resumed=run.trial.read();
+    CHECK(resumed.phase==TrialPhase::timed && !resumed.justFinished && !resumed.reward.credits);
+    CHECK(!resumed.reputationAfter && resumed.last==valid.last && resumed.hasGhost);
+    CHECK(db.history(key).total==1 && db.career(1).laps==1);
+    run.seek(4,0);
+    run.trial.flush();
+    auto next=run.trial.read();
+    CHECK(next.justFinished && next.rewardLap==3 && next.reward==lapReward());
+    CHECK(db.history(key).total==2 && db.career(1).laps==2);
 }
 void corrupt(const fs::path& folder,const Track& track) {
     RecordBook db(folder);
@@ -246,7 +398,11 @@ int main(int argc,char** argv) {
     unavailable(base/"interrupted",bay);
     personalBest(base/"personal-best",bay);
     overlapping(base/"two-sessions",bay);
+    slowerThanBoth(base/"slow-save",bay);
+    tiedRecord(base/"tied-record",bay);
+    cancelledNotification(base/"cancelled",bay);
+    closeDuringSave(base/"pending-on-exit",bay);
     corrupt(base,bay);
     fs::remove_all(base);
-    std::puts("Profiles, names, two circuits, three cars, all valid times, sectors and ghost isolation passed");
+    std::puts("Profiles, names, two circuits, all cars, paid laps, sectors and ghost isolation passed");
 }

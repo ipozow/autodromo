@@ -27,6 +27,17 @@ class Distribution(unittest.TestCase):
                     self.assertIn(f"src/sim/{unit}.cpp", names)
                     self.assertIn(f"src/sim/{unit}.hpp", names)
                 self.assertIn("tests/competition_tests.cpp", names)
+                for unit in ("Career.hpp", "Conditions.hpp", "TrackLimits.hpp", "RoadFilm.h",
+                             "RideSurface.hpp", "Spray.h", "Wipers.h"):
+                    self.assertIn(f"src/sim/{unit}", names)
+                for unit in ("Cabin", "Damage", "Finishes", "Fracture", "Guidance", "Instruments", "Lamps", "Weather"):
+                    self.assertIn(f"shaders/{unit}.h", names)
+                for doc in ("career", "cockpit", "conditions", "dynamics", "sound", "vegetation"):
+                    self.assertIn(f"docs/{doc}.md", names)
+                for image in ("conditions", "guide", "inspection", "awards", "settings"):
+                    self.assertIn(f"docs/{image}.png", names)
+                self.assertIn("tools/Cockpit.cpp", names)
+                self.assertIn("src/render/BladePath.h", names)
                 self.assertIn("assets/Spa.bht", names)
                 self.assertIn("tools/geo/spa/relief.gz", names)
                 self.assertIn("docs/spa.md", names)

@@ -1,8 +1,10 @@
 #pragma once
-#include "TireTrail.hpp"
+#include "Spray.h"
 #include "RacingLine.hpp"
 #include "Racecraft.hpp"
+#include "Career.hpp"
 #include <cstdint>
+#include <optional>
 
 namespace autodromo {
 enum class Discipline : unsigned { timeTrial, race, practice };
@@ -11,6 +13,8 @@ struct SessionConfig {
     unsigned laps{3};
     unsigned level{1};
     bool mixed{};
+    Weather weather{Weather::dry};
+    DrivingAids aids{};
     constexpr bool timed() const {return mode==Discipline::timeTrial;}
     constexpr bool racing() const {return mode==Discipline::race;}
     constexpr const char* title() const {return timed()?"Contrarreloj":racing()?"Carrera":"Práctica";}
@@ -49,18 +53,31 @@ struct RaceEntry {
     float interval{};
     int lapsApart{};
     Car model{Car::bruma};
+    bool retired{};
+    // Crossing is physical time. Finish includes all assessed time.
+    double crossing{},penalty{},lastCutAt{};
+    unsigned cuts{};
 };
 struct RaceView {
     RacePhase phase{};
     double seconds{}; // Negative before the start, measured from lights out.
     unsigned laps{},position{};
-    bool wrongWay{},mixed{};
+    bool wrongWay{},mixed{},clean{true};
+    Reward reward{};
+    bool saving{},saveFailed{};
+    double cutAt{}; // first verified shortcut in race seconds
+    double wrongWayAt{}; // deliberate reverse travel that cost the clean bonus
     std::array<unsigned,fieldSize> order{};
     std::array<RaceEntry,fieldSize> entries{};
     std::array<Pose,rivals> opponents{};
+    std::optional<std::int64_t> reputationAfter;
+    SpraySample spray{};
     bool active() const {return phase!=RacePhase::none;}
     bool complete() const {return phase==RacePhase::classified;}
     bool countdown() const {return phase==RacePhase::countdown;}
+    // Controls end at the flag. The player's corrected finish still
+    // leaves real time for any remaining rival to change the result.
+    bool pending() const {return phase==RacePhase::racing && entries[0].crossing>0;}
     unsigned startSignal() const {
         if(countdown()) return seconds < -2?1:seconds < -1?2:3;
         return phase==RacePhase::racing && seconds<.38?4:0;
@@ -80,23 +97,31 @@ public:
     Controls scriptedInput();
     void step(Controls playerInput);
     void recover();
+    bool complete() const;
+    bool pending() const {return entries_[0].crossing>0 && !complete();}
     RaceView read() const;
     void readTrails(RivalTrails& output) const;
     unsigned contacts() const {return contacts_;}
     unsigned recoveries() const {return recoveries_;}
 private:
+    struct Lap {
+        double crossing{};
+        unsigned tenths{};
+        bool ineligible{};
+    };
     struct Driver {
         Controls input{};
         float offset{},desiredSpeed{},traffic{};
         Racecraft tactics;
         unsigned stuck{};
-        double lineTime{};
         float reverseMetres{};
+        std::array<Lap,5> laps{};
     };
     const Track& track_;
     SessionConfig rules_;
     std::vector<Vehicle> bots_;
     std::vector<TireTrail> trails_{rivals};
+    SprayMeter spray_;
     RacingLine line_;
     std::array<std::vector<RacingLine::Pace>,cars.size()> limits_;
     static constexpr float intervalSpacing=10;
@@ -106,9 +131,23 @@ private:
     std::array<Driver,fieldSize> drivers_{};
     int ticks_{-startTicks};
     unsigned contacts_{},recoveries_{};
+    unsigned wreckTicks_{};
+    struct Excursion {
+        double ticks{},ticksAtLine{};
+        float saved{},travel{},savedAtLine{};
+        unsigned lap{},tenths{}; // origin and time already assessed
+    };
+    std::array<Excursion,fieldSize> excursions_{};
+    double cutAt_{};
+    double wrongWayAt_{};
+    float controlledRetreat_{};
+    bool clean_{true};
     void plan(unsigned id);
     Controls drive(unsigned id);
     void score(unsigned id);
-    void rejoin(unsigned id);
+    void checkLimits(unsigned id,float advance,double fraction,bool final);
+    void settleExcursion(unsigned id,double at,bool closing=true);
+    void updateLaps(unsigned id);
+    void rejoin(unsigned id,double at);
 };
 }

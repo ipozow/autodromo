@@ -89,18 +89,26 @@ struct Screen {
         tab(A::home,"GARAJE",m.page==Page::cars || m.page==Page::routes || m.page==Page::format);
         tab(A::drivers,"PILOTOS",m.page==Page::drivers);
         tab(A::history,"TIEMPOS",m.page==Page::history || m.page==Page::lap);
+        if(!touch) tab(A::awards,"PREMIOS",m.page==Page::awards);
+        tab(A::settings,"AJUSTES",m.page==Page::settings);
         // Helmet silhouette and visor, anchored to the measured driver name.
         auto box=layout.box(A::drivers,1);
         if(hot(A::drivers,1)) ui.rect(box.x,box.y,box.w,box.h,control);
         float nx=right-26;
-        auto length=std::min(176.f,ui.measure(m.driver.name,19));
+        auto& career=m.driver.career;
+        char points[80];
+        std::snprintf(points,sizeof points,"%lld CR   /   %lld REP",static_cast<long long>(career.credits),
+                      static_cast<long long>(career.reputation));
+        const char* balance=m.saving?"Guardando premio...":m.saveFailed?"Premio sin guardar":points;
+        auto length=std::min(176.f,std::max(ui.measure(m.driver.name,18),ui.measure(balance,12.5f,.36f)));
         float center=nx-length-32;
         ui.circle({center,y+41},20,mid);
         ui.circle({center,y+40},11,ice);
         ui.rect(center-11,y+40,22,10,ice);
         ui.rect(center-2,y+38,15,6,mid);
         ui.rect(center-12,y+48,24,2,active);
-        label(m.driver.name,nx,y+48,19,176,ice,.25f,1);
+        label(m.driver.name,nx,y+39,18,176,ice,.25f,1);
+        label(balance,nx,y+59,12.5f,176,m.saveFailed?lightOrange:aqua,.36f,1);
         ui.line({right-11,y+39},{right-5,y+45},1.8f,muted);
         ui.line({right-5,y+45},{right+1,y+39},1.8f,muted);
     }
@@ -120,12 +128,82 @@ struct Screen {
             ui.line(V2{sx,sy}+v*radius*.72f,V2{sx,sy}+v*radius,2,color);
         }
     }
+    void cloud(float sx,float sy,float s,bool storm,V4 color) {
+        ui.circle({sx-12*s,sy},8*s,color);
+        ui.circle({sx+11*s,sy-1*s},9*s,color);
+        ui.circle({sx-2*s,sy-6*s},12.6f*s,color);
+        ui.rect(sx-12*s,sy-4*s,23*s,12*s,color);
+        for(int i=-1;i<=1;++i) {
+            auto start=V2{sx+i*12*s,sy+13*s};
+            if(!i && storm) {
+                ui.tri(start+V2{-2,-4}*s,start+V2{6,-4}*s,start+V2{-6,7}*s,lightOrange);
+                ui.tri(start+V2{-6,6}*s,start+V2{4,3}*s,start+V2{-6,16}*s,lightOrange);
+            } else ui.line(start,start+V2{-4,7}*s,std::max(1.3f,2.5f*s),color);
+        }
+    }
+    void settings() {
+        auto second=layout.box(A::aid);
+        ui.text("Clima",x,y+144,32,ice,-.5f);
+        ui.text("Ayudas de conducción",second.x,y+144,32,ice,-.5f);
+        const auto& a=m.session.aids;
+        char buf[118];
+        for(unsigned i=0;i<3;++i) {
+            auto b=layout.box(A::weather,i);
+            auto weather=Weather(i);
+            bool selected=m.session.weather==weather;
+            auto color=selected?V4{.102f,.219f,.242f,1}:control;
+            ui.gradient(b.x,b.y,b.w,b.h,hot(A::weather,i)?mid:color,ink);
+            if(m.choice==i) ui.rect(b.x,b.y,4,b.h,active);
+            float iconX=b.x+57,center=cy(b);
+            if(!i) sun(iconX,center,24);
+            else cloud(iconX,center-4,1.05f,i==2,i==1?aqua:muted);
+            const char* state[]={"Asfalto seco","Pista mojada","Agua acumulada"};
+            ui.text(weatherTitle(weather),b.x+109,center-4,22,selected?aqua:ice,-.25f);
+            ui.text(state[i],b.x+109,center+20,15.7f,muted,.09f);
+            V2 p{b.x+b.w-38,center};
+            ui.circle(p,11,selected?aqua:smoke);
+            ui.circle(p,9,ink);
+            if(selected) ui.circle(p,5.8f,aqua);
+        }
+        const char* names[]={"Trazada y velocidad","Control de tracción","Control de estabilidad","Frenos ABS"};
+        const char* help[]={"Marca la línea y dónde frenar. No mueve el volante.",
+            "Reduce el par si patinan las ruedas al acelerar.",
+            "Frena una rueda para contener el sobreviraje.",
+            "Modula la frenada al detectar un bloqueo."};
+        const bool enabled[]={a.line,a.traction,a.stability,a.abs};
+        for(unsigned i=0;i<4;++i) {
+            auto b=layout.box(A::aid,i);
+            bool on=enabled[i];
+            ui.rect(b.x,b.y,b.w,b.h,hot(A::aid,i)?mid:control);
+            if(m.choice==i+3) ui.rect(b.x,b.y,4,b.h,active);
+            ui.text(names[i],b.x+26,cy(b)-2,20,ice,-.06f);
+            label(help[i],b.x+26,cy(b)+20,15,b.w-140,muted,.04f);
+            auto base=V2{b.x+b.w-66,cy(b)};
+            auto track=on?aqua:V4{.245f,.285f,.343f,1};
+            ui.rect(base.x,base.y-13,26,26,track);
+            ui.circle(base,13,track);
+            ui.circle(base+V2{26,0},13,track);
+            ui.circle(base+V2{on?26.f:0.f,0},9.8f,on?deep:ice);
+        }
+        auto done=layout.box(A::done);
+        std::snprintf(buf,sizeof buf,"Tiempos y fantasma    /    %s    /    %s",
+                      weatherTitle(m.session.weather),a.active()?"Con ayudas":"Sin ayudas");
+        ui.text(buf,x,cy(done)-5,19.5f,aqua,.04f);
+        label("Los récords se separan por clima y asistencia mecánica. La trazada es solo visual.",
+              x,cy(done)+23,15.6f,done.x-x-24,muted);
+        primary(A::done,"LISTO",touch?nullptr:pad?"Menú    /    Volver":"O    /    Volver");
+        if(m.choice==7) ui.rect(done.x,done.y,done.w,5,aqua);
+        if(!touch && m.message.empty() && m.storage)
+            ui.text(pad?"Cruceta    Elegir       A    Cambiar":"Flechas    Elegir       Enter    Cambiar",
+                    right,bottom-11,13,smoke,.5f,1);
+    }
     void car() {
         const auto& car=spec(m.driver.car);
         auto order=unsigned(m.driver.car);
         const float lead=y+h*.232f;
         char buf[94];
-        const char* categories[]={"DEPORTIVO","GRAN TURISMO","CIRCUITO"};
+        const char* categories[]={"DEPORTIVO","GRAN TURISMO","CIRCUITO","ELÉCTRICO"};
+        static_assert(std::size(categories)==cars.size());
         ui.rect(x,lead-14,4,16,active);
         ui.text(categories[order],x+14,lead,15.1f,ice,1.92f);
         std::string_view model=car.title;
@@ -135,7 +213,8 @@ struct Screen {
         float base=lead+72;
         ui.text(name,x-3,base,font,ice,-1.55f,0,1);
         ui.text(variant,x+ui.measure(name,font,-1.55f,1)+12,base,font,active,-1.55f,0,1);
-        std::snprintf(buf,sizeof buf,"%s     /     6 MARCHAS     /     TRACCIÓN TRASERA",car.engine);
+        if(car.electric()) std::snprintf(buf,sizeof buf,"%.0f kWh    /    RELACIÓN FIJA    /    TRACCIÓN TRASERA",car.batteryKWh);
+        else std::snprintf(buf,sizeof buf,"%s     /     6 MARCHAS     /     TRACCIÓN TRASERA",car.engine);
         label(buf,x+2,base+34,13.6f,329,muted,.51f);
         float row=lead+145;
         auto attribute=[&](int id,const char* title,float number,const char* unit) {
@@ -169,10 +248,10 @@ struct Screen {
         arrow(A::previousCar,-1);
         arrow(A::nextCar,1);
         float axis=(cx(prev)+cx(next))*.5f;
-        std::snprintf(buf,sizeof buf,"0%u   /   03",order+1);
+        std::snprintf(buf,sizeof buf,"%02u   /   %02zu",order+1,cars.size());
         ui.text(buf,axis,cy(prev)+4,20,ice,1.27f,.5f);
-        for(unsigned i=0;i<3;++i)
-            ui.rect(axis-44+31*i,cy(prev)+17,26,3,i==order?active:mid);
+        for(unsigned i=0;i<cars.size();++i)
+            ui.rect(axis-45+24*i,cy(prev)+17,19,3,i==order?active:mid);
         if(m.canResume) {
             auto b=layout.box(A::resume);
             ui.rect(b.x,b.y,b.w,b.h,hot(A::resume)?mid:ink);
@@ -209,8 +288,9 @@ struct Screen {
         ui.text(touch?"LUZ":pad?"LUZ    /    RB":"LUZ    /    K",lx,light.y+26,13,smoke,1.07f);
         constexpr const char* lightNames[]={"Día","Tarde","Atardecer"};
         ui.text(lightNames[unsigned(m.light)],lx,light.y+57,22,ice,-.19f);
-        sun(lx+10,light.y+80,10);
-        for(int i=0;i<3;++i) ui.rect(lx+33+25*i,light.y+79,20,3,i==int(m.light)?active:mid);
+        if(m.session.weather==Weather::dry) sun(lx+9,light.y+79,8);
+        else cloud(lx+9,light.y+76,.46f,m.session.weather==Weather::storm,ice);
+        ui.text(weatherTitle(m.session.weather),lx+27,light.y+84,14.7f,muted,.2f);
         chevron(light.x+light.w-20,cy(light),6,1,smoke);
         float mx=mode.x+24;
         ui.text(touch?"SESIÓN":pad?"SESIÓN    /    Y":"SESIÓN    /    L",mx,mode.y+26,13,smoke,1.07f);
@@ -225,7 +305,12 @@ struct Screen {
         } else ui.text(m.session.timed()?"Sin vueltas válidas":"Sin cronómetro",mx,mode.y+83,15,muted);
         primary(A::start,m.session.racing()?"A PARRILLA":m.canResume?"NUEVA TANDA":"SALIR A PISTA",touch?nullptr:pad?"A    /    Comenzar":"ENTER    /    Comenzar");
         if(!m.storage || !m.message.empty()) return;
-        const char* tip=touch?"Arrastra para girar el auto":pad?"Arriba   Pilotos        Abajo   Tiempos":"Arrastra para girar el auto      /      U   Pilotos      F   Tiempos";
+        const char* tip=touch?"Arrastra para girar el auto":pad?"Menú   Clima y ayudas        Arriba   Pilotos        Abajo   Tiempos":"O   Clima y ayudas       /       U   Pilotos       F   Tiempos";
+        auto aids=m.session.aids;
+        if(aids.active() || aids.line) {
+            std::snprintf(buf,sizeof buf,"ACTIVO    /   %s%s%s%s",aids.line?" TRAZADA   ":"",aids.traction?" TCS   ":"",aids.stability?" ESC   ":"",aids.abs?" ABS":"");
+            ui.text(buf,x,bottom-11,13,aqua,.6f);
+        }
         ui.text(tip,right,bottom-11,13,smoke,.38f,1);
     }
     Box option(A action,unsigned i) {
@@ -287,7 +372,7 @@ struct Screen {
             std::snprintf(buf,sizeof buf,"%ld m",std::lround(path.relief));
             label(buf,b.x+b.w-23,base-31,15.4f,74,smoke,.26f,1);
         }
-        if(!m.storage) return;
+        if(!m.storage || m.driverCursor>=m.profiles.size()) return;
         ui.text(touch?"Toca un circuito para seleccionarlo":pad?"Cruceta    Elegir        A    Seleccionar":"Flechas    Elegir        Enter    Seleccionar",
                 x,bottom-15,14,smoke,.27f);
         ui.text("Longitud   /   Curvas   /   Desnivel",right,bottom-15,14,smoke,.27f,1);
@@ -325,7 +410,7 @@ struct Screen {
                            right,y+140,15,smoke,.42f,1);
         constexpr const char* first[]={"Bate tu mejor tiempo","Compite contra cinco rivales","Aprende el trazado"};
         const char* second[]={"Sectores y auto fantasma",
-            m.session.mixed?"Dos autos de cada modelo":"Mismo auto para toda la parrilla","Sin cronómetro ni rivales"};
+            m.session.mixed?"Los cuatro modelos en pista":"Mismo auto para toda la parrilla","Sin cronómetro ni rivales"};
         for(unsigned i=0;i<3;++i) {
             auto b=option(A::rule,i);
             bool focus=i==m.choice;
@@ -334,6 +419,13 @@ struct Screen {
             label(rule.title(),cx(b),cy(b)+31,32,b.w-45,ice,-.55f,.5f);
             label(first[i],cx(b),cy(b)+75,18.4f,b.w-30,ice,.02f,.5f);
             label(second[i],cx(b),cy(b)+101,16,b.w-30,smoke,.06f,.5f);
+            if(i<2) {
+                auto prize=i?raceReward({1,1,m.session.laps,m.session.level,1,false}):lapReward();
+                char amount[90];
+                std::snprintf(amount,sizeof amount,"%s    +%u CR    +%u REP",i?"Victoria":"Vuelta válida",
+                              prize.credits,prize.reputation);
+                label(amount,cx(b),cy(b)+140,15,b.w-30,aqua,.1f,.5f);
+            }
         }
         if(m.session.racing()) {
             auto setting=[&](A action,const char* title,const char* value) {
@@ -362,6 +454,7 @@ struct Screen {
     }
     void drivers() {
         ui.text("Pilotos locales",x,y+143,35,ice,-.61f);
+        if(!touch) ui.text(pad?"LB    /    Premios del piloto activo":"J    /    Premios del piloto activo",right,y+140,16,smoke,.22f,1);
         if(!m.storage) return;
         for(unsigned i=0;i<m.driverRows && i+m.firstDriver<m.profiles.size();++i) {
             auto b=layout.box(A::driver,i);
@@ -391,9 +484,148 @@ struct Screen {
         pill(A::rename,touch?"Renombrar piloto activo":pad?"X    Renombrar activo":"R    Renombrar activo");
         primary(A::add,"NUEVO PILOTO",touch?nullptr:pad?"Y    /    Crear perfil":"N    /    Crear perfil");
         auto b=layout.box(A::add);
-        ui.text("PILOTO ACTIVO",b.x,b.y-105,14.7f,smoke,1.2f);
-        label(m.driver.name,b.x,b.y-59,34,b.w-12,ice,-.25f);
-        ui.text("Los tiempos se guardan en este dispositivo.",b.x,b.y-25,15.4f,muted);
+        const auto& focused=m.profiles[m.driverCursor].driver;
+        const auto& c=focused.career;
+        float top=y+172;
+        float height=b.y-top-20;
+        ui.gradient(b.x,top,b.w,height,V4{.037f,.055f,.083f,.98f},V4{.045f,.063f,.087f,.82f},true);
+        float l=b.x+23,r=b.x+b.w-23,size=r-l;
+        char metric[90];
+        ui.text(focused.id==m.driver.id?"PILOTO ACTIVO":"PERFIL DE PILOTO",l,top+31,13.1f,smoke,1.13f);
+        label(focused.name,l,top+70,30,size,ice,-.24f);
+        ui.text(c.rank(),l,top+105,21,aqua,-.07f);
+        auto next=c.nextRank();
+        if(next) std::snprintf(metric,sizeof metric,"%lld / %u REP",static_cast<long long>(c.reputation),next);
+        else std::snprintf(metric,sizeof metric,"%lld REP",static_cast<long long>(c.reputation));
+        label(metric,r,top+105,15,size*.47f,muted,.3f,1);
+        ui.rect(l,top+122,size,5,mid);
+        float progress=next?float(c.reputation-c.rankFloor())/(next-c.rankFloor()):1.f;
+        ui.rect(l,top+122,size*progress,5,aqua);
+        std::snprintf(metric,sizeof metric,"%lld CR",static_cast<long long>(c.credits));
+        ui.text("CRÉDITOS",l,top+167,13.4f,smoke,1.14f);
+        label(metric,r,top+168,23,size*.65f,ice,-.2f,1,1);
+        const char* descriptions[]={"Victorias","Podios","Carreras terminadas","Vueltas de contrarreloj"};
+        unsigned values[]={c.wins,c.podiums,c.races,c.laps};
+        float row=(height-191)*.25f;
+        for(unsigned i=0;i<4;++i) {
+            auto yy=top+184+i*row;
+            ui.rect(l,yy,size,1,lineColor);
+            ui.text(descriptions[i],l,yy+row*.5f+6,15.6f,muted);
+            std::snprintf(metric,sizeof metric,"%u",values[i]);
+            label(metric,r,yy+row*.5f+6,17,size*.36f,ice,0,1);
+        }
+    }
+    void awards() {
+        const auto& c=m.driver.career;
+        auto done=layout.box(A::done);
+        float top=y+167,height=done.y-top-20,left=x+w*.337f,rw=right-left;
+        float cw=left-x-19,l=x+23,r=x+cw-23;
+        constexpr V4 gold{1.f,.796f,.392f,1},silver{.815f,.858f,.933f,1},bronze{.987f,.575f,.358f,1};
+        char buf[160];
+        ui.text("Mi trayectoria",x,y+143,34.5f,ice,-.62f);
+        ui.text("HISTORIAL DE PREMIOS",left,y+140,15.4f,smoke,1.16f);
+        label(m.driver.name,right,y+142,23,rw-215,ice,-.12f,1);
+        ui.gradient(x,top,cw,height,V4{.083f,.116f,.17f,1},V4{.035f,.056f,.083f,1},true);
+        ui.gradient(x,top,cw,4,aqua,V4{.165f,.38f,.69f,1});
+        ui.text("RANGO",l,top+35,13.3f,smoke,1.46f);
+        label(c.rank(),l,top+76,33,r-l-76,ice,-.75f);
+        // A shield with one chevron per level, built at display resolution.
+        V2 shield{r-30,top+54};
+        ui.quad(shield+V2{-28,-29},shield+V2{28,-29},shield+V2{24,13},shield+V2{-24,13},deep);
+        ui.tri(shield+V2{-24,13},shield+V2{24,13},shield+V2{0,30},deep);
+        for(unsigned j=0;j<c.rankNumber();++j) {
+            V2 a=shield+V2{0,9.f-5.4f*j};
+            V4 col=c.nextRank()?aqua:gold;
+            ui.line(a+V2{-16,8},a,3,col);
+            ui.line(a,a+V2{16,8},3,col);
+        }
+        unsigned next=c.nextRank();
+        if(next) std::snprintf(buf,sizeof buf,"%lld / %u REP",static_cast<long long>(c.reputation),next);
+        else std::snprintf(buf,sizeof buf,"%lld REP",static_cast<long long>(c.reputation));
+        label(buf,l,top+115,20,r-l,ice,.2f);
+        ui.rect(l,top+130,r-l,6,mid);
+        float fraction=next?float(c.reputation-c.rankFloor())/(next-c.rankFloor()):1.f;
+        ui.rect(l,top+130,(r-l)*fraction,6,next?aqua:gold);
+        if(next) {
+            auto gap=next-unsigned(c.reputation);
+            std::snprintf(buf,sizeof buf,"%s %u REP para %s",gap==1?"Falta":"Faltan",gap,c.nextRankName());
+        } else std::snprintf(buf,sizeof buf,"Rango máximo");
+        label(buf,l,top+161,15.6f,r-l,muted,.13f);
+        float stripe=top+183;
+        ui.rect(l,stripe,r-l,1,lineColor);
+        ui.text("CRÉDITOS",l,stripe+37,13.3f,smoke,1.46f);
+        std::snprintf(buf,sizeof buf,"%lld CR",static_cast<long long>(c.credits));
+        label(buf,r,stripe+39,25.5f,r-l-105,gold,-.25f,1,1);
+        ui.rect(l,stripe+57,r-l,1,lineColor);
+        float cell=(r-l)*.5f,hh=(height-246)*.5f;
+        const unsigned values[]{c.wins,c.podiums,c.races,c.laps};
+        const char* titles[]{"Victorias","Podios","Carreras","Vueltas crono"};
+        for(unsigned i=0;i<4;++i) {
+            float px=l+(i%2)*cell,py=stripe+57+(i/2+.5f)*hh;
+            std::snprintf(buf,sizeof buf,"%u",values[i]);
+            label(buf,px,py+1,24,cell-8,ice,-.25f,0,1);
+            label(titles[i],px,py+21,14.4f,cell-8,smoke);
+        }
+        if(m.awards.entries.empty()) {
+            float center=left+.5f*rw,base=top+.5f*height;
+            ui.gradient(left,top,rw,height,V4{.07f,.095f,.135f,.75f},V4{.055f,.077f,.098f,.4f},true);
+            emblem(ui,center-28,base-94,37,active);
+            label("Todavía no hay premios recientes",center,base,27,rw-34,ice,-.3f,.5f);
+            label("Termina una carrera o completa una vuelta válida",center,base+39,18,rw-34,smoke,.1f,.5f);
+            label("en contrarreloj para registrar tu primer premio.",center,base+66,18,rw-34,smoke,.1f,.5f);
+        } else {
+            float step=(height+5)/m.awardRows;
+            for(unsigned i=0;i<m.awards.entries.size() && i<m.awardRows;++i) {
+                const auto& entry=m.awards.entries[i];
+                const bool race=entry.kind==AwardKind::race;
+                float row=top+i*step,midY=row+(step-5)*.5f;
+                V4 medal=!race?aqua:entry.position==1?gold:entry.position==2?silver:entry.position==3?bronze:smoke;
+                ui.rect(left,row,rw,step-5,i==0?control:V4{.069f,.091f,.125f,.911f});
+                ui.rect(left,row,3,step-5,medal);
+                if(race) std::snprintf(buf,sizeof buf,"P%u",entry.position);
+                else std::snprintf(buf,sizeof buf,"TT");
+                label(buf,left+37,midY+8,23,48,medal,-.4f,.5f,1);
+                float details=left+71,start=right-246,location=details+.46f*(start-details);
+                const char* title=!race?(entry.personalBest?"Récord actual":"Contrarreloj"):
+                                  entry.position==1?"Victoria":entry.position<=3?"Podio":"Carrera";
+                if(entry.seconds>0) std::snprintf(buf,sizeof buf,"%s   %s",title,clock.stamp(entry.seconds,true));
+                else std::snprintf(buf,sizeof buf,"%s",title);
+                label(buf,details,midY-4,17.6f,location-details-15,entry.personalBest?aqua:ice,-.08f);
+                std::time_t when=std::time_t(entry.date);
+                std::tm local{};
+                buf[0]=0;
+                if(entry.date>0 && localtime_r(&when,&local)) std::strftime(buf,sizeof buf,"%d/%m/%y   %H:%M",&local);
+                label(buf,details,midY+18,14.7f,location-details-15,smoke);
+                if(entry.details) {
+                    std::snprintf(buf,sizeof buf,"%s   /   %s",circuitTitle(entry.circuit),spec(entry.car).name);
+                    label(buf,location,midY-4,16.2f,start-location-13,ice,.01f);
+                    if(race) {
+                        SessionConfig config;
+                        config.level=entry.level;
+                        std::snprintf(buf,sizeof buf,"%s  /  %s  /  %u V%s",weatherTitle(entry.weather),
+                                      config.difficulty(),entry.laps,entry.clean?"  /  Limpia":"");
+                    } else std::snprintf(buf,sizeof buf,"%s  /  %s",weatherTitle(entry.weather),
+                                         entry.assisted?"Con ayudas":"Sin ayudas");
+                    label(buf,location,midY+18,14.7f,start-location-13,smoke);
+                }
+                std::snprintf(buf,sizeof buf,"+%u CR",entry.reward.credits);
+                label(buf,right-142,midY-4,19,112,gold,-.12f,1,1);
+                std::snprintf(buf,sizeof buf,"+%u REP",entry.reward.reputation);
+                label(buf,right-19,midY-4,19,112,aqua,-.12f,1,1);
+                if(entry.promotion) std::snprintf(buf,sizeof buf,"Ascenso a %s",entry.promotion);
+                else std::snprintf(buf,sizeof buf,"%lld REP acumulados",static_cast<long long>(entry.reputationAfter));
+                label(buf,right-19,midY+18,14.3f,235,entry.promotion?gold:smoke,.05f,1);
+            }
+        }
+        auto lap=lapReward();
+        bool pages=m.awards.total>m.awardRows;
+        float room=w-(pages?502:278);
+        if(pages) pageBar(m.firstAward,m.awards.total,m.awardRows);
+        std::snprintf(buf,sizeof buf,"Cada vuelta válida de contrarreloj suma %u CR y %u REP.",lap.credits,lap.reputation);
+        label(buf,x,done.y+27,18,room,ice,-.06f);
+        label("En carrera cuentan la posición, las vueltas y el nivel. Manejar limpio da más REP.",
+              x,done.y+54,16,room,smoke,.01f);
+        primary(A::done,"VOLVER",pad?"A    /    Garaje":"J    /    Garaje");
     }
     void history() {
         auto track=layout.box(A::track);
@@ -404,6 +636,8 @@ struct Screen {
                            clock.stamp(m.history.best,true));
         else std::snprintf(buf,sizeof buf,"Sin vueltas válidas");
         label(buf,x,y+174,17,400,m.history.total?aqua:smoke,.22f);
+        std::snprintf(buf,sizeof buf,"%s    /    %s",weatherTitle(m.session.weather),m.session.aids.active()?"Con ayudas":"Sin ayudas");
+        label(buf,x,y+196,13.7f,400,muted,.53f);
         auto b=layout.box(A::previousCar),a=layout.box(A::nextCar);
         arrow(A::previousCar,-1);
         arrow(A::nextCar,1);
@@ -537,6 +771,8 @@ struct Screen {
             case Page::drivers: drivers();break;
             case Page::routes: routes();break;
             case Page::format: format();break;
+            case Page::settings: settings();break;
+            case Page::awards: awards();break;
             case Page::history: history();break;
             case Page::lap: lap();break;
             case Page::create: case Page::rename: edit();break;

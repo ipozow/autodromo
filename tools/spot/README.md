@@ -1,4 +1,4 @@
-# Autódromo · 146 milliseconds at The Dipper
+# Autódromo · 147 milliseconds at The Dipper
 
 The on-track ghost follows the personal best at equal elapsed time. Corner review aligns each recording to its own entry, isolating the time spent inside turn 14. The optional offline editor renders both views directly from the game.
 
@@ -20,11 +20,11 @@ All three videos use progressive square pixels, H.264 High, YUV 4:2:0, BT.709, 3
 
 | Turn 14 | Result |
 | --- | ---: |
-| Lap one | 4.722 s |
+| Lap one | 4.721 s |
 | Lap two | 4.868 s |
 | Entry gap | 0 ms |
 | Apex gap | +87 ms |
-| Exit gap | +146 ms |
+| Exit gap | +147 ms |
 
 Differences are computed at full precision before rounding. Audio markers align at 15.500, 18.567 and 20.400 s in the full edit and 6.500, 9.567 and 11.400 s in the short cut.
 

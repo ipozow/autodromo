@@ -4,8 +4,8 @@
 #include "render/GarageLayout.hpp"
 
 namespace autodromo {
-// Only the application thread touches this object. A frame borrows its
-// immutable presentation state; no database queries run in the draw loop.
+// Only the application thread touches this object. Read storage on menu
+// transitions and when a late race payment becomes visible.
 class Garage {
 public:
     enum class Result { stay,drive,resume };
@@ -13,6 +13,8 @@ public:
     Garage(const Options& settings,const Track& current,bool resume);
     const GarageView& view() const {return menu_;}
     void apply(Options& settings) const;
+    void receipt(const RaceView& result);
+    bool receiptPending() const noexcept {return receiptFailures_ && receiptFailures_<receiptLimit;}
     void animate();
     bool moving() const {return menu_.transition!=0;}
     bool hover(GarageHit hit);
@@ -23,7 +25,12 @@ public:
 private:
     GarageView menu_;
     std::unique_ptr<RecordBook> db_;
+    std::filesystem::path folder_;
     DriverID driving_{};
+    bool credited_{};
+    static constexpr unsigned receiptLimit=20;
+    unsigned receiptFailures_{};
+    Clock::time_point nextReceipt_{};
     bool resume_{};
     GaragePage returnPage_{GaragePage::cars};
     Clock::time_point began_{};

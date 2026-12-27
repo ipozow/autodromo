@@ -1,4 +1,5 @@
 #include "BathurstLand.hpp"
+#include "Foliage.hpp"
 #include <fstream>
 
 namespace autodromo::landscape {
@@ -8,15 +9,16 @@ float smooth(float t) {
     return t*t*(3.f-2.f*t);
 }
 constexpr SurfaceStyle paddock{Pasture,0xAFA071};
-constexpr float switchDistance=630.f;
-constexpr int localStep=5,distantStep=20,horizonStep=80;
+constexpr float switchDistance=FullDetailRadius;
+constexpr int localStep=CellMeters,distantStep=20,horizonStep=80;
 bool diagonalAC(float a,float b,float c,float d) {
     return std::abs(a-c)<std::abs(b-d);
 }
 
 // Uniform tiles share the same base DEM. Skirts hide the T-junctions when
 // neighbouring tiles choose different LODs without adding a second road mesh.
-void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int height,int grid,bool remote) {
+void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int height,int grid,bool remote,
+          TerrainCover* cover=nullptr) {
     int w=width/grid,h=height/grid;
     U32 start=U32(m.mesh.vertices.size());
     for(int z=0;z<=h;++z) for(int x=0;x<=w;++x) {
@@ -38,6 +40,15 @@ void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int heig
         v.nx=n.x;v.ny=n.y;v.nz=n.z;
         if(x<w && z<h) {
             auto a=index(x,z),b=index(x+1,z),c=index(x+1,z+1),d=index(x,z+1);
+            if(cover) {
+                // A triangle cannot dip below its lowest vertex. Read the
+                // same four corners that will be rasterized, on either diagonal.
+                float low=std::min({pt(x,z).y,pt(x+1,z).y,pt(x,z+1).y,pt(x+1,z+1).y});
+                float high=std::max({pt(x,z).y,pt(x+1,z).y,pt(x,z+1).y,pt(x+1,z+1).y});
+                int col=(x0-int(cover->limits.x))/grid+x;
+                int row=(z0-int(cover->limits.y))/grid+z;
+                cover->cells[row*CellsAcross+col]=V4{low,low,low,high};
+            }
             if(diagonalAC(pt(x,z).y,pt(x+1,z).y,pt(x+1,z+1).y,pt(x,z+1).y)) {
                 m.tri(a,d,c);m.tri(a,c,b);
             } else {m.tri(b,a,d);m.tri(b,d,c);}
@@ -52,6 +63,26 @@ void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int heig
     }
     for(int z=0;z<h;++z) {
         seam(pt(0,z),pt(0,z+1)); seam(pt(w,z),pt(w,z+1));
+    }
+}
+
+// Separable minimum filters. Each level joins three adjacent intervals
+// from the previous one, covering 3, 9 and 27 cells in each direction.
+void filterTerrain(TerrainCover& terrain) {
+    auto& cells=terrain.cells;
+    std::vector<float> across(cells.size());
+    for(int level=0,step=1;level<3;++level,step*=3) {
+        int source=std::max(0,level-1);
+        for(int z=0;z<CellsAlong;++z) for(int x=0;x<CellsAcross;++x) {
+            int i=z*CellsAcross+x;
+            across[i]=std::min({cells[i][source],cells[i-std::min(x,step)][source],
+                                cells[i+std::min(CellsAcross-1-x,step)][source]});
+        }
+        for(int z=0;z<CellsAlong;++z) for(int x=0;x<CellsAcross;++x) {
+            int i=z*CellsAcross+x;
+            cells[i][level]=std::min({across[i],across[i-CellsAcross*std::min(step,z)],
+                                      across[i+CellsAcross*std::min(step,CellsAlong-1-z)]});
+        }
     }
 }
 }
@@ -81,18 +112,33 @@ V4 Ground::land(V2 point) const {
     return V4{float(cellData.x),float(cellData.y),float(cellData.z),float(cellData.w)}*
         V4{1/3.5f,1/3.5f,1/3.5f,1.2f}/255.f-V4{0,0,0,.2f};
 }
-float Ground::height(V2 point,float* clearance,bool coarse) const {
+int Ground::nearest(V2 point,float& closest) const {
     auto grid=(point-origin)/float(cell);
-    float raw=track.terrain(point);
-    if(clearance) *clearance=10000;
-    if(grid.x<0 || grid.y<0 || grid.x>=columns || grid.y>=rows) return raw;
+    if(grid.x<0 || grid.y<0 || grid.x>=columns || grid.y>=rows) return -1;
     const auto& list=neighbours_[int(grid.y)*columns+int(grid.x)];
-    float closest=square(40.f);
+    closest=square(40.f);
     int index=-1;
+    // Stations enter each cell in route order. A strict comparison always
+    // keeps the earlier station at an exact tie, including across the line.
     for(int j:list) {
         float d=simd_distance_squared(point,track.stations()[j].point);
         if(d<closest) {closest=d;index=j;}
     }
+    return index;
+}
+
+V3 Ground::approach(V2 point) const {
+    float closest{};
+    auto hit=track.project(point,nearest(point,closest));
+    float back=std::clamp(1.8f*std::abs(hit.offset),35.f,68.f);
+    return track.at(hit.road.distance-back).world(0)+up*1.3f;
+}
+
+float Ground::height(V2 point,float* clearance,bool coarse) const {
+    float raw=track.terrain(point);
+    if(clearance) *clearance=10000;
+    float closest{};
+    int index=nearest(point,closest);
     if(index<0) return raw;
     auto& st=track.stations()[index];
     float side=simd_dot(point-st.point,rightOf(st.forward));
@@ -127,8 +173,11 @@ float Ground::surface(V2 point,bool distant) const {
     return c+(1-uv.x)*(d-c)+(1-uv.y)*(b-c);
 }
 
-U32 valley(SectorBuilder& m,const Ground& field) {
+U32 valley(SectorBuilder& m,const Ground& field,TerrainCover& terrain) {
     int z0=field.track.spa()?-1440:-480;
+    static_assert(CellsAcross*CellMeters==9*TileMeters && CellsAlong*CellMeters==13*TileMeters);
+    terrain.limits=V4{-1200.f,float(z0),1.e6f,-1.e6f};
+    terrain.cells.resize(CellsAcross*CellsAlong);
     // 23 km of horizon around the mountain. Coarse patches are also used to
     // render the distant environment map once, before the first frame.
     for(int j=-4;j<=4;++j) for(int i=-4;i<=4;++i) {
@@ -139,71 +188,84 @@ U32 valley(SectorBuilder& m,const Ground& field) {
     }
     auto base=m.batches.size();
     for(int j=0;j<13;++j) for(int i=0;i<9;++i) {
-        tile(m,field,-1200+i*240,z0+j*240,240,240,distantStep,false);
+        tile(m,field,-1200+i*TileMeters,z0+j*TileMeters,TileMeters,TileMeters,distantStep,false);
         m.finish(switchDistance,17000);
     }
     auto ridges=U32(m.mesh.indices.size());
     for(int j=0;j<13;++j) for(int i=0;i<9;++i) {
-        tile(m,field,-1200+i*240,z0+j*240,240,240,localStep,false);
+        tile(m,field,-1200+i*TileMeters,z0+j*TileMeters,TileMeters,TileMeters,localStep,false,&terrain);
         m.finish(0,switchDistance);
         unify(m.batches[base++],m.batches.back());
+        float center=m.batches.back().sphere.y;
+        terrain.limits.z=std::min(terrain.limits.z,center);
+        terrain.limits.w=std::max(terrain.limits.w,center);
     }
+    filterTerrain(terrain);
     return ridges;
 }
 
 namespace {
-void gum(SectorBuilder& m,const Tree& t,Random& rng) {
-    // Irregular pale trunk with a fork. A crown is a set of oriented sprays,
-    // not a camera-facing plane. Scale the trunk and wind with the canopy.
+void gum(SectorBuilder& m,Tree t,Random& rng,V3 observer) {
+    t.tint=standTint(t);
+    // Irregular, pale branches with low forks and hanging sprays.
     float h=t.height;
     auto polar=[](float theta){return V3{std::cos(theta),0,std::sin(theta)};};
     auto bend=polar(t.seed);
     V3 fork=t.base+(up*.36f+bend*.063f)*h;
     V3 shoulder=fork+(up*.184f-bend*.045f)*h;
-    constexpr SurfaceStyle bark{Trunk,0x948573};
-    auto limb=[&](V3 p,V3 q,float r,float end,int n) {
+    constexpr U32 bark[]={0x635543,0x796B58,0x968776,0xAA9D8C,0xB4A89A};
+    auto limb=[&](V3 p,V3 q,V3 bow,float r,float end,int n) {
         auto d=unit(q-p);
         auto a=unit(simd_cross(d,south)),b=simd_cross(d,a);
         U32 start=U32(m.mesh.vertices.size());
-        for(int i=0;i<=n;++i) {
+        // Bark colors and normals wrap at the seam. Share those vertices
+        // so each small branch has room for a bend without more geometry.
+        p-=d*(r*.67f);
+        q+=d*(end*.42f);
+        int sections=simd_length_squared(bow)>0?2:1;
+        for(int i=0;i<n;++i) {
             float angle=tau*i/n;
             auto normal=std::cos(angle)*a+std::sin(angle)*b;
-            m.vertex(p+normal*r,normal,bark,{float(i)/n,0});
-            m.vertex(q+normal*end,normal,bark,{float(i)/n,1});
-            if(i) {
-                U32 j=start+(i-1)*2;
-                m.tri(j,j+1,j+2);m.tri(j+1,j+2,j+3);
+            float ridge=std::sin(angle*3+t.seed)+.51f*std::cos(angle*2);
+            for(int j=0;j<=sections;++j) {
+                float f=float(j)/sections;
+                auto center=p+(q-p)*f+(j==1?bow:V3{});
+                float radius=std::lerp(r,end,f)*(1+.065f*ridge);
+                float light=.46f+.22f*ridge+.23f*f;
+                auto color=bark[std::clamp(int(5*light),0,4)];
+                m.vertex(center+normal*radius,normal,{Trunk,color},{float(i)/n,f});
+                if(j) {
+                    U32 x=start+(sections+1)*i+j-1,y=start+(sections+1)*((i+1)%n)+j-1;
+                    m.tri(x,x+1,y);m.tri(y,x+1,y+1);
+                }
             }
         }
     };
-    limb(t.base,fork,h*.018f,h*.011f,7);
-    limb(fork,shoulder,h*.012f,h*.007f,6);
+    auto knee=bend*(h*.021f),neck=polar(t.seed+1.2f)*(h*.017f);
+    limb(t.base,fork,knee,h*.018f,h*.011f,6);
+    limb(fork,shoulder,neck,h*.012f,h*.007f,5);
     for(int i=0;i<8;++i) {
         auto dir=polar(t.seed+i*2.4f),across=simd_cross(up,dir);
-        V3 start=i<3?fork:shoulder;
+        float u=i<3?.82f+.09f*i:.32f+.17f*(i-3);
+        auto start=i<3?t.base+(fork-t.base)*u:fork+(shoulder-fork)*u;
+        start+=(i<3?knee:neck)*(1-std::abs(2*u-1));
         auto joint=start+dir*t.radius*(.28f+.35f*rng())+up*h*(.082f+.136f*rng());
-        limb(start,joint,h*.006f,h*.002f,4);
+        // The highest three joints sit inside the crown.
+        auto bendOut=i<5?h*(dir*.020f+across*(.036f*std::sin(1.31f*i+t.seed))):V3{};
+        limb(start,joint,bendOut,h*.008f,h*.0036f,3);
         for(int j=0;j<3;++j) {
             float angle=t.seed+float(i*3+j)*2.4f;
             auto top=joint+dir*(.2f+.21f*rng())*t.radius+up*(.21f+.13f*rng())*h
                            +across*(j-1)*t.radius*.21f;
-            auto span=polar(angle)*t.radius*(.48f+rng()*.33f);
-            float tileX=.25f*((i+j*3)%4);
-            m.quad(joint-span,joint+span,top+span,top-span,{Bough,t.tint},
-                   unit(dir+up*.54f),{tileX+.001f,.999f},{tileX+.249f,.667f});
+            auto span=polar(angle)*t.radius*(.48f+rng()*.33f)+up*(.062f*h*std::sin(angle*1.31f));
+            auto base=j==1?(joint+start)*.5f+bendOut:joint;
+            if(j==1) top-=up*(h*.067f);
+            span=branchSpan(span,base,top,observer-.5f*(base+top));
+            auto uv=Foliage::spray((i+j)%2?Spray::gum:Spray::willow,j==1);
+            m.quad(base-span,base+span,top+span,top-span,{Bough,t.tint},
+                   unit(dir+up*.54f),uv.root,uv.tip);
         }
     }
-}
-
-// The far crown is shared across both ground LODs. Extend its
-// bottom to the lower triangle without pulling down its top or
-// changing its width. A short shrub must still clear the higher face.
-void rooted(SectorBuilder& m,const Ground& field,Tree t) {
-    float distant=field.surface(horizontal(t.base),true);
-    float bottom=std::min(t.base.y,distant-.41f);
-    t.height=std::max(t.base.y+t.height,distant+1.55f)-bottom;
-    t.base.y=bottom;
-    crown(m,t,false);
 }
 
 // Original rows of eucalypts and columnar farm trees. The ends of each
@@ -242,7 +304,7 @@ void windbreaks(SectorBuilder& m,const Ground& field) {
             float type=columnar?rng()*3:3.f+rng()*5;
             Tree tree{xz(p,field.surface(p)-.41f),h,radius,
                       (type+8*int(19*rng()))/31.f,tints[int(6*rng())]};
-            rooted(m,field,tree);
+            rootedCrown(m,field,tree);
         }
         m.finish(0,1970);
     }
@@ -277,14 +339,14 @@ void groves(SectorBuilder& m,const Ground& field) {
             (clearance<42 && height>4.5f?near:far).push_back(t);
         }
         if(!near.empty()) {
-            for(auto& t:near) gum(m,t,branches);
+            for(auto& t:near) gum(m,t,branches,field.approach(horizontal(t.base)));
             m.finish(0,236);
             auto index=m.batches.size()-1;
-            for(auto t:near) rooted(m,field,t);
+            for(auto t:near) rootedCrown(m,field,t);
             m.finish(236,1800);
             unify(m.batches[index],m.batches.back());
         }
-        for(auto t:far) rooted(m,field,t);
+        for(auto t:far) rootedCrown(m,field,t);
         m.finish(0,1940);
     }
 }
@@ -373,5 +435,6 @@ void bushland(SectorBuilder& m,const Ground& field) {
     groves(m,field);
     windbreaks(m,field);
     hillSign(m,field);
+    grassVerges(m,field.track,&field);
 }
 }

@@ -44,6 +44,8 @@ std::optional<Key> keyFor(unsigned code) {
         case 48:return Key::track;
         case 37:return Key::mode;
         case 40:return Key::light;
+        case 31:return Key::settings;
+        case 38:return Key::inspect;
         case 36:case 76:return Key::confirm;
         default:return std::nullopt;
     }
@@ -205,20 +207,32 @@ static void smokeInput(NSWindow* window,unsigned frame,bool trial=false) {
 
 // Optional window test. Events never leave this app and the driver store
 // belongs to a disposable test directory. Each transition draws one frame.
-static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned frame) {
+static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned frame,bool noPresent) {
     using A=GarageAction;
     using P=GaragePage;
     auto check=[&](bool ok) {
         if(!ok) throw std::runtime_error("Fallo en la ventana del garaje, paso "+std::to_string(frame));
     };
     auto* m=game.garage();
+    // AppKit discards events addressed to a hidden window. In a private
+    // check exercise the same view handlers, without testing focus routing.
+    auto send=[&](NSEvent* event) {
+        check(event!=nil);
+        if(!noPresent) {[window sendEvent:event];return;}
+        switch(event.type) {
+            case NSEventTypeKeyDown: [view keyDown:event];break;
+            case NSEventTypeKeyUp: [view keyUp:event];break;
+            case NSEventTypeLeftMouseDown: [view mouseDown:event];break;
+            case NSEventTypeLeftMouseUp: [view mouseUp:event];break;
+            default:check(false);
+        }
+    };
     auto tap=[&](unsigned short code,NSString* name) {
         for(auto type:{NSEventTypeKeyDown,NSEventTypeKeyUp}) {
             auto event=[NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                 context:nil characters:name charactersIgnoringModifiers:name isARepeat:NO keyCode:code];
-            check(event!=nil);
-            [window sendEvent:event];
+            send(event);
         }
     };
     auto click=[&](A action,unsigned index=0) {
@@ -235,8 +249,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
             auto event=[NSEvent mouseEventWithType:type location:position modifierFlags:0
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                 context:nil eventNumber:NSInteger(frame) clickCount:1 pressure:1];
-            check(event!=nil);
-            [window sendEvent:event];
+            send(event);
         }
     };
     switch(frame) {
@@ -255,15 +268,49 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         case 13: check(m && m->page==P::format);click(A::rule,1);break;
         case 14: check(m && m->session.racing());click(A::lapCount);break;
         case 15: check(m && m->session.laps==5);click(A::difficulty);break;
-        case 16: check(m && m->session.level==2);click(A::done);break;
-        case 17: check(m && m->page==P::cars);click(A::start);break;
-        case 18: check(!m && game.view().selected==Circuit::spa && game.view().race.active() &&
-                       game.view().race.laps==5 && game.view().session.level==2);tap(35,@"p");break;
-        case 19: check(game.panel()==Panel::pause);tap(11,@"b");break;
-        case 20: check(m && m->driver.id==2 && m->driver.car==Car::filo);click(A::drivers);break;
-        case 21: click(A::driver);break;
-        case 22: check(m && !m->canResume && m->driver.id==1 && m->driver.car==Car::bruma);
-            std::puts("AppKit | garage / mouse / keyboard / UTF-8 / driver / car / history / Spa / race settings | PASS");
+        case 16: check(m && m->session.level==2);click(A::lineup);break;
+        case 17: check(m && m->session.mixed);click(A::done);break;
+        case 18: check(m && m->page==P::cars);click(A::nextCar);break;
+        case 19: check(m && m->driver.car==Car::arco);tap(31,@"o");break;
+        case 20: check(m && m->page==P::settings);click(A::weather,2);break;
+        case 21: check(m && m->session.weather==Weather::storm);click(A::aid,0);break;
+        case 22: check(m && m->session.aids.mask()==1);click(A::aid,1);break;
+        case 23: check(m && m->session.aids.mask()==3);click(A::aid,2);break;
+        case 24: check(m && m->session.aids.mask()==7);click(A::aid,3);break;
+        case 25: check(m && m->session.aids.mask()==15);click(A::done);break;
+        case 26: check(m && m->page==P::cars);click(A::start);break;
+        case 27: {
+            const auto& v=game.view();
+            check(!m && v.selected==Circuit::spa && v.race.active() && v.race.mixed &&
+                  v.race.laps==5 && v.session.level==2 && v.car==Car::arco &&
+                  v.session.weather==Weather::storm && v.session.aids.mask()==15);
+            tap(35,@"p");break;
+        }
+        case 28: check(game.panel()==Panel::pause);tap(38,@"j");break;
+        case 29: check(game.view().inspecting);tap(38,@"j");break;
+        case 30: check(!game.view().inspecting && game.paused());tap(11,@"b");break;
+        case 31: check(m && m->driver.id==2 && m->driver.car==Car::arco);tap(38,@"j");break;
+        case 32: check(m && m->page==P::awards && !m->awards.total);click(A::drivers);break;
+        case 33: check(m && m->profiles.size()==2);click(A::driver);break;
+        case 34:
+            check(m && !m->canResume && m->driver.id==1 && m->driver.car==Car::bruma &&
+                  m->session.weather==Weather::dry && !m->session.aids.mask() && m->page==P::awards);
+            click(A::drivers);break;
+        case 35: click(A::driver,1);break;
+        case 36:
+            check(m && m->canResume && m->driver.id==2 && m->driver.car==Car::arco &&
+                  m->session.weather==Weather::storm && m->session.aids.mask()==15);
+            click(A::done);break;
+        // Stage an edit for the next race. Resuming must restore the running event.
+        case 37: click(A::settings);break;
+        case 38: click(A::weather,0);break;
+        case 39: click(A::aid,2);break;
+        case 40: check(m && m->session.weather==Weather::dry && m->session.aids.mask()==11);click(A::done);break;
+        case 41: click(A::resume);break;
+        case 42:
+            check(!m && !game.paused() && game.view().race.active() && game.view().car==Car::arco &&
+                  game.view().session.weather==Weather::storm && game.view().session.aids.mask()==15);
+            std::puts("AppKit | garage / UTF-8 / drivers / history / Spa / Arco E / storm / aids / inspection / awards / resume | PASS");
             return true;
     }
     return false;
@@ -291,11 +338,12 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
 - (instancetype)initWithOptions:(const Options&)options;
 - (void)updateExtent;
 - (void)startSession;
+- (void)drawFrame:(CA::MetalDrawable*)target expected:(double)expected callback:(double)callbackTime;
 @end
 
 @implementation RaceDelegate
 - (void)bindKeyboard {
-    if(settings.frames || settings.sessionSmoke || ending || !drive) return;
+    if(settings.frames || settings.sessionSmoke || settings.garageSmoke || ending || !drive) return;
     auto* next=window.keyWindow?GCKeyboard.coalescedKeyboard:nil;
     if(next!=keyboard) {
         keyboardReleases(keyboard,{});
@@ -381,6 +429,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
 }
 - (void)stopWithCode:(int)code {
     if(ending) return;
+    if((settings.sessionSmoke || settings.garageSmoke) && !finishing && !code) code=8;
     ending=YES;
     [NSNotificationCenter.defaultCenter removeObserver:self];
     keyboardReleases(keyboard,{});
@@ -448,24 +497,38 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         CGColorSpaceRelease(srgb);
         if(!settings.panel) [window center];
         [self startSession];
-        [window makeKeyAndOrderFront:nil];
+        if(!settings.noPresent) [window makeKeyAndOrderFront:nil];
         [window makeFirstResponder:view];
-        [NSApp activate];
+        if(!settings.noPresent) [NSApp activate];
         if(settings.fullscreen) {
             transitioning=YES;
             [window toggleFullScreen:nil];
         }
         [self updateExtent];
-        link=[[CAMetalDisplayLink alloc] initWithMetalLayer:metal];
-        link.delegate=self;
-        view.displayLink=link;
-        link.preferredFrameLatency=settings.latency>0?float(settings.latency):1.f;
-        link.preferredFrameRateRange=CAFrameRateRangeMake(60,60,60);
-        if(settings.frames) std::printf("CAMetalDisplayLink | preferred latency %.2f\n",link.preferredFrameLatency);
-        [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        if(settings.noPresent) {
+            // AppKit still dispatches events through this window. A timer drives
+            // private Metal targets when there is no on-screen drawable.
+            std::puts("Private event check | no display, audio device or presentation timing");
+            [NSTimer scheduledTimerWithTimeInterval:1./60. repeats:YES block:^(NSTimer* timer) {
+                if(self->ending || self->finishing) {[timer invalidate];return;}
+                [self drawFrame:nullptr expected:0 callback:0];
+            }];
+        } else {
+            link=[[CAMetalDisplayLink alloc] initWithMetalLayer:metal];
+            link.delegate=self;
+            view.displayLink=link;
+            link.preferredFrameLatency=settings.latency>0?float(settings.latency):1.f;
+            link.preferredFrameRateRange=CAFrameRateRangeMake(60,60,60);
+            if(settings.frames) std::printf("CAMetalDisplayLink | preferred latency %.2f\n",link.preferredFrameLatency);
+            [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        }
         if(settings.garageSmoke) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),dispatch_get_main_queue(),^{
-                if(!self->ending) [self stopWithCode:8];
+                if(!self->ending) {
+                    std::fprintf(stderr,"Prueba de garaje detenida en el fotograma %u. Pantalla en reposo: %d\n",
+                                 self->submitted,int(CGDisplayIsAsleep(CGMainDisplayID())));
+                    [self stopWithCode:8];
+                }
             });
         } else if(settings.sessionSmoke) {
             [self bindController:[GCController controllerWithExtendedGamepad]];
@@ -497,7 +560,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         }
     } catch(const std::exception& e) {
         std::fprintf(stderr,"Inicio: %s\n",e.what());
-        if(!settings.frames) {
+        if(!settings.frames && !settings.garageSmoke && !settings.sessionSmoke) {
             NSAlert* alert=[[NSAlert alloc] init];
             alert.messageText=@"No se pudo iniciar Autódromo";
             alert.informativeText=[NSString stringWithUTF8String:e.what()];
@@ -556,9 +619,14 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
             return;
         }
         missing=0;
+        [self drawFrame:(__bridge CA::MetalDrawable*)drawable
+               expected:update.targetPresentationTimestamp callback:callbackTime];
+    }
+}
+- (void)drawFrame:(CA::MetalDrawable*)target expected:(double)expected callback:(double)callbackTime {
+    @autoreleasepool {
         ++submitted;
         try {
-            auto* target=(__bridge CA::MetalDrawable*)drawable;
             bool finished;
             @try {
                 if(settings.smoke || settings.trialSmoke) smokeInput(window,submitted-1,settings.trialSmoke);
@@ -567,8 +635,8 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
                     [self startSession];
                 }
                 finished=drive->frame(target,settings.frames?Controls{}:axes(controller.extendedGamepad),
-                                      update.targetPresentationTimestamp,callbackTime,unsigned(link.preferredFrameLatency));
-                if(!settings.latency) {
+                                      expected,callbackTime,link?unsigned(link.preferredFrameLatency):0);
+                if(link && !settings.latency) {
                     unsigned next=pacing.after(drive->view());
                     if(next!=unsigned(link.preferredFrameLatency)) {
                         link.preferredFrameLatency=float(next);
@@ -584,7 +652,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
                 [self stopWithCode:2];
                 return;
             }
-            if(settings.garageSmoke) finished=garageSmoke(window,view,*drive,submitted);
+            if(settings.garageSmoke) finished=garageSmoke(window,view,*drive,submitted,settings.noPresent);
             if(settings.sessionSmoke) finished=sessionCheck.next(*drive,settings,controller.extendedGamepad);
             if(finished) {
                 // Presentation notifications can trail the last submitted frame.
@@ -592,10 +660,16 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,200*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                     [self stopWithCode:0];
                 });
-            } else if(!settings.garageSmoke && drive->idle() && (!settings.scripted || settings.trialSmoke || settings.sessionSmoke)) {
-                // The paused scene is static. An input or a resize asks for a new image.
+            } else if(link && !settings.garageSmoke && drive->idle() && (!settings.scripted || settings.trialSmoke || settings.sessionSmoke)) {
+                // A delayed result can settle while the race is paused.
+                // Revisit the receipt without running Metal at display rate.
                 link.paused=YES;
-                if(settings.smoke) {
+                if(drive->receiptPending()) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,160*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                        if(!self->ending && self->link && self->drive
+                           && self->drive->receiptPending()) self->link.paused=NO;
+                    });
+                } else if(settings.smoke) {
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                         if(!self->ending && self->drive && self->drive->paused()) smokeInput(self->window,160);
                     });
@@ -633,7 +707,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
 
 int autodromo::interactive(const Options& opts) {
     NSApplication* app=[NSApplication sharedApplication];
-    [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [app setActivationPolicy:opts.noPresent?NSApplicationActivationPolicyAccessory:NSApplicationActivationPolicyRegular];
     auto delegate=[[RaceDelegate alloc] initWithOptions:opts];
     app.delegate=delegate;
     [app run];

@@ -22,6 +22,6 @@ struct Suspension {
     float load(int i,float road) const;
     float travel(int i) const;
     void step(const std::array<float,4>& loads,float forwardForce,float rightForce,float downforce,
-              float normalCorrection=0);
+              float normalCorrection=0,float frontDownforceShare=.42f);
 };
 }

@@ -54,6 +54,7 @@ public:
 // the driver's own car. The racing line, ghost and opponents are unknown.
 class SteeringInput {
     int direction_{},ticks_{},returnTicks_{};
+    bool tapOnly_{};
     static float ease(float x) {
         float t=saturate(x);
         return t*t*(3.f-2.f*t);
@@ -71,23 +72,28 @@ class SteeringInput {
     }
 public:
     static constexpr int centerTicks=FixedClock::hz/10;
-    void press(int key) {direction_=key;ticks_=returnTicks_=0;}
+    void press(int key) {direction_=key;ticks_=returnTicks_=0;tapOnly_=key!=0;}
     void reset() {press(0);}
     void cancel() {
-        if(direction_) returnTicks_=centerTicks;
+        // A tap entirely between samples starts after the physical
+        // release. Its short impulse counts toward the return deadline.
+        if(direction_) returnTicks_=centerTicks-(tapOnly_?ticks_:0);
         direction_=ticks_=0;
+        tapOnly_=false;
     }
     float step(float analog,int keys,const Pose& p) {
         constexpr int first=FixedClock::hz/8,full=first+FixedClock::hz/2;
-        // A tap can begin and end within one 240 Hz tick. Give it a small
-        // impulse, immediately interruptible by the opposite direction.
-        if(!keys && !analog && ticks_<FixedClock::hz/60) keys=direction_;
+        // Replay only taps that began and ended between samples. A
+        // direction already seen down must stop commanding on release,
+        // even if held for one tick during a rapid reversal.
+        if(keys && keys!=direction_) press(keys);
+        if(keys || analog) tapOnly_=false;
+        if(tapOnly_ && ticks_<FixedClock::hz/60) keys=direction_;
         if(!keys) {
             cancel();
             if(analog || !p.steer) returnTicks_=0;
             return analog;
         }
-        if(keys!=direction_) press(keys);
         ticks_=std::min(full,ticks_+1);
         float fast=ease((std::abs(p.speed)-14.f)/35.f);
         float held=ease(float(ticks_-first)/(full-first));

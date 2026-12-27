@@ -1,4 +1,5 @@
-#include "SectorBuilder.hpp"
+#include "BathurstLand.hpp"
+#include "Foliage.hpp"
 #include <array>
 
 namespace autodromo {
@@ -56,17 +57,15 @@ void circuit(SectorBuilder& m,const Track& track) {
                     }
                 }
             } else {
-                for(float t:{.295f,.603f}) {
-                    m.quad(A(11.87f,t-.151f),B(11.87f,t-.151f),B(11.8f,t),A(11.8f,t),steel,-n-up*.42f);
-                    m.quad(A(11.8f,t),B(11.8f,t),B(11.87f,t+.151f),A(11.87f,t+.151f),steel,-n+up*.42f);
-                }
-                if(i%2==0) m.beam(A(11.99f,-.1f),A(11.99f,.785f),.138f,.124f,dark);
-                if(i%8==0) m.box(A(11.92f,.856f),V3{.115f,.187f,.103f},white);
+                for(float t:{.295f,.603f}) m.guardPanel(A,B,-n,i,s,11.8f,11.89f,t,.154f,.041f);
+                if(i%2==0) m.beam(A(11.95f,-.1f),A(11.95f,.785f),.138f,.124f,dark);
+                if(i%8==0) m.marker(A(11.95f,.854f),-n,xz(a.forward),s);
             }
             if ((pit && s>0) || (std::abs(a.curvature)>.009f && a.curvature*s<0)) {
                 float lo=wall?1.03f:.72f;
-                m.quad(A(12.1f,lo),B(12.1f,lo),B(12.1f,3.33f),A(12.1f,3.33f),
-                       {Wire,0x525C60},-n,V2{sa,lo},V2{sb,3.33f});
+                m.quad(A(12.1f,lo),B(12.1f,lo),B(12.1f,3.4f),A(12.1f,3.4f),
+                       {Wire,0x525C60},-n,V2{sa,lo},V2{sb,3.4f});
+                m.fenceReturn(A,B,-n,sa,sb,12.1f,3.4f,.43f,.45f,0x525C60);
                 if(i%3==0) {
                     m.beam(A(12.1f,.6f),A(12.1f,3.4f),.084f,.077f,dark);
                     m.beam(A(12.1f,3.4f),A(11.67f,3.85f),.072f,.061f,dark);
@@ -236,48 +235,129 @@ U32 horizon(SectorBuilder& m) {
     }
     return ridge;
 }
-void boughs(Builder& m,Tree tree,int kind) {
+// Variation across a stand is correlated over tens of metres. The tint
+// stays identical when the ground or the tree changes its level of detail.
+U32 standTint(const Tree& tree) {
+    float x=tree.base.x,z=tree.base.z;
+    float a=noiseHeight(.68f*x+42.f,.91f*z-18.f);
+    float b=noiseHeight(2.28f*x-73.f,2.05f*z);
+    auto channel=[](U32 u,float factor) {return U32(std::clamp((u&255)*factor+.5f,0.f,255.f));};
+    return channel(tree.tint>>16,.952f+.106f*a+.054f*b)<<16 |
+           channel(tree.tint>>8, .982f+.112f*a+.074f*b)<<8 |
+           channel(tree.tint,   1.032f-.021f*a+.067f*b);
+}
+
+V3 branchSpan(V3 width,V3 root,V3 tip,V3 sight) {
+    // Eliminate shear along the limb. Short forks need a smaller fan too.
+    const float half=std::min(simd_length(width),.50f*simd_distance(root,tip));
+    const auto axis=unit(tip-root);
+    auto side=unit(width-axis*simd_dot(axis,width));
+    // Turn only the most oblique sprays around the limb. The approach is
+    // fixed at load time, so no branch follows the moving camera.
+    auto desired=simd_cross(axis,unit(sight,V3{}));
+    float facing=simd_dot(side,desired);
+    float blend=.70f*saturate(1.f-std::abs(facing)/.57f);
+    return unit(side+desired*std::copysign(blend,facing))*half;
+}
+
+namespace {
+// A crown has a different outline from the side. Pair related silhouettes
+// on the existing planes. The horizontal root seeds both levels of detail.
+void silhouette(Builder& m,const Tree& t,int kind,int layers,bool cropped=false) {
+    constexpr int alternate[8][3]{
+        {1,2,7},{0,2,7},{0,1,7},{5,6,6},
+        {3,6,6},{3,6,3},{3,5,3},{0,1,2}
+    };
+    // Occupied widths at a 32-pixel mip and the bare stem fraction of
+    // each atlas cell. Cropping higher would cut through the lowest limbs.
+    constexpr float spans[]{19,21,17,20,21,15,26,19};
+    constexpr float stem[]{.08f,.10f,.05f,.20f,.28f,.13f,.21f,.20f};
+    const U32 x=U32(int(t.base.x*8.f)),z=U32(int(t.base.z*8.f));
+    Random shape{(0x9e3779b9U*x^0x85ebca6bU*z^0xb09d6ac7U)|1U};
+    const int other=alternate[kind][int(shape()*3)];
+    const float a=t.seed+.62f*(shape()-.5f);
+    const float width=t.radius*(kind>=3 && kind<7?2.04f:1.83f);
+    const int flip=shape()<.5f;
+    for(int k=0;k<layers;++k) {
+        const int cell=(k+flip)%2?other:kind;
+        float turn=a+k*pi/layers+(k && shape()<.5f?pi:0.f);
+        V3 axis{std::cos(turn),0,std::sin(turn)}, face{axis.z,0,-axis.x};
+        float ratio=std::clamp(spans[kind]/spans[cell],.80f,1.22f);
+        float halfWidth=width*ratio*(k==0?1.f:.82f+.18f*shape());
+        V3 rise=up*t.height*(k==0?1.f:.938f+.048f*shape());
+        V2 origin{float(cell%4)*.25f,float(cell/4)/3.f};
+        float bottom=cropped?stem[cell]:0;
+        V3 root=t.base+rise*bottom;
+        m.quad(root-axis*halfWidth,root+axis*halfWidth,t.base+axis*halfWidth+rise,t.base-axis*halfWidth+rise,
+               {Leaves,t.tint},face,origin+V2{.0007f,(1-bottom)/3.f-.001f},origin+V2{.2493f,.001f});
+    }
+}
+void boughs(Builder& m,Tree tree,int kind,const Ground* field) {
+    V3 observer=field?field->approach(horizontal(tree.base)):V3{};
     const float h=tree.height;
     bool evergreen=kind<3 || kind==7;
-    float radius=tree.radius*((kind==5 || kind==2 || kind==3)?.60f:1.f);
-    int count=evergreen?31:25;
+    float radius=tree.radius*(kind==5 || kind==3?.68f:kind==2?.84f:1.f);
+    int count=evergreen?29:23;
+    auto center=[&](float t) {
+        auto bend=V3{std::cos(tree.seed),0,std::sin(tree.seed)};
+        float drift=(evergreen?.019f:.036f)*t*std::sin(t*4.7f+tree.seed);
+        return tree.base+h*(up*t+bend*drift);
+    };
     m.patch(7,3,[&](float u,float v) {
-        float radius0=(.011f-.008f*v)*h;
-        return tree.base+V3{radius0*std::cos(tau*u),v*.846f*h,radius0*std::sin(tau*u)};
+        float radius0=(.012f-.009f*v)*h*(1+.095f*std::sin(tree.seed+3*tau*u));
+        return center(v*.846f)+V3{radius0*std::cos(tau*u),0,radius0*std::sin(tau*u)};
     },V3{0,0,0},{Trunk,0x534435});
+    // Keep two inner layers of the distant silhouette at close range.
+    // Crop the lower trunk where real bark geometry is already present.
+    Tree core=tree;
+    core.radius*=evergreen?.99f:.88f;
+    silhouette(m,core,kind,2,true);
     for(int i=0;i<count;++i) {
         float t=(i+.5f)/count;
-        float azimuth=tree.seed+i*2.39996323f;
+        float azimuth=tree.seed+i*2.39996323f+.32f*std::sin(tree.seed*7.41f+i*2.08f);
         V3 axis{std::cos(azimuth),0,std::sin(azimuth)};
         V3 out{axis.z,0,-axis.x};
         float twist=std::sin(azimuth*1.61f);
-        V3 root=tree.base+up*h*(evergreen?.125f+.728f*t:.296f+.42f*t);
-        float reach=evergreen?1.f-.91f*t:std::sqrt(1.f-.97f*t*t);
-        V3 tip=root+out*radius*reach*(1.10f+.22f*twist)
-                   +up*h*(evergreen?.191f-.03f*t+.04f*twist:.336f-.061f*t+.047f*twist);
-        V3 wide=axis*radius*(evergreen?.22f+.48f*reach:.61f+.2f*reach);
+        float tier=evergreen?.153f+.655f*t:.296f+.42f*t;
+        V3 root=center(tier+(evergreen?.014f:.022f)*twist);
+        float reach=evergreen?1.f-.82f*t:std::sqrt(1.f-.97f*t*t);
+        float span=radius*reach*(1.10f+.21f*twist);
+        float rise=h*(evergreen?.001f+.078f*t+.026f*twist:.317f-.058f*t+.046f*twist);
+        V3 tip=root+out*span+up*rise;
+        float bank=std::sin(azimuth*1.15f);
+        // Rotate in the plane perpendicular to the limb. Tilting a fixed
+        // horizontal spray would shear the steep upper branches into spears.
+        V3 down=unit(out*rise-up*span);
+        V3 wide=evergreen?
+            unit(down+axis*(1.23f*bank))*simd_distance(root,tip)*.46f:
+            unit(axis+down*(.61f*bank))*radius*(.49f+.19f*reach);
+        wide=branchSpan(wide,root,tip,field?observer-.5f*(root+tip):V3{});
         V3 normal=unit(out+up*(.28f+.59f*t));
-        float x=((i+kind)%4)*.25f;
+        auto species=evergreen?(kind==2 || i%4==0?Spray::fir:Spray::spruce):
+                     (kind==4?Spray::gum:kind==5?Spray::birch:Spray::oak);
+        auto uv=Foliage::spray(species,!evergreen && (i+kind)%2);
         m.quad(root-wide,root+wide,tip+wide,tip-wide,{Bough,tree.tint},normal,
-               V2{x+.001f,.999f},V2{x+.249f,.667f});
+               uv.root,uv.tip);
     }
 }
-void crown(Builder& m,Tree t,bool near) {
+}
+void crown(Builder& m,Tree t,bool near,const Ground* field) {
+    t.tint=standTint(t);
     int kind=int(t.seed*31)%8;
     bool detailed=near && t.trackside && t.height>4.2f;
-    if(detailed) return boughs(m,t,kind);
+    if(detailed) return boughs(m,t,kind,field);
     if(near) m.tube(t.base,t.base+up*t.height*.36f,t.height*.0087f,{Trunk,0x5A4738},6,false);
-    float width=t.radius*(kind>=3 && kind<7?2.04f:1.83f);
-    int layers=near?3:2;
-    for(int k=0;k<layers;++k) {
-        float a=t.seed+k*pi/layers;
-        V3 axis{std::cos(a),0,std::sin(a)}, face{std::sin(a),0,-std::cos(a)};
-        float halfWidth=width*(k==0?1.f:.91f);
-        V3 rise=up*t.height*(k==0?1.f:.962f);
-        V2 origin{float(kind%4)*.25f,float(kind/4)/3.f};
-        m.quad(t.base-axis*halfWidth,t.base+axis*halfWidth,t.base+axis*halfWidth+rise,t.base-axis*halfWidth+rise,
-               {Leaves,t.tint},face,origin+V2{.0007f,1.f/3.f-.001f},origin+V2{.2493f,.001f});
-    }
+    silhouette(m,t,kind,near?3:2);
+}
+// A distant crown can overlap two ground LODs, which switch independently
+// of the trees. Extend its trunk to the lower surface while preserving
+// the canopy height. A short shrub must still clear the higher face.
+void rootedCrown(SectorBuilder& m,const Ground& field,Tree t) {
+    float distant=field.surface(horizontal(t.base),true);
+    float bottom=std::min(t.base.y,distant-.41f);
+    t.height=std::max(t.base.y+t.height,distant+1.55f)-bottom;
+    t.base.y=bottom;
+    crown(m,t,false);
 }
 void vegetation(SectorBuilder& m,const Track& track) {
     Random random;
@@ -291,7 +371,7 @@ void vegetation(SectorBuilder& m,const Track& track) {
             if((std::sin(px*.046f)+std::sin(pz*.081f)+.8f*random())<-.55f) continue;
             float height=4.3f+9.8f*random();
             if(std::abs(closest.offset)<29 && random()<.5f) height*=.34f;
-            constexpr U32 tints[]={0x374933,0x52633B,0x6C7946,0x695F37,0x4A5735,0x76743C};
+            constexpr U32 tints[]={0x3A4A36,0x526344,0x617242,0x616537,0x495B3B,0x6A713E};
             cluster.push_back({V3{px,terrain(px,pz)-.05f,pz},height,height*(.217f+.127f*random()),
                                tau*random(),tints[int(random()*6)],std::abs(closest.offset)<44.f});
         }
@@ -330,6 +410,58 @@ void vegetation(SectorBuilder& m,const Track& track) {
     }
     m.finish();
 }
+
+void grassVerges(SectorBuilder& m,const Track& track,const Ground* field) {
+    // Coarse world-space groups stay on the actual grass strip or beyond
+    // the fence. The two leaning sprays share a root, never a camera axis.
+    Random rng{0x9d08fe3du+unsigned(track.id())};
+    constexpr U32 meadow[]={0x718046,0x65793E,0x819054,0x556C39};
+    constexpr U32 dry[]={0x796B41,0x87784D,0x72663C,0x6B6639};
+    for(float start=0;start<track.length();start+=128.f) {
+        float end=std::min(start+128.f,track.length());
+        for(float side:{-1.f,1.f}) {
+            for(float s=start+7*rng();s<end;s+=6+8*rng()) {
+                auto st=track.at(s);
+                float boundary=st.boundary(side);
+                bool strip=track.outerSurface(s)==Surface::grass && boundary>st.width+3.65f;
+                float x=strip?st.width+2.86f+rng()*(boundary-st.width-3.6f):boundary+2.1f+7*rng();
+                V2 p=st.at(side*x);
+                auto ground=[&](V2 at) {return field?field->surface(at):terrain(at.x,at.y);};
+                if(strip) {
+                    if(track.outerSurface(s-1)!=Surface::grass || track.outerSurface(s+1)!=Surface::grass) continue;
+                } else if(field) {
+                    if(rng()<.39f || s<280 || s>track.length()-320) continue;
+                    float clearance=0;
+                    field->height(p,&clearance);
+                    if(clearance<1.6f || (track.mountain() && s>1590 && s<3900)) continue;
+                } else {
+                    if(p.x< -16 || (p.x>0 && p.x<43 && std::abs(p.y)<106)) continue;
+                    if(std::abs(track.project(p).offset)<Track::wall+1.2f) continue;
+                }
+                float h=strip?.14f+.18f*rng():.24f+.36f*rng();
+                float radius=h*(1.28f+.74f*rng());
+                float y=strip?st.world(side*x,Track::elevation(x,st.width)).y:ground(p);
+                float phase=rng()*pi;
+                auto tint=(track.spa()?meadow:dry)[int(4*rng())];
+                for(int j=0;j<2;++j) {
+                    float angle=phase+1.33f*j;
+                    auto axis=V2{std::cos(angle),std::sin(angle)};
+                    auto across=axis*radius*(.71f+.29f*rng());
+                    auto left=p-across,right=p+across;
+                    float a=strip?y-simd_dot(st.gradient(),across):ground(left);
+                    float b=strip?y+simd_dot(st.gradient(),across):ground(right);
+                    if(std::abs(a+b-2*y)>.08f || std::abs(a-b)>radius) continue;
+                    auto rootA=xz(left,a-.055f),rootB=xz(right,b-.055f);
+                    auto direction=xz(rightOf(axis));
+                    auto rise=up*h*(.91f+.18f*rng())+direction*h*.14f;
+                    auto uv=Foliage::spray(Spray::grass,rng()<.5f);
+                    m.quad(rootA,rootB,rootB+rise,rootA+rise,{Bough,tint},unit(direction+up*.87f),uv.root,uv.tip);
+                }
+            }
+        }
+        m.finish(0,103.f);
+    }
+}
 }
 Scenery buildScenery(const Track& track,const std::filesystem::path& assets) {
     using namespace landscape;
@@ -344,6 +476,7 @@ Scenery buildScenery(const Track& track,const std::filesystem::path& assets) {
     pit(m);
     markers(m,track);
     vegetation(m,track);
+    grassVerges(m,track);
     m.finish();
     m.mesh.validate();
     return {std::move(m.mesh),std::move(m.batches),ridge,ridgeSize,{},{}};

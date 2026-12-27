@@ -54,9 +54,23 @@ Options arguments(int argc,char** argv) {
         else if(arg=="--car") {
             auto id=next();
             auto car=std::find_if(cars.begin(),cars.end(),[&](Car c){return id==spec(c).id;});
-            if(car==cars.end()) throw std::runtime_error("Usa --car cala, bruma o filo");
+            if(car==cars.end()) throw std::runtime_error("Usa --car cala, bruma, filo o arco");
             o.view.car=*car;
             o.carExplicit=true;
+        } else if(arg=="--weather") {
+            o.weatherExplicit=true;
+            auto weather=next();
+            if(weather=="dry") o.session.weather=Weather::dry;
+            else if(weather=="rain") o.session.weather=Weather::rain;
+            else if(weather=="storm") o.session.weather=Weather::storm;
+            else throw std::runtime_error("Usa --weather dry, rain o storm");
+        } else if(arg=="--guide" || arg=="--traction" || arg=="--stability" || arg=="--abs" || arg=="--no-aids") {
+            o.aidsExplicit=true;
+            if(arg=="--guide") o.session.aids.line=true;
+            if(arg=="--traction") o.session.aids.traction=true;
+            if(arg=="--stability") o.session.aids.stability=true;
+            if(arg=="--abs") o.session.aids.abs=true;
+            if(arg=="--no-aids") o.session.aids={};
         } else if(arg=="--light") {
             auto key=next();
             if(key=="day") o.light=Light::day;
@@ -90,6 +104,7 @@ Options arguments(int argc,char** argv) {
         }
         else if(arg=="--session-smoke") o.sessionSmoke=true;
         else if(arg=="--garage-smoke") o.garageSmoke=true;
+        else if(arg=="--no-present") o.noPresent=true;
         else if(arg=="--no-inset") o.view.autoReplay=false;
         else if(arg=="--ghost") {
             auto mode=next();
@@ -114,6 +129,7 @@ Options arguments(int argc,char** argv) {
         else if(arg=="--no-hud") o.view.hud=false;
         else if(arg=="--no-fx") o.view.useFX=false;
         else if(arg=="--full-grid") o.view.fullGrid=true;
+        else if(arg=="--frustum-only") o.view.frustumOnly=true;
         else if(arg=="--profile-gpu") o.view.profileGPU=true;
         else if(arg=="--blur") o.view.motion=true;
         else if(arg=="--no-bloom") o.view.bloom=false;
@@ -135,6 +151,8 @@ Options arguments(int argc,char** argv) {
         o.offscreen=true;
         if(!o.frames) o.frames=1;
     }
+    if(o.noPresent && ((!o.garageSmoke && !o.sessionSmoke) || o.latency || o.panel || o.fullscreen))
+        throw std::runtime_error("--no-present se usa con --garage-smoke o --session-smoke sin opciones de presentación");
     if(o.garageSmoke) {
         if(o.sessionSmoke || o.frames || o.trialSmoke || o.offscreen || o.lap || o.follow ||
            o.carExplicit || o.circuitExplicit || o.leadSeconds || !o.session.timed())
@@ -169,6 +187,7 @@ Options arguments(int argc,char** argv) {
     if(o.offscreen && o.fullscreen) throw std::runtime_error("--fullscreen requiere una ventana");
     if(specifiedWarmup && !o.scripted) throw std::runtime_error("--warmup requiere un benchmark");
     if(o.view.fullGrid && (!o.offscreen || !o.session.racing())) throw std::runtime_error("--full-grid requiere una prueba fuera de pantalla con --race");
+    if(o.view.frustumOnly && !o.offscreen) throw std::runtime_error("--frustum-only requiere una prueba fuera de pantalla");
     if(o.view.profileGPU && o.csv.empty()) throw std::runtime_error("--profile-gpu requiere --csv");
     if(!o.csv.empty() && !o.frames) throw std::runtime_error("--csv requiere una ejecución con número finito de fotogramas");
     if(!o.offscreen && !o.scripted && o.leadSeconds>0) throw std::runtime_error("--at requiere una medición o captura");
@@ -188,13 +207,17 @@ Options arguments(int argc,char** argv) {
 }
 void usage() {
     std::puts("Autódromo " AUTODROMO_VERSION " · Apple Silicon\n"
-              "  --car cala|bruma|filo    select vehicle (default bruma)\n"
+              "  --car cala|bruma|filo|arco    select vehicle (default bruma)\n"
               "  --light day|afternoon|sunset   select lighting\n"
+              "  --weather dry|rain|storm    select track conditions\n"
+              "  --guide --traction --stability --abs    enable individual aids\n"
+              "  --no-aids               reset aid selection\n"
               "  --track panorama|bahia|spa    select circuit\n"
               "  --garage-smoke          check profiles and garage input with a temporary store\n"
               "  --session-smoke         exercise virtual controller and session switching in a window\n"
+              "  --no-present            render garage/session checks privately without display timing\n"
               "  --race                  race five AI drivers (one-make by default)\n"
-              "  --mixed-grid            two of each model, with their own performance\n"
+              "  --mixed-grid            all four models, with their own performance\n"
               "  --laps 1|3|5            race distance (default 3)\n"
               "  --difficulty 0|1|2      AI pace (default 1)\n"
               "  --practice              drive without time trial timing\n"
@@ -209,6 +232,7 @@ void usage() {
               "  --benchmark N           run a repeatable offscreen drive\n"
               "  --window-benchmark N    run a real-time drive in a window\n"
               "  --full-grid             disable AI level of detail in offscreen race comparisons\n"
+              "  --frustum-only          bypass terrain occlusion in offscreen comparisons\n"
               "  --profile-gpu           include Metal stage timestamps in --csv\n"
               "  --warmup N --csv path   omit N rows from the summary and log every row\n"
               "  --capture image.png     save the final offscreen frame\n"

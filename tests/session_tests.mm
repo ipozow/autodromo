@@ -140,6 +140,68 @@ void garage(MTL::Device* gpu,Options config) {
     }
     fs::remove_all(path);
 }
+void garageReference(MTL::Device* gpu,Options config) {
+    namespace fs=std::filesystem;
+    auto path=fs::temp_directory_path()/("ad-reference-"+std::to_string(getpid()));
+    CHECK(fs::create_directory(path));
+    config.records=path;
+    {
+        RecordBook db(path);
+        db.create("Iris");
+        db.choose({1,Car::bruma,Circuit::bahia,Weather::storm,{.traction=true}});
+    }
+    config.offscreen=false;
+    Garage::prepare(config);
+    config.offscreen=true;
+    Track track(config.circuit,config.resources);
+    auto record=[&](float pace) {
+        LapRun other(track,-43,true,path,config.view.car,config.driver,config.session);
+        while(other.trial.lap()<2 && other.ticks<150*FixedClock::hz)
+            other.step(other.car.benchmarkInput(pace));
+        other.trial.flush();
+        auto result=other.trial.read();
+        CHECK(result.lap==2 && result.improved && result.reward==lapReward());
+        return result.best;
+    };
+    auto first=record(.81f);
+    double newest{};
+    {
+        Drive game(gpu,config);
+        auto press=[&](Key key) {game.key(key,true);game.key(key,false);};
+        submit(game);
+        CHECK(game.garage() && game.garage()->history.best==first);
+        auto second=record(.91f);
+        press(Key::drivers);press(Key::down);press(Key::confirm);
+        CHECK(game.garage() && game.garage()->driver.id==2 && !game.garage()->history.total);
+        press(Key::drivers);press(Key::up);press(Key::confirm);
+        CHECK(game.garage() && game.garage()->driver.id==1 && game.garage()->history.best==second);
+        press(Key::confirm);
+        submit(game);
+        CHECK(!game.garage() && game.view().trial.best==second && game.view().trial.reference==second);
+        // A faster external save cannot replace a running comparison on Resume.
+        press(Key::garage);
+        CHECK(game.garage() && game.garage()->canResume);
+        newest=record(.99f);
+        press(Key::pause);
+        submit(game);
+        CHECK(!game.paused() && game.view().trial.reference==second);
+        press(Key::garage);
+        press(Key::confirm);
+        submit(game);
+        CHECK(game.view().trial.reference==newest);
+        finish(game);
+    }
+    config.startInGarage=false;
+    {
+        Drive direct(gpu,config);
+        submit(direct);
+        CHECK(!direct.garage() && direct.view().trial.reference==newest);
+        submit(direct);
+        finish(direct);
+    }
+    CHECK(RecordBook(path).career(1).laps==3 && !RecordBook(path).career(2).laps);
+    fs::remove_all(path);
+}
 void classified(MTL::Device* gpu,Options config,bool returnHome) {
     // Start at the end of a complete simulated race. Exercise the exact
     // button rectangles used by UIKit, including the landscape safe area.
@@ -265,6 +327,25 @@ void keyboard(MTL::Device* gpu,Options config) {
     submit(game);
     auto pausedTime=v.time;
     CHECK(game.idle() && game.panel()==Panel::pause);
+    game.key(Key::inspect,true);
+    game.key(Key::inspect,false);
+    CHECK(v.inspecting && game.idle());
+    auto before=v.inspectionAngle;
+    game.key(Key::left,true,arrows);
+    CHECK(!game.idle());
+    std::this_thread::sleep_for(12ms);
+    submit(game);
+    game.key(Key::left,false,arrows);
+    CHECK(game.idle() && v.inspectionAngle!=before && v.paused && v.time==pausedTime);
+    game.button(Button::b,true);
+    game.button(Button::b,false);
+    CHECK(!v.inspecting && v.paused && game.idle());
+    game.button(Button::down,true);
+    game.button(Button::down,false);
+    CHECK(v.inspecting && v.paused);
+    game.key(Key::inspect,true);
+    game.key(Key::inspect,false);
+    CHECK(!v.inspecting && v.paused);
     std::this_thread::sleep_for(30ms);
     submit(game);
     CHECK(v.time==pausedTime);
@@ -342,7 +423,7 @@ void gamepad(MTL::Device* gpu,Options config) {
         }
     }
     buttons(controller,nil);
-    CHECK(check.step==19 && sessions==3);
+    CHECK(check.step==21 && sessions==3);
     finish(*game);
     CHECK(game->latest().light==unsigned(Light::sunset));
 }
@@ -412,6 +493,7 @@ int main(int argc,char** argv) {
         config.view.height=600;
         CHECK(config.records.empty() && !config.scripted && !config.frames);
         @autoreleasepool {garage(gpu.get(),config);}
+        @autoreleasepool {garageReference(gpu.get(),config);}
         @autoreleasepool {classified(gpu.get(),config,true);}
         @autoreleasepool {classified(gpu.get(),config,false);}
         @autoreleasepool {keyboard(gpu.get(),config);}

@@ -1,6 +1,6 @@
 # Time trials and corner analysis
 
-Choose Mount Panorama, Bahía Clara or Spa-Francorchamps from the [garage](garage.md). Time trial is on by default. The [control table](../README.md#drive-your-first-two-laps) covers driving and cameras. The game displays Spanish labels.
+Choose Mount Panorama, Bahía Clara or Spa-Francorchamps from the [garage](garage.md). Time trial is on by default. The [control table](../README.md#drive-your-first-two-timed-laps) covers driving and cameras. The game displays Spanish labels.
 
 ## Three clocks
 
@@ -12,7 +12,7 @@ Choose Mount Panorama, Bahía Clara or Spa-Francorchamps from the [garage](garag
 
 In this example the driver took 3.629 s through turn 12. The personal best took 3.691 s through the same gates. The driver gained 62 ms in that corner and was still 818 ms behind for the lap.
 
-**G** cycles **Mejor personal** (default), **Vuelta anterior** and **Oculto**. The first mode looks up the saved record for the selected local profile, car and circuit. Its ghost and split times are available on lap one after a restart. With no saved record, finish a valid lap to set one. A faster finish becomes the next reference. The other two modes compare against the last valid lap in this session, with the car hidden in **Oculto**.
+**G** cycles **Mejor personal** (default), **Vuelta anterior** and **Oculto**. The first mode looks up the saved record for the selected local profile, car, circuit, weather and [assist class](career.md#comparing-lap-times). Its ghost and split times are available on lap one after a restart. With no saved record, finish a valid lap to set one. A faster finish becomes the next reference. The other two modes compare against the last valid lap in this session, with the car hidden in **Oculto**.
 
 **H** hides the HUD. The cockpit timer still shows lap, sector, time and delta. The stick is analog. Reverse brakes the car if it is still moving forward.
 
@@ -31,11 +31,11 @@ At speed the first 125 ms of keyboard steering are gentle, then the available an
 
 ![Second lap timing sheet identifying the largest loss in turn 14](tiempos-sector.png)
 
-The [scripted drive](testing.md#captures-and-preview) took 3:18.011 and 3:19.019. The second lap lost 1,008 ms, including 913 ms in sector one. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
+The [scripted drive](testing.md#captures-and-preview) took 3:17.997 and 3:18.998. The timing sheet shows a loss of 1,001 ms, including 907 ms in sector one. It subtracts the rounded readings so the splits add up to the displayed total. Full-precision crossing times decide which lap to store as the record. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
 
 ![Track plan and speed comparison for turn 14](analisis-dipper.png)
 
-The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 59 ms by the exit. These add to 146 ms. The 96 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
+The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 60 ms by the exit. These add to 147 ms. The 96 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
 
 ## Extended gamepad
 
@@ -47,10 +47,16 @@ In the sheet use **up / down** to select, **left / right** for the largest gain 
 
 The timer interpolates crossings within 1/240 s steps on the 3D centerline. A corner spans 65 m before to 55 m after its selected apex. Overlapping windows split at the midpoint. Straights can remain outside those windows. The three sectors cover the complete lap.
 
-Reversing consumes time. First crossings remain on the graph and crossing direction prevents repeated credits at the line. **R**, a jump over 2 m in a single tick or a lap exceeding 20 minutes invalidates the recording. Timing starts over on the next forward crossing. Grass and wall contacts affect handling. The preview has no sporting track-limit penalties.
+Reversing consumes time. First crossings remain on the graph and crossing direction prevents repeated credits at the line. Recovery with **R**, a jump over 2 m in one tick, or a lap exceeding 20 minutes invalidates the recording. Timing starts over on the next forward crossing.
+
+During a timed lap, leaving the course with all four tires for **250 ms** invalidates the lap. The local road width includes the widened sections of the start straight. Kerbs count as part of the course. The check allows an extra 18 cm beyond each kerb for tire overlap. All four tire centres must stay beyond that margin for 60 consecutive simulation steps. Bringing one tire back in bounds resets the count. Braking, wheel lift and pausing do not advance the count on their own.
+
+An invalid lap earns no reward and cannot replace a saved ghost. The next forward crossing starts a fresh lap even if the limit was reached on the crossing itself. The last valid lap remains available for comparison without showing another save notification. The rule applies to live time trials from the start of the clock. Approach runs, practice, races, replays, and earlier saved records are unaffected.
 
 Recordings contain poses at 120 Hz plus interpolated line crossings. Wheel, steering, suspension, input and contact data allow replay and audio to follow seeks. Preallocated slots retain current, previous and comparison data while a separate slot protects pending saves.
 
-Every completed valid timed lap saves in the background. **Tiempos** in the [garage](garage.md) shows all laps for the active driver, car and track. Open any row for sector and corner times. The fastest lap keeps its 120 Hz trajectory as a personal ghost. Practice, captures and benchmarks are isolated from personal records.
+Every completed valid timed lap saves in the background. **Tiempos** in the [garage](garage.md) shows all laps for the active driver, car, track, weather and [assist class](career.md#comparing-lap-times). Open any row for sector and corner times. The fastest lap keeps its 120 Hz trajectory as a personal ghost. Practice, captures and benchmarks are isolated from personal records.
+
+If a second session sets a faster time while you drive, the next successful lap save checks that result and updates **Mejor personal**. An exact tie keeps the recording saved first. **Vuelta anterior** still follows your own last valid lap.
 
 Interactive sessions write to the system SQLite database in the app's Records directory. Each transaction commits the timing data and any new best recording together. The game validates old ADGH0003 ghosts before a one-time import to the first driver's Bruma S6. The [storage guide](garage.md#local-storage-and-migration) explains the paths, save messages and backup procedure.

@@ -26,7 +26,10 @@ int main(int argc,char** argv) {
     Track road(Circuit::panorama,argv[1]);
     Ground field(road,argv[1]);
     SectorBuilder valleyMesh,grove;
-    auto start=valley(valleyMesh,field);
+    TerrainCover terrain;
+    auto start=valley(valleyMesh,field,terrain);
+    CHECK(terrain.cells.size()==CellsAcross*CellsAlong);
+    CHECK(terrain.limits.x==-1200 && terrain.limits.y==-480);
     bushland(grove,field);
     const auto& m=valleyMesh.mesh;
     auto pt=[&](U32 i){return m.vertices[m.indices[i]].position();};

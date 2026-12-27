@@ -74,6 +74,7 @@ class Landscape;
 class Track {
 public:
     static constexpr float halfWidth = 6.2f;
+    static constexpr float asphaltSplit=.81f; // fraction across each half of the paved mesh
     static constexpr float kerbWidth = 1.f;
     static constexpr float kerbPeak = halfWidth+.47f, kerbHeight=.045f;
     static constexpr float shoulder = 8.4f;

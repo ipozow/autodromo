@@ -37,12 +37,9 @@ void barriers(SectorBuilder& m,const Track& track) {
             bool exposed=(s>476 && s<1290) || (s>4220 && s<5000);
             bool rail=exposed && ((s>4000)==(side>0));
             if(rail) {
-                for(float t:{.31f,.61f}) {
-                    m.quad(A(.07f,t-.154f),B(.07f,t-.154f),B(0,t),A(0,t),steel,n-up*.37f);
-                    m.quad(A(0,t),B(0,t),B(.07f,t+.154f),A(.07f,t+.154f),steel,n+up*.37f);
-                }
+                for(float t:{.31f,.61f}) m.guardPanel(A,B,n,i,side,0,.10f,t,.15f,.042f);
                 if(i%2==0) m.beam(A(.18f,-.83f),A(.18f,.82f),.128f,.169f,dark);
-                if(i%9==0) m.box(A(.18f,.9f),V3{.15f,.24f,.11f},side<0?red:white);
+                if(i%8==0) m.marker(A(.18f,.89f),n,xz(a.forward),side);
                 m.quad(A(-.12f,-.026f),B(-.12f,-.026f),B(2.5f,-.7f),A(2.5f,-.7f),
                        {Pasture,0xAD9952},up);
                 continue;
@@ -76,8 +73,9 @@ void barriers(SectorBuilder& m,const Track& track) {
             bool fencing=(pit && side>0) || (chase && side>0) || (outer && !(s>3080 && s<3890)) ||
                          (side>0 && s>219 && s<406);
             if(fencing) {
-                m.quad(A(.37f,top),B(.37f,top),B(.37f,3.67f),A(.37f,3.67f),{Wire,0x374349},n,
-                       {s,top},{end,3.67f});
+                m.quad(A(.37f,top),B(.37f,top),B(.37f,3.72f),A(.37f,3.72f),{Wire,0x374349},n,
+                       {s,top},{end,3.72f});
+                m.fenceReturn(A,B,n,s,end,.37f,3.72f,.50f,.50f,0x374349);
                 if(i%3==0) {
                     m.beam(A(.365f,top),A(.365f,3.72f),.081f,.071f,dark);
                     m.beam(A(.365f,3.72f),A(-.13f,4.22f),.063f,.061f,steel);
@@ -430,7 +428,8 @@ Scenery bathurst(const Track& track,const std::filesystem::path& assets) {
     m.mesh.vertices.reserve(1570000);
     m.mesh.indices.reserve(3750000);
     Ground field(track,assets);
-    auto ridges=valley(m,field);
+    TerrainCover terrain;
+    auto ridges=valley(m,field,terrain);
     carriageway(m,track);
     barriers(m,track);
     garages(m,track);
@@ -442,6 +441,6 @@ Scenery bathurst(const Track& track,const std::filesystem::path& assets) {
     bushland(m,field);
     m.finish();
     m.mesh.validate();
-    return {std::move(m.mesh),std::move(m.batches),0,ridges,std::move(field.cover),std::move(m.audience)};
+    return {std::move(m.mesh),std::move(m.batches),0,ridges,std::move(field.cover),std::move(m.audience),std::move(terrain)};
 }
 }

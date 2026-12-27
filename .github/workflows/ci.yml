@@ -42,9 +42,10 @@ jobs:
       - name: Build native libraries and CPU tests
         run: |
           cmake --build --preset release --target game gpu_probe \
-            garage_tests records_tests fleet_tests phone_tests sim_tests tire_tests ride_tests maneuver_tests keyboard_tests \
+            garage_tests records_tests career_tests conditions_tests guidance_tests vehicle_features_tests \
+            fleet_tests phone_tests sim_tests tire_tests ride_tests maneuver_tests keyboard_tests \
             panorama_tests spa_tests race_tests competition_tests rival_geometry_tests trial_tests worker_tests audio_tests terrain_tests \
-            mesh_tests rig_tests specular_tests irradiance_tests camera_tests \
+            mesh_tests rig_tests specular_tests irradiance_tests camera_tests foliage_tests \
             telemetry_tests gamepad_tests
       - name: Test without a physical GPU
         run: |

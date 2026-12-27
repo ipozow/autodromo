@@ -1,4 +1,5 @@
 #include "Course.hpp"
+#include "Foliage.hpp"
 
 namespace autodromo::landscape {
 namespace {
@@ -36,13 +37,10 @@ void edgeProtection(SectorBuilder& m,const Track& t) {
                 // Folded steel cross section. The broad flanges remain
                 // visible below the mesh as the view approaches the rail.
                 band(.26f,-1.7f,.26f,.22f,concrete);
-                for(int row=0;row<3;++row) {
-                    float h=.12f+.301f*row;
-                    band(.145f,h,.025f,h+.083f,bars);
-                    band(.025f,h+.083f,.022f,h+.219f,steel);
-                    band(.022f,h+.219f,.145f,h+.30f,bars);
-                }
+                for(int row=0;row<3;++row)
+                    m.guardPanel(A,B,n,i,side,.023f,.145f,.271f+.3f*row,.15f,.068f);
                 band(.145f,1.022f,.31f,1.022f,steel);
+                if(i%12==0) m.marker(A(.247f,1.13f),n,xz(a.forward),side);
             } else {
                 auto safety=i/7%2?ruby:yellow;
                 band(.055f,-1.8f,.055f,.08f,dark);
@@ -60,6 +58,7 @@ void edgeProtection(SectorBuilder& m,const Track& t) {
             if(!wall || i%9>2) {
                 band(x,1.01f,x,top,{Wire,0x354149});
                 band(x-.018f,top-.045f,x-.018f,top,steel);
+                if(!wall) m.fenceReturn(A,B,n,s,end,x,top,.62f,.59f,0x354149);
                 if(i%3==0) {
                     m.beam(A(x,-.25f),A(x,top+.01f),.082f,.094f,bars);
                     if(!wall) m.beam(A(x,top),A(x-.62f,top+.59f),.059f,.074f,steel);
@@ -197,12 +196,45 @@ void grandstand(SectorBuilder& m,const Track& t,float station,float side,float d
         b.box(m,at(x,h,z),w,height,d,style);
     };
     box(depth*.5f,-2.84f,0,depth,9.3f,length,concrete);
-    box(depth,1.86f,0,.46f,2*rise-2.5f,length,whiteMetal);
-    box(depth*.5f,1.21f,0,depth+.4f,.65f,length,slate);
+    // The end returns of the rear wall, rake and plinth band sit proud
+    // of the foundation. Keep the same ordering at both ends.
+    box(depth,1.86f,0,.46f,2*rise-2.5f,length+.032f,whiteMetal);
+    box(depth*.5f,1.21f,0,depth+.4f,.65f,length+.14f,slate);
+    const V3 front=-side*b.right;
+    float end=length*.5f+.034f;
+    auto span=[&](float x,float y,float x1,float y1,V3 n) {
+        m.quad(at(x,y,-end),at(x,y,end),at(x1,y1,end),at(x1,y1,-end),concrete,n);
+    };
+    // Continuous raked slab. Each tread shares an edge with the next
+    // riser. The old interlocking blocks left the underside unsupported.
+    constexpr float run=.832f,step=.483f,lip=-.018f;
     for(int i=0;i<rows;++i) {
-        float h=1.94f+i*.483f;
-        box(.42f+i*.832f,h,0,.84f,.52f,length,concrete);
+        float a=lip+i*run,next=lip+(i+1)*run;
+        float h=2.20f+i*step,low=1.51f+i*step;
+        span(a,i?2.20f+(i-1)*step:low,a,h,front);
+        span(a,h,next,h,up);
+        for(float k:{-1.f,1.f}) {
+            float z=end*k;
+            m.quad(at(a,low,z),at(a,h,z),at(next,h,z),at(next,1.51f+(i+1)*step,z),concrete,b.forward*k);
+        }
     }
+    span(lip,1.51f,depth+lip,1.51f+rows*step,-front*step-up*run);
+    span(depth+lip,1.51f+rows*step,depth+lip,2.20f+(rows-1)*step,-front);
+    float top=rise+4.45f;
+    box(depth*.5f-.47f,top,0,depth+4.84f,.35f,length+.06f,finish);
+    box(-2.829f,top-.372f,0,.21f,1.057f,length+.03f,slate);
+    box(-.114f,2.946f,0,.081f,.075f,length+.01f,steel);
+    m.finish();
+    // One frame per aisle, including the two outer ends. Interior
+    // frames carry both neighbouring roof panels.
+    for(int k=0;k<=bays;++k) {
+        float j=k*10.5f-length*.5f;
+        m.beam(at(depth-.7f,1,j),at(depth-.7f,top,j),.39f,.339f,bars);
+        m.beam(at(depth-.7f,rise-.51f,j),at(depth*.24f,top,j),.26f,.25f,bars);
+        m.beam(at(-2.19f,top-.54f,j),at(depth+1.7f,top-.54f,j),.356f,.32f,whiteMetal);
+        m.beam(at(-.1f,2.82f,j),at(depth,rise+.7f,j),.068f,.066f,steel);
+    }
+    m.finish();
     for(int k=0;k<bays;++k) {
         float z=(k+.5f)*10.5f-length*.5f;
         m.audience.fill(at(.262f,2.368f,z),b.right*(side*.832f)+up*.483f,
@@ -211,23 +243,11 @@ void grandstand(SectorBuilder& m,const Track& t,float station,float side,float d
             float x=.58f+i*.832f,h=2.42f+i*.483f;
             auto seats=(i/4+k/2)%3==0?slate:finish;
             box(x,h,z,.424f,.36f,9.40f,seats);
-            box(x-.23f,h-.11f,z,.29f,.085f,9.4f,seats);
+            box(x-.23f,h-.11f,z,.29f,.085f,9.34f,seats);
         }
-        float top=rise+4.45f;
-        for(float post:{0.f,1.f}) {
-            float j=z+5.25f-post*10.5f;
-            m.beam(at(depth-.7f,1,j),at(depth-.7f,top,j),.39f,.339f,bars);
-            m.beam(at(depth-.7f,rise-.51f,j),at(depth*.24f,top,j),.26f,.25f,bars);
-            m.beam(at(-2.19f,top-.54f,j),at(depth+1.7f,top-.54f,j),.356f,.32f,whiteMetal);
-            m.beam(at(-.1f,2.82f,j),at(depth,rise+.7f,j),.068f,.066f,steel);
-        }
-        box(depth*.5f-.47f,top,z,depth+4.84f,.35f,10.56f,finish);
-        box(-2.829f,top-.372f,z,.21f,1.057f,10.53f,slate);
-        V3 face=b.right*(-side);
-        sign(m,at(-2.948f,top-.381f,z),b.forward*(-side*3.31f),up*.477f,face,legend,racingBlack);
+        sign(m,at(-2.948f,top-.381f,z),b.forward*(-side*3.31f),up*.477f,front,legend,racingBlack);
         for(int j=-4;j<=4;++j) box(-.116f,2.41f,z+j*1.11f,.068f,1.12f,.042f,steel);
-        box(-.114f,2.946f,z,.081f,.075f,10.51f,steel);
-        if(k%5==0) m.finish();
+        if(k%3==2) m.finish();
     }
     m.finish();
 }
@@ -294,7 +314,9 @@ void undergrowth(SectorBuilder& m,const Ground& field) {
 void forest(SectorBuilder& m,const Ground& field) {
     // Cluster candidates in world space. The 10 m masks are a density
     // estimate, not individual surveyed trees. Keep sightlines and pits open.
-    constexpr U32 tint[]={0x40552E,0x36533C,0x4C652E,0x53632D,0x324C31,0x546E34,0x496234};
+    constexpr U32 needles[]={0x40533D,0x3F5445,0x41583E,0x4D5C3E,0x384F39};
+    constexpr U32 leaves[]={0x54673C,0x5A6B3C,0x506638,0x576F41,0x4F653F};
+    constexpr unsigned conifers[]={0,1,2,0,7},deciduous[]={3,3,5,6,6};
     Random rng{0x7a4d122};
     std::vector<Tree> border;
     border.reserve(256);
@@ -316,18 +338,18 @@ void forest(SectorBuilder& m,const Ground& field) {
             bool conifer=rng()<spruce;
             float height=maturity*(conifer?12.3f+15.1f*rng():7.2f+12.9f*rng());
             float radius=height*(conifer?.143f+.099f*rng():.226f+.14f*rng());
-            unsigned species=conifer?unsigned(3*rng()):3+unsigned(4.35f*rng());
+            unsigned species=(conifer?conifers:deciduous)[int(5*rng())];
             float seed=(std::floor(rng()*24.f)*8.f+species+.5f)/31.f;
-            U32 color=conifer?tint[int(5*rng())]:tint[2+int(5*rng())];
+            U32 color=(conifer?needles:leaves)[int(5*rng())];
             Tree tree{xz(p,y-1.27f),height,radius,seed,color,close};
             if(close) border.push_back(tree);
-            else crown(m,tree,false);
+            else rootedCrown(m,field,tree);
         }
         m.finish(0,1720);
         if(border.empty()) continue;
-        for(auto t:border) crown(m,t,true);
+        for(auto t:border) crown(m,t,true,&field);
         m.finish(0,168);
-        for(auto t:border) crown(m,t,false);
+        for(auto t:border) rootedCrown(m,field,t);
         m.finish(168,1400);
         unify(m.batches[m.batches.size()-2],m.batches.back());
     }
@@ -339,7 +361,8 @@ Scenery spa(const Track& track,const std::filesystem::path& assets) {
     m.mesh.vertices.reserve(2000000);
     m.mesh.indices.reserve(3400000);
     Ground ground(track,assets);
-    auto ridges=valley(m,ground);
+    TerrainCover terrain;
+    auto ridges=valley(m,ground,terrain);
     carriageway(m,track);
     edgeProtection(m,track);
     grid(m,track);
@@ -347,8 +370,9 @@ Scenery spa(const Track& track,const std::filesystem::path& assets) {
     facilities(m,track);
     forest(m,ground);
     undergrowth(m,ground);
+    grassVerges(m,track,&ground);
     m.finish();
     m.mesh.validate();
-    return {std::move(m.mesh),std::move(m.batches),0,ridges,{},std::move(m.audience)};
+    return {std::move(m.mesh),std::move(m.batches),0,ridges,{},std::move(m.audience),std::move(terrain)};
 }
 }

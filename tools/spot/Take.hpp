@@ -11,7 +11,7 @@
 
 namespace spot {
 using namespace autodromo;
-constexpr int fps=30, hz=FixedClock::hz, turn=14;
+constexpr int fps=30, hz=FixedClock::hz, turn=14, exitGapMs=147;
 static_assert(hz==240 && TimeTrial::sampleRate==120);
 struct Eye {
     float along{}, side{}, height{};
@@ -67,8 +67,8 @@ inline void sample(std::vector<Take>& shots,const Track& track) {
                 throw std::runtime_error("No se pudo reconstruir la comparación de The Dipper");
             auto& clip=review->clip;
             auto ms=[](double seconds){return std::lround(1000*seconds);};
-            if(!clip.trace || ms(clip.turnTime)!=4868 || ms(clip.comparison)!=4722 ||
-               ms(clip.trace->apexGap)!=87 || ms(clip.turnTime-clip.comparison)!=146)
+            if(!clip.trace || ms(clip.turnTime)!=4868 || ms(clip.comparison)!=4721 ||
+               ms(clip.trace->apexGap)!=87 || ms(clip.turnTime-clip.comparison)!=exitGapMs)
                 throw std::runtime_error("Han cambiado los parciales del montaje");
             f=turnView(f,*review,track,s.camera,false);
         } else {

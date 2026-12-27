@@ -20,10 +20,10 @@ struct GarageCanvas {
         y=(height/scale-h+(screen.top-screen.bottom)*sy/scale)*.5f;
     }
 };
-enum class GaragePage { cars,drivers,history,lap,create,rename,routes,format };
+enum class GaragePage { cars,drivers,history,lap,create,rename,routes,format,settings,awards };
 enum class GarageAction {
     none,route,rule,lapCount,difficulty,lineup,done,cycleTrack,home,drivers,history,previousCar,nextCar,orbit,track,light,mode,ghost,start,resume,
-    driver,add,rename,previous,next,lap,back,character,shift,space,erase,accept
+    driver,add,rename,previous,next,lap,back,character,shift,space,erase,accept,settings,weather,aid,awards
 };
 struct GarageHit {
     GarageAction action{};
@@ -40,10 +40,11 @@ struct CircuitOutline {
     float length{};
 };
 struct GarageView {
-    static constexpr unsigned driverRows=5, lapRows=5;
+    static constexpr unsigned driverRows=5, lapRows=5, awardRows=5;
     GaragePage page{GaragePage::cars};
     DriverProfile driver{};
     History history{};
+    AwardPage awards;
     std::vector<DriverCard> profiles;
     std::array<CircuitOutline,circuits.size()> maps{};
     Light light{Light::day};
@@ -53,10 +54,11 @@ struct GarageView {
     SessionConfig session{};
     unsigned choice{};
     bool canResume{},storage{true},lower{},replaceName{};
-    unsigned firstLap{},lapCursor{},firstDriver{},driverCursor{},letter{};
+    bool saving{},saveFailed{};
+    unsigned firstLap{},lapCursor{},firstDriver{},driverCursor{},firstAward{},letter{};
     std::string input,message;
     float orbit{},transition{};
     bool editing() const {return page==GaragePage::create || page==GaragePage::rename;}
-    RecordKey key() const {return {driver.id,driver.car,driver.circuit};}
+    RecordKey key() const {return {driver.id,driver.car,driver.circuit,session.weather,session.aids};}
 };
 }

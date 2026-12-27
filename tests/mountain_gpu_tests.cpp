@@ -1,6 +1,8 @@
 #include "Check.hpp"
 #include "FrameChecks.hpp"
+#include "TerrainChecks.hpp"
 #include "render/Renderer.hpp"
+#include "render/PassTimer.hpp"
 #include "render/Device.hpp"
 #include "sim/LapRun.hpp"
 #include "world/Scenery.hpp"
@@ -267,8 +269,8 @@ void boards(const Track& track,const Images& camera,const std::filesystem::path&
     req.performance=req.motion=req.hud=false;
     Vehicle car(track);
     unsigned failures=0;
-    for(auto& sign:markers) for(auto lens:{Camera::chase,Camera::cabin}) {
-        car.reset(sign.station-35.f);
+    for(auto& sign:markers) for(float distance:{35.f,48.f}) for(auto lens:{Camera::chase,Camera::cabin}) {
+        car.reset(sign.station-distance);
         req.pose=car.state();
         req.camera=lens;
         auto frame=makeFrame(req,Atmosphere{.sun=unit(V3{1,1,0})},V3{0,0,0},req.width,req.height,track);
@@ -288,7 +290,7 @@ void boards(const Track& track,const Images& camera,const std::filesystem::path&
         bool visible=samples==216 && paper>82 && ink>5;
         if(!visible || std::getenv("AUTODROMO_PROOFS")) {
             char name[64];
-            std::snprintf(name,sizeof(name),"board-%02u-%03u-%u.png",sign.bend,sign.metres,unsigned(lens));
+            std::snprintf(name,sizeof(name),"board-%02u-%03u-%u-%u.png",sign.bend,sign.metres,unsigned(lens),unsigned(distance));
             camera.renderer.saveFrame(name);
             std::printf("%s paper %u dark %u total %u\n",name,paper,ink,samples);
         }
@@ -352,10 +354,10 @@ void check(const Track& track,Renderer& r) {
     auto chase=camera.capture(req,"bathurst-esses.png");
     const auto live=r.metrics().latest;
     CHECK(live.worldDraws==6 && live.insetBatches>0 && !live.rearBatches);
-    CHECK(live.ghostDraw && live.insetTurn==12 && live.insetGhost && live.insetTime>0 && live.stages[4]>0);
+    CHECK(live.ghostDraw && live.insetTurn==12 && live.insetGhost && live.insetTime>0 && live.stages[PassTimer::inset-1]>0);
     req.autoReplay=false;
     auto noInset=camera.capture(req);
-    CHECK(!r.metrics().latest.insetTurn && !r.metrics().latest.stages[4] && r.metrics().latest.ghostDraw);
+    CHECK(!r.metrics().latest.insetTurn && !r.metrics().latest.stages[PassTimer::inset-1] && r.metrics().latest.ghostDraw);
     CHECK(live.mainTriangles==r.metrics().latest.mainTriangles && live.triangles>r.metrics().latest.triangles);
     // Compositing a replay cannot change the live frame underneath the overlay.
     unsigned changed=0;
@@ -369,8 +371,9 @@ void check(const Track& track,Renderer& r) {
     req.autoReplay=true;
     req.camera=Camera::cabin;
     auto withCabinInset=camera.capture(req,"bathurst-inset-cabin.png");
-    CHECK(r.metrics().latest.stages[3]>0 && r.metrics().latest.stages[4]>0 && r.metrics().latest.insetGhost);
-    CHECK(r.metrics().latest.worldDraws==9 && r.metrics().latest.insetBatches && r.metrics().latest.rearBatches);
+    CHECK(r.metrics().latest.stages[PassTimer::mirror-1]>0 && r.metrics().latest.stages[PassTimer::inset-1]>0 && r.metrics().latest.insetGhost);
+    CHECK(r.metrics().latest.mirrorViews==2);
+    CHECK(r.metrics().latest.worldDraws==12 && r.metrics().latest.insetBatches && r.metrics().latest.rearBatches);
     // The mirror occupies part of the usual right-hand inset area. Protect
     // the whole view outside the new upper central rectangle.
     req.autoReplay=false;
@@ -531,16 +534,30 @@ void check(const Track& track,Renderer& r) {
     view.width=777;view.height=481;
     auto still=camera.capture(view);
     CHECK(!r.metrics().latest.motion && still==camera.capture(view));
-    view.bloom=false;
-    CHECK(still!=camera.capture(view));
+    // A shaded side view with the brakes released may have no highlights
+    // above the lens threshold. Supply a known source and isolate scatter
+    // from both motion and the replay HUD.
+    auto lens=view;
+    lens.camera=Camera::chase;
+    lens.hud=false;
+    lens.pose.brake=.1f;
+    auto luminous=camera.capture(lens);
+    lens.bloom=false;
+    auto sharp=camera.capture(lens);
     CHECK(!r.metrics().latest.bloom);
+    unsigned scattered=0;
+    for(unsigned i=2;i<sharp.size();i+=4)
+        scattered+=int(luminous[i])>int(sharp[i])+2;
+    std::printf("Brake light bloom | %u red pixels\n",scattered);
+    CHECK(scattered>80);
+    CHECK(camera.capture(view)==still);
     // Resolve counters only after the frame's shared event signalled and check
     // that the opt-in state never leaks into unprofiled frames.
     view.profileGPU=true;
-    view.bloom=true;
     camera.capture(view);
     const auto timed=r.metrics().latest;
-    CHECK(timed.frequency>0 && timed.stages[4]==0 && timed.stages[5]>0 && timed.stages[6]>0 && timed.stages[7]>0);
+    CHECK(timed.frequency>0 && timed.stages[PassTimer::wet-1]==0 && timed.stages[PassTimer::inset-1]==0 &&
+          timed.stages[PassTimer::world-1]>0 && timed.stages[PassTimer::bloom-1]>0 && timed.stages[PassTimer::composite-1]>0);
     view.profileGPU=false;
     camera.capture(view);
     CHECK(r.metrics().latest.frequency==0);
@@ -571,6 +588,7 @@ int main(int argc,char** argv) {
         localLight(course,renderer);
         check(course,renderer);
         boards(course,Images{renderer},argv[1]);
+        checkTerrain(renderer,course);
     } catch(const std::exception& ex) {
         std::fprintf(stderr,"%s\n",ex.what());
         return 1;

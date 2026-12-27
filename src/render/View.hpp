@@ -1,5 +1,6 @@
 #pragma once
 #include "Frame.h"
+#include "TyreGround.hpp"
 #include "iphone/Wheel.hpp"
 #include "Metrics.hpp"
 #include "sim/TimeTrial.hpp"
@@ -16,6 +17,9 @@ enum class Camera { chase, cabin, quarter, nose, front, trackside };
 struct GarageView;
 struct Request {
     const GarageView* garage{}; // borrowed for one synchronous draw only
+    bool inspecting{};
+    float inspectionAngle{};
+    bool showroom() const {return garage || inspecting;}
     Pose pose;
     Car car{Car::bruma};
     std::array<char,RecordBook::nameLimit*2+1> driver{};
@@ -30,6 +34,8 @@ struct Request {
     Light selectedLight{Light::day};
     SessionConfig session{};
     RaceView race{};
+    bool retired{}; // terminal damage outside a race
+    bool finished() const {return retired || race.complete();}
     bool sheet{};
     GhostMode ghostMode{defaultGhost};
     Camera camera{Camera::chase};
@@ -40,19 +46,29 @@ struct Request {
     std::optional<Cadence> displayed;
     bool hud{true}, details{}, paused{}, muted{}, useFX{true}, hints{true}, audioUnavailable{},motion{true},bloom{true};
     bool preferMSL{},showScale{},fullGrid{};
-    bool performance{true},profileGPU{},autoReplay{true},padHints{};
+    bool performance{true},profileGPU{},autoReplay{true},padHints{},frustumOnly{};
 };
+inline V2 incidentSpray(const Request& view) {
+    if(view.camera!=Camera::cabin || view.showroom() || view.session.weather==Weather::dry ||
+       view.race.phase!=RacePhase::racing || view.race.pending()) return {};
+    return view.race.spray.rate;
+}
 Request turnView(const Request& live,const TurnReplay& replay,const Track& track,Camera camera,bool still);
+unsigned wheelWarning(const Pose& pose,int corner);
 FrameData makeFrame(const Request& req,const Atmosphere& atmosphere,V3 probe,unsigned internalW,unsigned internalH,
                     const Track& track,int segment=-1);
 inline constexpr unsigned mirrorWidth=896,mirrorHeight=256,cornerWidth=512,cornerHeight=256;
+inline constexpr unsigned doorWidth=416,doorHeight=160;
 inline bool showCorner(const Request& req) {
     return req.autoReplay && req.hud && !req.paused && !req.details && req.camera!=Camera::front &&
            req.trial.inset.has_value() && !req.trial.wrongWay && req.trial.mode!=GhostMode::hidden;
 }
 Request cornerView(const Request& req,const Track& track);
 FrameData mirrorFrame(const FrameData& main);
-void placeRival(FrameData& out,const FrameData& camera,const Pose&,unsigned id,Car car);
+// Wing mirrors use different sightlines and origins. Skip the pass for a
+// housing outside the cabin frustum, including at narrow aspect ratios.
+std::optional<FrameData> doorMirror(const FrameData& main,bool left);
+void placeRival(FrameData& out,const FrameData& camera,const Pose&,unsigned id,Car car,WheelGround road={});
 inline float rearOverlay(const Request& req) {
     const auto& t=req.trial;
     if(!req.hud || req.paused ||
@@ -73,5 +89,5 @@ inline float rearOverlay(const Request& req) {
     float gap=t.distance-t.ghostDistance;
     return saturate((gap-3.f)*.27f)*saturate((210.f-gap)*.028f);
 }
-std::optional<GhostData> ghostFrame(const FrameData& main,const Pose& ghost,bool reviewing=false);
+std::optional<GhostData> ghostFrame(const FrameData& main,const Pose& ghost,bool reviewing=false,WheelGround road={});
 }

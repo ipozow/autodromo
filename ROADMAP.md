@@ -1,10 +1,10 @@
 # Roadmap
 
-The [0.5 development build](README.md) is a single-player engineering build. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
+The [0.6 Mac build](README.md) includes a four-car field, weather, driver aids, local rewards and visible crash damage. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
 
 ## 1. Validate the driving model
 
-Measure acceleration, stopping distance, steady-state cornering and steering step response against reference data. Evaluate Jolt for 3D contacts and compare suspension queries, contact stability, energy drift and p99 cost with the existing model. Keep a single owner for tire forces. Evaluate geometry, tire deformation, differential behavior, tire and brake temperatures, wear, fuel, damage and standing water in separate experiments.
+Compare acceleration, stopping distance, steady-state cornering, countersteer and steering step response with measured reference data. Evaluate Jolt for 3D contacts and compare suspension queries, contact stability, energy drift and p99 cost with the existing model. Keep a single owner for tire forces. Calibrate the [temperature and water models](docs/dynamics.md) against known tires. Investigate wear, fuel, cell temperature, suspension failure and energy absorption in 3D crashes.
 
 ## 2. Stabilize the image in motion
 
@@ -12,7 +12,7 @@ Compare temporal reconstruction, disocclusion handling, automatic resolution, oc
 
 ## 3. Evaluate light transport and weather
 
-Build reference images with path tracing. Compare indirect illumination and hardware ray-traced reflections with the existing probes. Evaluate output HDR, volumetric lighting, moving sunlight, rain and wet surfaces. Test MetalFX temporal scaling, denoising and interpolation independently on devices that report each capability.
+Build reference images with path tracing. Compare indirect illumination and hardware ray-traced reflections with the existing probes. Evaluate output HDR, volumetric lighting, moving sunlight, transitions between weather presets and surface drainage. Test MetalFX temporal scaling, denoising and interpolation independently on devices that report each capability.
 
 ## 4. Validate by device
 
@@ -25,4 +25,4 @@ Build reference images with path tracing. Compare indirect illumination and hard
 
 These are engineering targets. Quality presets remain to be specified. Repeat foreground runs with an external controller on each machine, log dropped frames, thermals and latency, and publish the settings and raw records. [Earlier M1 Pro measurements](docs/performance.md) are specific to those builds.
 
-The preview includes local races against five simulated drivers. Multiplayer, organized championships, economy, progression and customization remain outside its scope.
+Credits and reputation track local results. The current build has no shop, paid upgrades, multiplayer, organized championships or vehicle customization.

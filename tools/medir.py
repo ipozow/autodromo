@@ -10,6 +10,11 @@ import statistics
 import sys
 from pathlib import Path
 
+if __package__:
+    from .grafico import CIRCUITS, plot
+else:
+    from grafico import CIRCUITS, plot
+
 LENGTH = 1802.08435
 FIELDS = """frame interval_ms encode_cpu_ms physics_ms physics_steps gpu_ms footprint_mib draw_calls
 triangles_all triangles_main visible_batches internal_w internal_h output_w output_h metal4fx
@@ -32,8 +37,24 @@ FILTERED = GROUPED + ["wire_batches"]
 RACING = FILTERED + "race_phase race_position race_laps difficulty rivals_main rivals_rear rivals_shadow rival_triangles".split()
 GRID = RACING + "car mixed_grid full_grid rivals_reflected".split()
 GRANDSTANDS = GRID + "spectators_main spectator_triangles".split()
+DAMAGE = "damage_front damage_rear damage_left damage_right damage_drive damage_fl damage_fr damage_rl damage_rr".split()
+CONDITIONS = "weather aids interventions".split() + DAMAGE + """
+battery_fraction power_kw yaw_rate_rad_s sideslip_rad impact retired""".split()
+TOURING = GRANDSTANDS + CONDITIONS
+WHEEL_ORDER = ("fl", "fr", "rl", "rr")
+TIRE_TEMP = [f"tire_{side}_c" for side in WHEEL_ORDER]
+BRAKE_TEMP = [f"brake_{side}_c" for side in WHEEL_ORDER]
+DEFLATION = [f"deflation_{side}" for side in WHEEL_ORDER]
+WHEEL_STATE = TIRE_TEMP + BRAKE_TEMP + DEFLATION + ["peak_delta_v_m_s"]
+THERMAL = TOURING + WHEEL_STATE
+MIRRORS = THERMAL + ["mirror_views"]
+RULING = ["race_crossing_s", "penalty_s", "track_cuts", "classification_pending"]
+CLASSIFICATION = MIRRORS + RULING
+PICKUP = [f"pickup_{side}" for side in WHEEL_ORDER]
+CURRENT = CLASSIFICATION + PICKUP
 OLD_PASSES = "visibility_ms probe_ms shadow_ms mirror_ms world_ms bloom_ms composite_ms".split()
 PASSES = "visibility_ms probe_ms shadow_ms mirror_ms inset_ms world_ms bloom_ms composite_ms".split()
+WET_PASSES = PASSES[:3] + ["wet_ms"] + PASSES[3:]
 
 
 def require(value, message):
@@ -51,7 +72,12 @@ def read(path):
                                     GROUPED, GROUPED + ["gpu_hz"] + PASSES,
                                     FILTERED, FILTERED + ["gpu_hz"] + PASSES,
                                     RACING, RACING + ["gpu_hz"] + PASSES, GRID, GRID + ["gpu_hz"] + PASSES,
-                                    GRANDSTANDS, GRANDSTANDS + ["gpu_hz"] + PASSES),
+                                    GRANDSTANDS, GRANDSTANDS + ["gpu_hz"] + PASSES,
+                                    TOURING, TOURING + ["gpu_hz"] + PASSES, TOURING + ["gpu_hz"] + WET_PASSES,
+                                    THERMAL, THERMAL + ["gpu_hz"] + WET_PASSES,
+                                    MIRRORS, MIRRORS + ["gpu_hz"] + WET_PASSES,
+                                    CLASSIFICATION, CLASSIFICATION + ["gpu_hz"] + WET_PASSES,
+                                    CURRENT, CURRENT + ["gpu_hz"] + WET_PASSES),
                 "cabecera de telemetría incompatible")
         for i, row in enumerate(rows, start=1):
             require(None not in row and all(row.values()), f"fila incompleta en {i}")
@@ -66,7 +92,10 @@ def read(path):
             require(0 < row["internal_w"] <= row["output_w"] and 0 < row["internal_h"] <= row["output_h"],
                     f"tamaño inválido en el fotograma {i}")
             if "world_draws" in row:
-                views = 1 + bool(row["mirror_batches"]) + bool(row["inset_batches"])
+                mirrors = row.get("mirror_views", int(bool(row["mirror_batches"])))
+                require(mirrors in range(4) and bool(mirrors) == bool(row["mirror_batches"]) and
+                        (mirrors <= 1 or row["camera"] == 1), f"mirror_views inválido en el fotograma {i}")
+                views = 1 + mirrors + bool(row["inset_batches"])
                 groups = 3 if "wire_batches" in row else 2
                 require(0 <= row.get("wire_batches", 0) <= row["visible_batches"] + row["mirror_batches"] + row["inset_batches"]
                         and row["visible_batches"] > 0 and row["world_draws"] == groups * views and
@@ -95,13 +124,14 @@ def read(path):
                             and row["turn"] == row["inset_turn"] and 0 <= row["inset_s"] <= row["turn_s"] + .001,
                             f"miniatura inválida en el fotograma {i}")
             if "race_phase" in row:
+                # A nearby car can contribute only to the reflection probe under overcast light.
                 cars = [row[k] for k in ("rivals_main", "rivals_rear", "rivals_shadow")]
+                cars.append(row.get("rivals_reflected", 0))
                 require(all(k in range(6) for k in cars) and 0 <= row["rival_triangles"] <= row["triangles_all"]
                         and bool(sum(cars)) == bool(row["rival_triangles"]), f"tráfico inválido en el fotograma {i}")
                 if "car" in row:
-                    require(row["car"] in range(3) and row["mixed_grid"] in (0, 1) and row["full_grid"] in (0, 1)
-                            and row["rivals_reflected"] in range(6) and
-                            (row["race_phase"] or not (row["rivals_reflected"] or row["mixed_grid"] or row["full_grid"])),
+                    require(row["car"] in range(4) and row["mixed_grid"] in (0, 1) and row["full_grid"] in (0, 1)
+                            and (row["race_phase"] or not (row["rivals_reflected"] or row["mixed_grid"] or row["full_grid"])),
                             f"parrilla inválida en el fotograma {i}")
                 if "spectators_main" in row:
                     require(0 <= row["spectators_main"] * 24 <= row["spectator_triangles"]
@@ -118,8 +148,44 @@ def read(path):
                 else:
                     require(not any(cars) and not row["race_laps"] and not row["race_position"],
                             f"rivales fuera de carrera en el fotograma {i}")
+            if "race_crossing_s" in row:
+                crossing, penalty, cuts, pending = (row[key] for key in RULING)
+                phase = row["race_phase"]
+                require(crossing >= 0 and penalty >= cuts >= 0 and cuts.is_integer()
+                        and (penalty == 0) == (cuts == 0)
+                        and abs(10 * penalty - round(10 * penalty)) < .000001
+                        and (phase in (2, 3) or not (crossing or penalty))
+                        and pending == (phase == 2 and crossing > 0),
+                        f"sanción de carrera inválida en el fotograma {i}")
+                if crossing:
+                    remaining = crossing + penalty - row["elapsed_s"]
+                    require(not row["retired"] and row["lap"] == row["race_laps"]
+                            and (0 < remaining <= penalty + 1e-6 if pending else abs(remaining) < 1e-6),
+                            f"tiempo oficial inválido en el fotograma {i}")
+                elif phase == 3:
+                    require(row["retired"], f"falta el cruce de meta en el fotograma {i}")
+            if "weather" in row:
+                require(row["weather"] in range(3) and row["aids"] in range(16) and
+                        row["interventions"] in range(0, 16, 2) and
+                        not int(row["interventions"]) & ~int(row["aids"]),
+                        f"clima o intervención inválidos en el fotograma {i}")
+                require(all(0 <= row[k] <= 1 for k in DAMAGE + ["impact", "battery_fraction"]) and
+                        row["retired"] in (0, 1) and (not row["retired"] or row["damage_drive"] == 1) and
+                        abs(row["sideslip_rad"]) <= 1.571, f"daño o deriva inválidos en el fotograma {i}")
+                require(abs(row["power_kw"]) <= 1000 and
+                        (row["car"] == 3 or not (row["power_kw"] or row["battery_fraction"])),
+                        f"batería inválida en el fotograma {i}")
+            if "peak_delta_v_m_s" in row:
+                require(row["peak_delta_v_m_s"] >= 0, f"peak_delta_v_m_s negativo en el fotograma {i}")
+                for fields, limit in ((TIRE_TEMP, 300), (BRAKE_TEMP, 1500), (DEFLATION, 1)):
+                    for key in fields:
+                        if not 0 <= row[key] <= limit:
+                            raise ValueError(f"{key} fuera de rango en el fotograma {i}")
+            if "pickup_fl" in row:
+                for key in PICKUP:
+                    require(0 <= row[key] <= 1, f"{key} fuera de rango en el fotograma {i}")
             if "gpu_hz" in row:
-                require(row["gpu_hz"] > 0 and all(row.get(key, 0) >= 0 for key in PASSES)
+                require(row["gpu_hz"] > 0 and all(row.get(key, 0) >= 0 for key in WET_PASSES)
                         and row["world_ms"] > 0 and row["composite_ms"] > 0,
                         f"perfil de GPU inválido en el fotograma {i}")
             yield row
@@ -326,7 +392,23 @@ def verify_matching(rows, path):
             if current.get("race_phase") or other.get("race_phase"):
                 keys = keys + ["race_phase", "race_position", "race_laps", "difficulty"]
                 if "mixed_grid" in current or "mixed_grid" in other:
-                    keys += ["car", "mixed_grid"]
+                    keys += ["mixed_grid"]
+                if "race_crossing_s" in current or "race_crossing_s" in other:
+                    require("race_crossing_s" in current and "race_crossing_s" in other,
+                            "la comparación exacta requiere datos de sanciones en ambos registros")
+                    keys += RULING
+            if "car" in current or "car" in other:
+                keys = keys + ["car"]
+            if "weather" in current or "weather" in other:
+                keys = keys + CONDITIONS
+            if "peak_delta_v_m_s" in current or "peak_delta_v_m_s" in other:
+                require("peak_delta_v_m_s" in current and "peak_delta_v_m_s" in other,
+                        "la comparación exacta requiere datos térmicos en ambos registros")
+                keys = keys + WHEEL_STATE
+            if "pickup_fl" in current or "pickup_fl" in other:
+                require("pickup_fl" in current and "pickup_fl" in other,
+                        "la comparación exacta requiere residuos por rueda en ambos registros")
+                keys = keys + PICKUP
             require(all(key in current and key in other for key in keys),
                     "la comparación requiere dos registros con datos de contrarreloj y miniaturas")
         require(current["target_time_s"] == other["target_time_s"] == 0,
@@ -343,20 +425,71 @@ def verify_race(rows):
     require(rows and "race_phase" in rows[0], "faltan las fases de carrera")
     stages = [key for key, _ in itertools.groupby(r["race_phase"] for r in rows)]
     require(stages == [1, 2, 3], "secuencia incompleta de salida, carrera y meta")
-    for key in ("circuit", "car", "race_laps", "difficulty", "mixed_grid", "full_grid"):
+    for key in ("circuit", "car", "race_laps", "difficulty", "mixed_grid", "full_grid", "weather", "aids"):
         require(all(r.get(key) == rows[0].get(key) for r in rows), f"cambio de {key} durante la carrera")
     require(rows[0]["race_position"] == 4 and rows[0]["lap"] == 1, "parrilla de salida incorrecta")
     require(all(not r["paused"] and not r["wrong_way"] for r in rows), "carrera en pausa o sentido contrario")
     require(all(b["elapsed_s"] >= a["elapsed_s"] and 0 <= b["lap"] - a["lap"] <= 1
                 for a, b in zip(rows, rows[1:])), "retroceso del reloj o salto de vuelta")
-    active = [r for r in rows if r["race_phase"] == 2]
+    if "peak_delta_v_m_s" in rows[0]:
+        require(all(b["peak_delta_v_m_s"] >= a["peak_delta_v_m_s"] for a, b in zip(rows, rows[1:])),
+                "el máximo de impacto disminuyó durante la carrera")
+    if "race_crossing_s" in rows[0]:
+        require(all(b["penalty_s"] >= a["penalty_s"] and b["track_cuts"] >= a["track_cuts"]
+                    and (not a["race_crossing_s"] or
+                         (a["race_crossing_s"], a["track_cuts"], a["penalty_s"]) ==
+                         (b["race_crossing_s"], b["track_cuts"], b["penalty_s"]))
+                    for a, b in zip(rows, rows[1:])), "sanción o cruce de meta incoherente")
+    active = [r for r in rows if r["race_phase"] == 2 and not r.get("classification_pending")]
     require(any(r["rivals_main"] for r in active), "no se dibujaron los rivales")
     last = rows[-1]
-    require(last["lap"] == last["race_laps"] and 0 < last["best_s"] <= last["last_s"] <= last["elapsed_s"],
-            "tiempos de meta incorrectos")
-    require(all((r["elapsed_s"], r["race_position"]) == (last["elapsed_s"], last["race_position"])
-                for r in rows if r["race_phase"] == 3), "la clasificación cambió después de la meta")
+    # Recovery or a cut can disqualify every lap for fastest lap. An
+    # ineligible final lap can also be quicker than a previous legal lap.
+    best, final, elapsed = last["best_s"], last["last_s"], last["elapsed_s"]
+    require(not last.get("retired") and last["lap"] == last["race_laps"]
+            and 0 < final <= elapsed + 1.e-6, "tiempos de meta incorrectos")
+    if "race_crossing_s" in last:
+        require(last["race_crossing_s"] > 0 and 0 <= best <= elapsed + 1.e-6 and
+                (not best or abs(best - final) < 1.e-6 or best + final <= elapsed + 1.e-6),
+                "mejor vuelta incompatible con el tiempo oficial")
+    else:
+        require(0 < best <= final, "tiempos de meta incorrectos")
+    result = ("elapsed_s", "race_position", "best_s", "last_s")
+    require(all(all(r[k] == last[k] for k in result) for r in rows if r["race_phase"] == 3),
+            "la clasificación cambió después de la meta")
     return active
+
+
+def race_report(data, last):
+    """Keep the finish order separate from the window used for rendering costs."""
+    laps = int(data[0]["race_laps"])
+    distance = "1 vuelta" if laps == 1 else f"{laps} vueltas"
+    geometry = statistics.fmean(r["rival_triangles"] for r in data)
+    print(f'  Carrera · P{int(last["race_position"])}/6 · {distance} · '
+          f'IA {int(data[0]["difficulty"])} · {geometry:.0f} triángulos de rivales por fotograma')
+    if last.get("penalty_s"):
+        print(f'  Atajos {int(last["track_cuts"])} · sanción +{last["penalty_s"]:.1f} s')
+    if last.get("race_crossing_s"):
+        status = "provisional" if last["classification_pending"] else "oficial"
+        print(f'  Cruce {last["race_crossing_s"]:.3f} s · '
+              f'tiempo {status} {last["race_crossing_s"]+last["penalty_s"]:.3f} s')
+
+
+def wheel_report(data):
+    """Report sampled temperatures and the running peak, which may precede warmup."""
+    def temperatures(key):
+        low = min(r[key] for r in data)
+        high = max(r[key] for r in data)
+        return f"{low:.1f}–{high:.1f}"
+
+    peak = max(r["peak_delta_v_m_s"] for r in data)
+    print(f"  Máximo de la sesión · Δv de impacto en la normal de contacto {peak:.2f} m/s")
+    pickup = "pickup_fl" in data[0]
+    print("  Rueda       Banda (°C)      Disco (°C)    Desinflado máx." + ("   Residuos máx." if pickup else ""))
+    for side, tire, brake, loss, grit in zip(WHEEL_ORDER, TIRE_TEMP, BRAKE_TEMP, DEFLATION, PICKUP):
+        flat = max(r[loss] for r in data)
+        residue = f"  {max(r[grit] for r in data):14.1%}" if pickup else ""
+        print(f"  {side.upper():5} {temperatures(tire):>14} {temperatures(brake):>15}  {flat:16.1%}{residue}")
 
 
 def measure(args):
@@ -399,10 +532,21 @@ def measure(args):
     selection = "en pista" if args.race else f"después de {args.warmup} iniciales"
     print(f"{args.csv.name} · {mode} · {len(data)} envíos {selection}")
     print(f"  {dict(sizes)}")
-    for key in ("msaa", "camera", "motion_blur", "bloom", "metal4fx", "thermal", "light", "preferred_latency", "world_draws"):
+    for key in ("msaa", "camera", "motion_blur", "bloom", "metal4fx", "thermal", "light", "preferred_latency",
+                "world_draws", "car", "weather", "aids", "interventions"):
         if key not in rows[0]:
             continue
         print(f"  {key:20} {dict(collections.Counter(r[key] for r in data))}")
+    if "weather" in data[0]:
+        slip = max(math.degrees(abs(r["sideslip_rad"])) for r in data)
+        damage = max(max(r[k] for k in DAMAGE) for r in data)
+        print(f"  Deriva máxima {slip:.2f}° · daño máximo por componente {damage:.1%}")
+        battery = [r for r in data if r["car"] == 3]
+        if battery:
+            print(f'  Batería {battery[0]["battery_fraction"]:.2%} → {battery[-1]["battery_fraction"]:.2%} · '
+                  f'potencia {min(r["power_kw"] for r in battery):+.1f} a {max(r["power_kw"] for r in battery):+.1f} kW')
+    if "peak_delta_v_m_s" in data[0]:
+        wheel_report(data)
     print(f'  {"ms":20} {"media":>9} {"p50":>9} {"p95":>9} {"p99":>9} {"máx.":>9} {"n":>7}')
     for key in ("interval_ms", "encode_cpu_ms", "slot_wait_ms", "physics_ms", "gpu_ms", "display_interval_ms"):
         valid = [r[key] for r in data if r[key] >= 0 and (r[key] > 0 or key in ("slot_wait_ms", "physics_ms"))]
@@ -410,7 +554,7 @@ def measure(args):
             print(f"  {key:20}" + "".join(f"{x:10.4f}" for x in summarize(valid)) + f"{len(valid):8}")
     if "gpu_hz" in data[0]:
         print("  Tiempos entre marcas de Metal 4 · instrumentación que puede alterar el solapamiento")
-        for key in PASSES:
+        for key in WET_PASSES:
             if key not in data[0]:
                 continue
             values = [r[key] for r in data if r[key] > 0]
@@ -464,18 +608,14 @@ def measure(args):
               f"{max(travel):.1f} mm · balanceo máx. {roll:.2f}°")
     if "trial_phase" in data[0]:
         heights = [r["road_height_m"] for r in data]
-        title = ("Bahía Clara", "Mount Panorama", "Spa-Francorchamps")[int(data[0]["circuit"])]
+        title = CIRCUITS[int(data[0]["circuit"])]
         print(f"  {title} · {length:.2f} m · rango vertical registrado {max(heights)-min(heights):.2f} m")
         best = min((row["best_s"] for row in data if row["best_s"] > 0), default=None)
         label = f"{best:.3f} s" if best else "sin registrar"
         if not args.race:
             print(f'  Vueltas {int(data[0]["lap"])} a {int(data[-1]["lap"])} · mejor {label}')
         if data[0].get("race_phase"):
-            laps = int(data[0]["race_laps"])
-            distance_label = "1 vuelta" if laps == 1 else f"{laps} vueltas"
-            print(f'  Carrera · P{int(data[-1]["race_position"])}/6 · {distance_label} · '
-                  f'IA {int(data[0]["difficulty"])} · {statistics.fmean(r["rival_triangles"] for r in data):.0f} '
-                  'triángulos de rivales por fotograma')
+            race_report(data, rows[-1] if args.race else data[-1])
         else:
             print(f'  Fantasma · {sum(int(r["ghost_active"]) for r in data)} muestras · '
                   f'{sum(int(r["ghost_draw"]) for r in data)} envíos en vista · '
@@ -497,7 +637,6 @@ def measure(args):
     if args.splits:
         export_sheet(args.splits, (args.csv, args.match), sheet)
     if args.svg:
-        from grafico import plot
         plot(args.svg, data)
 
 

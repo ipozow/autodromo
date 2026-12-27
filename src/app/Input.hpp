@@ -6,7 +6,7 @@
 namespace autodromo {
 enum class Key : std::uint8_t {
     up,down,left,right,reverse,handbrake,camera,lookBack,reset,pause,hud,details,mute,low,medium,high,efficient,
-    ghost,track,mode,confirm,times,replay,inset,light,garage,drivers,add,erase,count
+    ghost,track,mode,confirm,times,replay,inset,light,garage,drivers,add,erase,settings,inspect,count
 };
 enum class KeySource { standard, arrows };
 enum class Button : std::uint8_t { a,b,x,y,menu,leftShoulder,rightShoulder,up,down,left,right,count };
@@ -28,7 +28,7 @@ constexpr Key binding(Button button,Panel panel) {
         {Key::handbrake,Key::reverse,Key::times,Key::ghost,Key::pause,Key::lookBack,Key::camera,
          Key::replay,Key::details,Key::reset,Key::inset},
         {Key::confirm,Key::pause,Key::times,Key::ghost,Key::pause,Key::mode,Key::light,
-         Key::inset,Key::mode,Key::left,Key::right},
+         Key::inset,Key::inspect,Key::left,Key::right},
         {Key::handbrake,Key::times,Key::track,Key::ghost,Key::pause,Key::track,Key::count,
          Key::up,Key::down,Key::left,Key::right},
         {Key::handbrake,Key::times,Key::details,Key::ghost,Key::pause,Key::details,Key::camera,

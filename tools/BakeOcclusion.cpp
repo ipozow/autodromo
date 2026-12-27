@@ -14,7 +14,7 @@ struct Face {
 struct Ray {
     V3 origin,dir,inv;
     U32 node,material;
-    float closest;
+    float closest,minimum;
 };
 struct Bounds {
     V3 lo{1e10f,1e10f,1e10f},hi{-1e10f,-1e10f,-1e10f};
@@ -79,7 +79,7 @@ class Occluders {
         float w=simd_dot(ray.dir,q)/det;
         if(w<0 || u+w>1) return;
         float t=simd_dot(f.ac,q)/det;
-        if(t>.0005f && t<ray.closest) ray.closest=t;
+        if(t>ray.minimum && t<ray.closest) ray.closest=t;
     }
     void cast(U32 index,Ray& ray) const {
         const Node& node=nodes[index];
@@ -134,15 +134,24 @@ public:
         auto n=v.normal();
         auto x=unit(simd_cross(n,std::abs(n.y)>.97f?V3{1,0,0}:V3{0,1,0}));
         auto y=simd_cross(n,x);
+        auto node=v.tag>>16;
+        // The bodywork bias would skip the small gap under a stitch.
+        // Keep it on the wheel's broad switches and their printed symbols.
+        bool fabric=node==Steering && (mat==Suede || mat==Nappa || mat==Braid);
+        bool fine=!track && ((node>=ForeLeft && node<=ThumbRight) || fabric);
+        float bias=fine?.00012f:(track?.028f:.002f);
+        float cutoff=fine?.00004f:.0005f;
         float total=0;
         for(V3 d:directions) {
             V3 dir=x*d.x+y*d.y+n*d.z;
             V3 inv;
             for(int k=0;k<3;++k) inv[k]=1.f/(std::abs(dir[k])<1.e-9f?std::copysign(1.e-9f,dir[k]):dir[k]);
-            Ray ray{v.position()+n*(track?.028f:.002f),dir,inv,v.tag>>16,mat,reach};
+            Ray ray{v.position()+n*bias,dir,inv,node,mat,reach,cutoff};
             cast(0,ray);
             float attenuation=1-ray.closest/reach;
             if constexpr(track) attenuation*=attenuation;
+            // Soften the nearest contacts between the overlapping fabric layers.
+            else if(fine) attenuation*=.65f+.35f*saturate(ray.closest/.002f);
             total+=attenuation;
         }
         // Windows and long structural panels have vertices at their frames.

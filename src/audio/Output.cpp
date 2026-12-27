@@ -4,9 +4,10 @@
 
 namespace autodromo {
 OSStatus Output::callback(void* context, AudioUnitRenderActionFlags*, const AudioTimeStamp*,
-                          UInt32, UInt32 frames, AudioBufferList* buffers) {
-    auto& self = *static_cast<Output*>(context);
-    if (!buffers || buffers->mNumberBuffers!=2) return kAudio_ParamError;
+                          UInt32, UInt32 frames, AudioBufferList* buffers) noexcept {
+    if(!frames) return noErr;
+    if(!context || !buffers || buffers->mNumberBuffers!=2) return kAudio_ParamError;
+    auto& self=*static_cast<Output*>(context);
     auto* l = static_cast<float*>(buffers->mBuffers[0].mData);
     auto* r = static_cast<float*>(buffers->mBuffers[1].mData);
     if(!l || !r || buffers->mBuffers[0].mDataByteSize < frames*sizeof(float)
@@ -23,6 +24,8 @@ void Output::stop() {
     AudioComponentInstanceDispose(unit_);
     unit_=nullptr;
     running_=false;
+    controls_.publish({.gain=0});
+    synth_=Synth{};
 }
 bool Output::start() {
     if (running_) return true;

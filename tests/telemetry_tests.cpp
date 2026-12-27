@@ -65,18 +65,79 @@ int main() {
     CHECK(policy.after(drive)==1);
     Metrics m;
     m.record(3);
-    for(int i=0;i<30;++i) m.push({.id=unsigned(i+1),.frameMs=i>0 ? 10. : 0.});
+    Pose pose;
+    pose.strike.peakDeltaV=12.5f;
+    for(int i=0;i<4;++i) {
+        auto& w=pose.wheels[i];
+        w.load=3060.f+100*i;
+        w.compression=.005f*i;
+        w.tireC=38.f+2*i;
+        w.brakeC=240.f+75*i;
+        w.deflation=i==3?1.f:.25f*i;
+        w.pickup=1.f-.25f*i;
+    }
+    Sample sample;
+    // Keep the fixture readable by the same audit tool as a live capture.
+    sample.length=1802.08435f;
+    sample.halfWidth=6.2f;
+    sample.width=sample.outputWidth=1920;
+    sample.height=sample.outputHeight=1080;
+    sample.draws=sample.worldDraws=3;
+    sample.mainTriangles=sample.triangles=6;
+    sample.visibleBatches=1;
+    sample.gpuMs=4.;
+    sample.tireDamage={0,.75f,.875f,1};
+    sample.setWheelState(pose);
+    for(int i=0;i<4;++i) {
+        CHECK(sample.wheelLoad[i]==pose.wheels[i].load);
+        CHECK(sample.wheelTravel[i]==pose.wheels[i].compression);
+        CHECK(sample.pickup[i]==pose.wheels[i].pickup);
+    }
+    for(int i=0;i<30;++i) {
+        sample.id=i+1;
+        sample.frameMs=i>0?10.:0.;
+        m.push(sample);
+    }
     CHECK(m.log.size()==3 && m.latest.id==30 && m.submitted.n==29);
     m.writeCSV("metrics-test.csv");
     std::ifstream data("metrics-test.csv");
     std::string line;
     unsigned lines=0;
     while(std::getline(data,line)) {
-        CHECK(std::count(line.begin(),line.end(),',')==107);
-        if(!lines) CHECK(line.ends_with("review_turn,sheet,completed,still,review_s,review_delta_s,inset_turn,inset_s,inset_ghost,light,preferred_latency,world_draws,mirror_batches,inset_batches,wire_batches,race_phase,race_position,race_laps,difficulty,rivals_main,rivals_rear,rivals_shadow,rival_triangles,car,mixed_grid,full_grid,rivals_reflected,spectators_main,spectator_triangles"));
+        CHECK(std::count(line.begin(),line.end(),',')==147);
+        if(!lines) CHECK(line.ends_with("review_turn,sheet,completed,still,review_s,review_delta_s,inset_turn,inset_s,inset_ghost,light,preferred_latency,world_draws,mirror_batches,inset_batches,wire_batches,race_phase,race_position,race_laps,difficulty,rivals_main,rivals_rear,rivals_shadow,rival_triangles,car,mixed_grid,full_grid,rivals_reflected,spectators_main,spectator_triangles,"
+                                      "weather,aids,interventions,damage_front,damage_rear,damage_left,damage_right,damage_drive,damage_fl,damage_fr,damage_rl,damage_rr,battery_fraction,power_kw,yaw_rate_rad_s,sideslip_rad,impact,retired,"
+                                      "tire_fl_c,tire_fr_c,tire_rl_c,tire_rr_c,brake_fl_c,brake_fr_c,brake_rl_c,brake_rr_c,"
+                                      "deflation_fl,deflation_fr,deflation_rl,deflation_rr,peak_delta_v_m_s,mirror_views,"
+                                      "race_crossing_s,penalty_s,track_cuts,classification_pending,pickup_fl,pickup_fr,pickup_rl,pickup_rr"));
+        else CHECK(line.ends_with(",38,40,42,44,240,315,390,465,0,0.25,0.5,1,12.5,0,0,0,0,0,1,0.75,0.5,0.25"));
         ++lines;
     }
     CHECK(lines==4 && thermalName(15)==std::string("N/D"));
+    Metrics profiled;
+    profiled.record(1);
+    sample.id=1;
+    sample.frequency=1000000;
+    sample.stages={1,2,3,4,5,6,7,8,9};
+    sample.racePhase=2;
+    sample.raceLaps=sample.lap=1;
+    sample.racePosition=2;
+    sample.elapsed=202;
+    sample.raceCrossing=201.25;
+    sample.penalty=2.1;
+    sample.trackCuts=2;
+    sample.classificationPending=true;
+    profiled.push(sample);
+    profiled.writeCSV("metrics-test-profile.csv");
+    std::ifstream profile("metrics-test-profile.csv");
+    CHECK(std::getline(profile,line) && std::count(line.begin(),line.end(),',')==157);
+    CHECK(line.ends_with(",peak_delta_v_m_s,mirror_views,race_crossing_s,penalty_s,track_cuts,classification_pending,"
+                         "pickup_fl,pickup_fr,pickup_rl,pickup_rr,"
+                         "gpu_hz,visibility_ms,probe_ms,shadow_ms,wet_ms,mirror_ms,"
+                         "inset_ms,world_ms,bloom_ms,composite_ms"));
+    CHECK(std::getline(profile,line) && std::count(line.begin(),line.end(),',')==157);
+    CHECK(line.ends_with(",12.5,0,201.25,2.1,2,1,1,0.75,0.5,0.25,1000000,1,2,3,4,5,6,7,8,9"));
+    for(unsigned bits=0;bits<16;++bits) CHECK(DrivingAids::unpack(bits).mask()==bits);
     CHECK(memoryMiB()>0);
     auto options=parse({"--benchmark","96","--size","3456x2234","--camera","cabin","--scale","0.8","--no-fx"});
     CHECK(options.view.width==3456 && options.view.height==2234 && options.view.camera==Camera::cabin);
@@ -93,6 +154,12 @@ int main() {
     CHECK(race.circuit==Circuit::spa && race.view.car==Car::filo && race.session.racing());
     CHECK(race.session.level==2 && race.session.laps==5 && !race.session.mixed);
     CHECK(parse({"--mixed-grid","--race"}).session.mixed);
+    auto wet=parse({"--car","arco","--weather","storm","--guide","--abs","--traction","--stability"});
+    CHECK(wet.view.car==Car::arco && wet.weatherExplicit && wet.aidsExplicit && wet.session.weather==Weather::storm);
+    CHECK(wet.session.aids.line && wet.session.aids.traction && wet.session.aids.abs && wet.session.aids.stability);
+    CHECK(!parse({"--abs","--no-aids"}).session.aids.active());
+    CHECK(parse({"--weather","rain"}).session.weather==Weather::rain);
+    rejects({"--weather","snow"});
     rejects({"--mixed-grid"});
     rejects({"--race","--practice"});
     rejects({"--race","--laps","4"});
@@ -179,6 +246,13 @@ int main() {
     rejects({"--light","impossible"});
     rejects({"--session-smoke","--trial-smoke"});
     rejects({"--session-smoke","--practice"});
+    rejects({"--no-present"});
+    rejects({"--no-present","--smoke"});
+    rejects({"--panel","--no-present","--garage-smoke"});
+    rejects({"--session-smoke","--no-present","--fullscreen"});
+    rejects({"--no-present","--garage-smoke","--latency","1"});
+    CHECK(parse({"--garage-smoke","--no-present"}).noPresent);
+    CHECK(parse({"--session-smoke","--no-present"}).noPresent);
     auto session=parse({"--session-smoke"});
     CHECK(session.sessionSmoke && session.view.muted && !session.frames && !session.offscreen);
     auto pair=parse({"--follow","--benchmark","24480","--no-inset"});

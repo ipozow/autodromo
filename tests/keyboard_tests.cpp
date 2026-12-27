@@ -2,8 +2,10 @@
 #include "app/Input.hpp"
 #include "sim/LapRun.hpp"
 #include "sim/SteeringInput.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <string_view>
+#include <vector>
 
 using namespace autodromo;
 namespace {
@@ -57,6 +59,63 @@ void overlaps() {
     input.change(Button::right,true,Panel::pause);
     CHECK(input.pressed(Key::right) && !driving.consume().keys.direction);
 }
+void shortReleases() {
+    Track track;
+    for(auto weather:{Weather::dry,Weather::rain,Weather::storm}) {
+        Vehicle entry(track,Car::filo);
+        entry.setWeather(weather);
+        entry.reset(-54);
+        for(int i=0;i<10*FixedClock::hz && entry.state().kmh()<95;++i) entry.step({1});
+        CHECK(entry.state().kmh()>=95 && !entry.state().impact);
+        for(int side:{-1,1}) for(bool oppositeHeld:{false,true}) for(int held:{0,1,2,3,4}) {
+            Vehicle car=entry;
+            DrivingKeyboard keyboard;
+            SteeringInput steering;
+            auto key=side>0?DriveKey::right:DriveKey::left;
+            auto other=side>0?DriveKey::left:DriveKey::right;
+            auto tick=[&] {
+                auto sample=keyboard.consume();
+                if(sample.tap) steering.press(sample.tap);
+                auto input=steering.apply({},sample.keys,car.state());
+                car.step(input);
+                return input;
+            };
+            if(oppositeHeld) {
+                keyboard.change(other,true);
+                for(int i=0;i<24;++i) CHECK(tick().steer*side<0);
+            }
+            keyboard.change(key,true);
+            keyboard.change(other,false);
+            for(int i=0;i<held;++i) CHECK(tick().steer*side>0);
+            keyboard.change(key,false);
+            int step=0;
+            // Deliver a whole catch-up batch without a renderer callback.
+            FixedClock clock;
+            CHECK(clock.advance(.125,[&] {
+                auto before=car.state().steer;
+                auto input=tick();
+                ++step;
+                if(!held && step<=FixedClock::hz/60) CHECK(input.steer*side>0);
+                else {
+                    CHECK(!input.steer);
+                    CHECK(std::abs(car.state().steer)<=std::abs(before));
+                    CHECK(car.state().steer*before>=0);
+                }
+                if(step>=SteeringInput::centerTicks) CHECK(!car.state().steer);
+            })==30);
+
+            // A pause cancels even the remaining pulse of an isolated tap.
+            keyboard.change(key,true);
+            keyboard.change(key,false);
+            CHECK(tick().steer*side>0);
+            keyboard.clear();
+            steering.cancel();
+            for(int i=0;i<SteeringInput::centerTicks;++i) CHECK(!tick().steer);
+            CHECK(!car.state().steer && !car.state().impact);
+        }
+    }
+}
+
 void response() {
     SteeringInput steering;
     Pose slow{.speed=10},fast{.speed=68};
@@ -119,9 +178,11 @@ struct Result {
     double time,rms,variation;
     float peak,hitAt,speed;
     unsigned changes,outside;
+    bool onTrack() const {return time>0 && time<272 && hitAt<0 && !outside;}
 };
-Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1,Car model=Car::bruma) {
-    LapRun session(track,-43,true,{},model);
+Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1,Car model=Car::bruma,
+           SessionConfig config={}) {
+    LapRun session(track,-43,true,{},model,0,config);
     SteeringInput steering;
     Controls command;
     float peak=0,hit=-1,top=0,previous=0;
@@ -130,7 +191,7 @@ Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1,Car mode
     int key=0,remaining=0;
     unsigned replayed=0,seen=0;
     unsigned rng=test.seed;
-    while(session.ticks<FixedClock::hz*272*laps && session.trial.lap()<=laps) {
+    while(!session.retired() && session.ticks<FixedClock::hz*272*laps && session.trial.lap()<=laps) {
         if(remaining==0) {
             float s=session.car.contact().road.distance;
             auto target=test.pace?session.car.benchmarkInput(test.pace*(1.f+.024f*std::sin(s*.0156f)),
@@ -138,6 +199,15 @@ Result run(const Track& track,Schedule test,bool shaped,unsigned laps=1,Car mode
                                   session.car.benchmarkInput();
             command.throttle=float(target.throttle>.35f);
             command.brake=float(target.brake>.26f);
+            // Lift the accelerator if our outward drift would carry the
+            // body across the edge within 1.5 seconds. The test driver
+            // still presses only whole keys at the scheduled instants.
+            const auto& c=session.car.contact();
+            const auto& p=session.car.state();
+            const V2 f=direction(p.heading);
+            const float drift=simd_dot(f*p.speed+rightOf(f)*p.lateral,rightOf(c.road.forward));
+            if(c.offset*drift>0 && std::abs(c.offset+1.5f*drift)>=c.road.width-Vehicle::halfWidth)
+                command.throttle=0;
             int next=(target.steer>test.threshold)-(target.steer<-test.threshold);
             changes+=next!=key;
             key=next;
@@ -183,10 +253,59 @@ void allCars(const std::filesystem::path& assets) {
                 auto r=run(track,profile,true,1,model);
                 std::printf("%s | %s | seed %u | %.3f s | %.1f km/h | peak offset %.2f m\n",
                             track.name(),spec(model).name,profile.seed,r.time,r.speed,r.peak);
-                CHECK(r.time>0 && r.time<272 && r.hitAt<0 && !r.outside);
+                CHECK(r.onTrack());
                 if(model==Car::filo && track.elevated()) CHECK(r.speed>240);
             }
         }
+    }
+}
+// Diagnostic sweep of irregular, fast-paced inputs. Some schedules
+// deliberately exceed the line-tracking ability of a binary driver.
+void fleetStress(const std::filesystem::path& assets) {
+    std::puts("circuit,car,seed,lap_s,top_kmh,max_m,hit_m,outside_steps");
+    for(auto circuit:circuits) {
+        Track track(circuit,assets);
+        for(auto model:cars) for(unsigned seed=2101;seed<=2124;++seed) {
+            auto r=run(track,{0,.16f,1.10f,seed},true,1,model);
+            std::printf("%s,%s,%u,%.6f,%.3f,%.3f,%.3f,%u\n",track.name(),spec(model).id,seed,
+                        r.time,r.speed,r.peak,r.hitAt,r.outside);
+        }
+    }
+}
+// Pair the very same hold durations and decision rule. Aids can change a
+// car's response, so the next scheduled key need not be the same. Keep
+// excursions in the counts even when the pair has no comparable times.
+void aidStress(const std::filesystem::path& assets) {
+    std::puts("weather,runs,manual_clean,aided_clean,manual_hits,aided_hits,paired,aided_faster,median_aided_minus_manual_s");
+    for(auto weather:{Weather::dry,Weather::rain,Weather::storm}) {
+        SessionConfig config{};
+        config.weather=weather;
+        std::vector<double> gaps;
+        unsigned count=0,manual=0,aided=0,hits=0,aidedHits=0;
+        for(auto circuit:circuits) {
+            Track track(circuit,assets);
+            for(auto model:cars) for(unsigned seed=2101;seed<=2124;++seed) {
+                Schedule keys{0,.16f,1.10f,seed};
+                auto drive=[&](DrivingAids aids) {
+                    config.aids=aids;
+                    return run(track,keys,true,1,model,config);
+                };
+                auto a=drive({}),b=drive({.traction=true,.stability=true,.abs=true});
+                ++count;
+                manual+=a.onTrack();
+                aided+=b.onTrack();
+                hits+=a.hitAt>=0;
+                aidedHits+=b.hitAt>=0;
+                if(a.onTrack() && b.onTrack()) gaps.push_back(b.time-a.time);
+            }
+        }
+        CHECK(count==288 && !gaps.empty());
+        std::sort(gaps.begin(),gaps.end());
+        auto faster=std::lower_bound(gaps.begin(),gaps.end(),0.)-gaps.begin();
+        double median=.5*(gaps[(gaps.size()-1)/2]+gaps[gaps.size()/2]);
+        std::printf("%s,%u,%u,%u,%u,%u,%zu,%td,%.6f\n",weatherTitle(weather),count,manual,aided,
+                    hits,aidedHits,gaps.size(),faster,median);
+        std::fflush(stdout);
     }
 }
 void sweep(const Track& track) {
@@ -214,10 +333,13 @@ void sweep(const Track& track) {
 }
 int main(int argc,char** argv) {
     if(argc==3 && std::string_view(argv[2])=="--fleet") {allCars(argv[1]);return 0;}
+    if(argc==3 && std::string_view(argv[2])=="--fleet-stress") {fleetStress(argv[1]);return 0;}
+    if(argc==3 && std::string_view(argv[2])=="--aid-stress") {aidStress(argv[1]);return 0;}
     CHECK(argc==2 || (argc==3 && std::string_view(argv[2])=="--sweep"));
     Track track(Circuit::panorama,argv[1]);
     overlaps();
     response();
+    shortReleases();
     if(argc==3) {sweep(track);return 0;}
     for(auto profile:{Schedule{48,.22f,0},Schedule{51,.17f,1.04f},Schedule{0,.185f,.98f,1}}) {
         auto r=run(track,profile,true,profile.seed?2:1);

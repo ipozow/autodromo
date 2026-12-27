@@ -1,5 +1,6 @@
 #include "sim/Simulation.hpp"
 #include "Check.hpp"
+#include <chrono>
 
 using namespace std::chrono_literals;
 using namespace autodromo;
@@ -67,9 +68,16 @@ int main() {
     CHECK(simulation.read().ticks==b.ticks);
     simulation.controls({},true,true);
     std::this_thread::sleep_for(30ms);
-    CHECK(simulation.read().pose.speed==0);
+    auto reset=simulation.read();
+    CHECK(reset.pose.speed==0 && reset.ticks==b.ticks);
+
+    // A timer can wake substantially later under contention. Compare the
+    // resumed physics clock to actual active time. One tick accounts for
+    // the fractional step carried into the pause for interpolation.
+    auto resumed=std::chrono::steady_clock::now();
     simulation.controls({},false);
     std::this_thread::sleep_for(90ms);
     auto c=simulation.read();
-    CHECK(c.ticks>b.ticks && c.ticks<b.ticks+48);
+    auto running=std::chrono::duration<double>(std::chrono::steady_clock::now()-resumed);
+    CHECK(c.ticks>reset.ticks && c.ticks-reset.ticks<=running.count()*FixedClock::hz+1);
 }

@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace autodromo {
+struct Pose;
 using Clock=std::chrono::steady_clock;
 inline double milliseconds(Clock::time_point from,Clock::time_point to=Clock::now()) {
     return std::chrono::duration<double,std::milli>(to-from).count();
@@ -37,6 +38,11 @@ struct Sample {
     unsigned spectators{},crowdTriangles{};
     unsigned racePhase{},racePosition{},raceLaps{},difficulty{},rivalsMain{},rivalsRear{},rivalsShadow{},rivalTriangles{};
     unsigned car{},rivalsReflected{};
+    unsigned weather{},aids{},interventions{};
+    std::array<float,5> damage{};
+    std::array<float,4> tireDamage{};
+    float battery{},powerKW{},yawRate{},sideslip{},impact{};
+    bool retired{};
     bool mixedGrid{},fullGrid{};
     unsigned reviewTurn{};
     bool sheet{},completed{},still{};
@@ -45,7 +51,14 @@ struct Sample {
     double insetTime{};
     bool insetGhost{};
     std::uint64_t frequency{};
-    std::array<double,8> stages{};
+    std::array<double,9> stages{};
+    std::array<float,4> tireC{},brakeC{},deflation{},pickup{};
+    float peakDeltaV{};
+    unsigned mirrorViews{};
+    double raceCrossing{},penalty{};
+    unsigned trackCuts{};
+    bool classificationPending{};
+    void setWheelState(const Pose&);
 };
 struct Cadence {
     static constexpr unsigned window=120;

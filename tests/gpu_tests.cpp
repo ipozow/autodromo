@@ -2,6 +2,7 @@
 #include "render/Renderer.hpp"
 #include "render/Device.hpp"
 #include "render/Spatial.hpp"
+#include "render/Coverage.hpp"
 #include "FrameChecks.hpp"
 #include <cstdlib>
 #include <cstdio>
@@ -21,8 +22,13 @@ void lights(Renderer& renderer,const Track& track) {
     };
     auto pose=car.state();
     auto regular=pixels(pose);
+    pose.brake=.03f;
+    CHECK(regular==pixels(pose));
+    pose.brake=.05f;
+    auto lightTouch=pixels(pose);
     pose.brake=1;
     auto brake=pixels(pose);
+    CHECK(lightTouch==brake);
     pose.brake=0;
     pose.gear=-1;
     auto reverse=pixels(pose);
@@ -34,6 +40,29 @@ void lights(Renderer& renderer,const Track& track) {
     }
     std::printf("Rear lights: %u red stop pixels and %u white reverse pixels\n",stops,whites);
     CHECK(stops>180 && whites>30);
+    pose.gear=1;
+    pose.damage.rear=1;
+    auto crushed=pixels(pose);
+    // The rear window has two fracture origins. Repeating an unchanged
+    // pose must not alter either line width between in-flight slots.
+    auto steady=pixels(pose);
+    pose.brake=1;
+    auto damagedBrake=pixels(pose);
+    pose.gear=-1;
+    auto damagedBoth=pixels(pose);
+    // A few edge samples on deformed geometry can differ by two sRGB
+    // levels between identical submissions. No emitter may light up.
+    for(auto image:{&steady,&damagedBrake,&damagedBoth}) {
+        unsigned changes=0;
+        int peak=0;
+        for(unsigned i=0;i<crushed.size();++i) {
+            int d=std::abs(int((*image)[i])-int(crushed[i]));
+            changes+=d!=0;
+            peak=std::max(peak,d);
+        }
+        std::printf("Crushed lamps: %u channel changes, peak %d/255\n",changes,peak);
+        CHECK(peak<=4 && changes<64);
+    }
     bool rejected=false;
     try {renderer.copyFrame(regular,r.width*4-1);}
     catch(const std::runtime_error&) {rejected=true;}
@@ -72,6 +101,11 @@ int main(int argc,char** argv) {
         caps.print();
         Track circuit;
         Vehicle car(circuit);
+        auto world=buildScenery(circuit,argv[1]);
+        CameraBounds culler(world,groupCoverage(world));
+        // Compare the GPU count to the exact camera geometry. Allow only
+        // plane comparisons within 2 mm of the clip boundary to round either way.
+        std::array<std::pair<unsigned,unsigned>,15> visibility{};
         Renderer renderer(device.get(),circuit,argv[1],16);
         Request r;
         r.width=1440; r.height=900;
@@ -91,6 +125,16 @@ int main(int argc,char** argv) {
             if(i==12) {r.width=1440;r.height=900;}
             if(i>=13) {r.camera=Camera::quarter;r.scale=1;r.motion=i==14;r.time=5.82f;}
             r.paused=i==11;
+            auto expected=makeFrame(r,Atmosphere{.sun=unit(V3{1,1,0})},V3{},r.width,r.height,circuit,car.contact().segment);
+            for(const auto& box:culler.ranges) {
+                auto& b=box.source;
+                float range=simd_distance(xyz(b.sphere),xyz(expected.eyeTime));
+                float margin=std::min(range-b.minDistance,b.maxDistance-range);
+                for(auto plane:expected.planes)
+                    margin=std::min(margin,simd_dot(plane,box.center)+simd_dot(simd_abs(plane),box.extent));
+                visibility[i].first+=margin>.002f;
+                visibility[i].second+=margin>=-.002f;
+            }
             renderer.draw(r);
             if(i==2) renderer.saveFrame("chase.png");
             if(i==4) renderer.saveFrame("cabin.png");
@@ -107,13 +151,15 @@ int main(int argc,char** argv) {
         CHECK(stats.log.size()==15);
         for(unsigned i=0;i<stats.log.size();++i) {
             auto& frame=stats.log[i];
-            CHECK(frame.id==i+1 && frame.visibleBatches>0 && frame.visibleBatches<310);
+            CHECK(frame.id==i+1 && frame.visibleBatches>0 && frame.visibleBatches<culler.ranges.size());
+            CHECK(frame.visibleBatches>=visibility[i].first && frame.visibleBatches<=visibility[i].second);
             CHECK(frame.triangles>frame.mainTriangles && frame.mainTriangles>80000);
             CHECK(frame.width<=frame.outputWidth && frame.cpuMs>0);
         }
         CHECK(stats.log[8].width==1152 && !stats.log[8].metalFX);
         CHECK(stats.log[4].rearBatches>0 && stats.log[2].rearBatches==0);
-        CHECK(stats.log[4].worldDraws==6 && stats.log[2].worldDraws==3);
+        CHECK(stats.log[4].worldDraws==9 && stats.log[4].mirrorViews==2);
+        CHECK(stats.log[2].worldDraws==3 && !stats.log[2].mirrorViews);
         CHECK(stats.log[12].width==965 && stats.log[12].height==603);
         const char* debug=std::getenv("MTL_DEBUG_LAYER");
         bool validating=debug && std::strcmp(debug,"1")==0;

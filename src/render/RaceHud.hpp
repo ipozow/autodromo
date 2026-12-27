@@ -9,4 +9,5 @@ inline V4 driverColor(unsigned id) {
 void raceHud(Painter&,const Request&,float width,float height);
 void mobileRaceHud(Painter&,const Request&,const phone::Layout&);
 unsigned results(std::span<OverlayVertex>,const Atlas&,const Request&,const Track&);
+unsigned inspection(std::span<OverlayVertex>,const Atlas&,const Request&);
 }

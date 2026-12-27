@@ -15,7 +15,8 @@ project = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project / "tools"))
 from grafico import plot
 from escalas import TRIAL, audit, quality, trial_check
-from medir import export_sheet, read, steering_return, timing_sheet, verify_matching, verify_race, verify_trial
+from medir import (CLASSIFICATION, CURRENT, GRANDSTANDS, MIRRORS, PASSES, PICKUP, TOURING, WET_PASSES, WHEEL_STATE, export_sheet,
+                   race_report, read, steering_return, timing_sheet, verify_matching, verify_race, verify_trial, wheel_report)
 
 
 class Reports(unittest.TestCase):
@@ -55,6 +56,161 @@ class Reports(unittest.TestCase):
         with self.assertRaises(ValueError):
             steering_return(rows)
 
+    def test_weather_damage_and_intervention_audit(self):
+        csv_path = self.root / "arco.csv"
+        row = dict.fromkeys(TOURING, 0)
+        row.update(self.front[0])
+        row.update(car=3, weather=1, aids=11, interventions=8, battery_fraction=.82, power_kw=-76,
+                   world_draws=3, mirror_batches=0, inset_batches=0, damage_fl=.75)
+
+        def write(**changes):
+            with csv_path.open("w", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=TOURING)
+                writer.writeheader()
+                writer.writerow(dict(row, **changes))
+        write()
+        reference = list(read(csv_path))
+        self.assertEqual(reference[0]["power_kw"], -76)
+        write(damage_rr=.2)
+        with self.assertRaisesRegex(ValueError, "damage_rr"):
+            verify_matching(reference, csv_path)
+        for key, value in (("car", 0), ("weather", 3), ("aids", 1), ("interventions", 1),
+                           ("interventions", 4), ("battery_fraction", 1.01), ("damage_drive", -.01),
+                           ("sideslip_rad", 2), ("retired", 1), ("damage_rr", 1.2)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                write(**{key: value})
+                list(read(csv_path))
+
+    def write_vehicle_sample(self, fields, **changes):
+        path = self.root / "wheels.csv"
+        row = dict.fromkeys(CURRENT, 0)
+        row.update(self.front[0])
+        row.update(car=2, world_draws=3, mirror_batches=0, inset_batches=0, gpu_hz=1000000,
+                   tire_fl_c=42, tire_fr_c=48, tire_rl_c=63, tire_rr_c=72,
+                   brake_fl_c=364, brake_fr_c=321, brake_rl_c=179, brake_rr_c=165,
+                   deflation_rl=.375, pickup_rl=.125, damage_rl=.8, peak_delta_v_m_s=9.25)
+        row.update(dict.fromkeys(WET_PASSES, .25))
+        row.update(changes)
+        with path.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerow({k: row[k] for k in fields})
+        return path
+
+    def test_wheel_report_and_gpu_profile(self):
+        rows = list(read(self.write_vehicle_sample(CURRENT)))
+        profiled = self.write_vehicle_sample(CURRENT + ["gpu_hz"] + WET_PASSES)
+        self.assertEqual(next(read(profiled))["wet_ms"], .25)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            verify_matching(rows, profiled)
+            wheel_report(rows + [dict(rows[0], tire_rl_c=95, brake_rl_c=651, peak_delta_v_m_s=12.5)])
+        self.assertIn("12.50 m/s", output.getvalue())
+        rear = next(line for line in output.getvalue().splitlines() if line.strip().startswith("RL"))
+        self.assertEqual(rear.split(), ["RL", "63.0–95.0", "179.0–651.0", "37.5%", "12.5%"])
+        for key in WHEEL_STATE + PICKUP:
+            changed = self.write_vehicle_sample(CURRENT, **{key: rows[0][key]+.01})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, f"{key}, envío 1"):
+                verify_matching(rows, changed)
+
+    def test_wheel_ranges_and_older_headers(self):
+        current = list(read(self.write_vehicle_sample(CURRENT)))
+        for fields in (GRANDSTANDS, GRANDSTANDS + ["gpu_hz"] + PASSES,
+                       TOURING, TOURING + ["gpu_hz"] + PASSES, TOURING + ["gpu_hz"] + WET_PASSES):
+            with self.subTest(columns=len(fields)):
+                path = self.write_vehicle_sample(fields)
+                old = list(read(path))
+                self.assertNotIn("peak_delta_v_m_s", old[0])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    verify_matching(old, path)
+                with self.assertRaisesRegex(ValueError, "térmicos"):
+                    verify_matching(current, path)
+        for key, value in (("tire_fl_c", -1), ("tire_rr_c", 300.1), ("brake_fr_c", 1501),
+                           ("brake_rl_c", -1), ("deflation_fl", 1.01), ("deflation_rr", -.01),
+                           ("tire_rl_c", float("nan")), ("peak_delta_v_m_s", -.01)):
+            path = self.write_vehicle_sample(CURRENT, **{key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                list(read(path))
+        self.assertNotIn("mirror_views", list(read(self.write_vehicle_sample(MIRRORS[:-1])))[0])
+        with self.assertRaisesRegex(ValueError, "cabecera"):
+            list(read(self.write_vehicle_sample(CURRENT[:-2])))
+
+    def test_tread_pickup(self):
+        rows = list(read(self.write_vehicle_sample(CURRENT)))
+        for fields in (CLASSIFICATION, CLASSIFICATION + ["gpu_hz"] + WET_PASSES):
+            path = self.write_vehicle_sample(fields)
+            old = list(read(path))
+            self.assertNotIn("pickup_fl", old[0])
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                wheel_report(old)
+            self.assertNotIn("Residuos", output.getvalue())
+            with self.assertRaisesRegex(ValueError, "residuos"):
+                verify_matching(rows, path)
+        for key in PICKUP:
+            for value in (-.01, 1.01, float("nan")):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    list(read(self.write_vehicle_sample(CURRENT, **{key: value})))
+
+    def test_independent_mirror_views(self):
+        for mirrors in (1, 2, 3):
+            path = self.write_vehicle_sample(CURRENT, camera=1, mirror_views=mirrors,
+                                             world_draws=3*(1+mirrors), mirror_batches=mirrors)
+            self.assertEqual(list(read(path))[0]["mirror_views"], mirrors)
+        for count, camera in ((4, 1), (0, 1), (2, 0), (1.5, 1)):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "mirror_views"):
+                list(read(self.write_vehicle_sample(CURRENT, camera=camera, mirror_views=count, mirror_batches=2)))
+
+    def test_race_classification(self):
+        self.assertNotIn("race_crossing_s", list(read(self.write_vehicle_sample(MIRRORS)))[0])
+        base = dict(trial_phase=0, race_phase=2, race_position=4, race_laps=1, lap=1,
+                    sector=0, elapsed_s=32, track_cuts=2, penalty_s=2.1, rivals_main=1, rival_triangles=100,
+                    ghost_active=0, ghost_mirror=0, ghost_draw=0, paused=0, wrong_way=0)
+        def sample(**changes):
+            return list(read(self.write_vehicle_sample(CURRENT, **(base | changes))))[0]
+
+        reflected = sample(rivals_main=0, rivals_reflected=2, weather=2)
+        self.assertEqual(reflected["rival_triangles"], 100)
+        with self.assertRaisesRegex(ValueError, "tráfico"):
+            sample(rivals_main=0, rivals_reflected=2, rival_triangles=0)
+        with self.assertRaisesRegex(ValueError, "tráfico"):
+            sample(rivals_main=0, rivals_reflected=0)
+        grid = sample(race_phase=1, elapsed_s=-1, track_cuts=0, penalty_s=0)
+        mid = sample()
+        pending = sample(race_crossing_s=205, elapsed_s=206.1, classification_pending=1)
+        finish = sample(race_phase=3, race_crossing_s=205, elapsed_s=207.1, best_s=0, last_s=207.1,
+                        race_position=5)
+        self.assertEqual(verify_race([grid, mid, pending, finish]), [mid])
+        with self.assertRaisesRegex(ValueError, "incoherente"):
+            verify_race([grid, mid, pending, dict(finish, race_crossing_s=205.1)])
+        for invalid in (dict(track_cuts=2.5), dict(track_cuts=0), dict(penalty_s=1.9),
+                        dict(penalty_s=2.04), dict(classification_pending=1), dict(race_phase=3),
+                        dict(race_crossing_s=31), dict(race_phase=3, race_crossing_s=31),
+                        dict(race_crossing_s=31, classification_pending=1, elapsed_s=35)):
+            with self.subTest(changes=invalid), self.assertRaises(ValueError):
+                sample(**invalid)
+
+    def test_classified_report(self):
+        base = dict(circuit=2, car=2, race_laps=3, lap=1, difficulty=1, mixed_grid=1,
+                    full_grid=0, race_position=4, paused=False, wrong_way=False, rivals_main=2,
+                    rival_triangles=3000, race_crossing_s=0, track_cuts=0, penalty_s=0)
+        rows = [dict(base, race_phase=1, elapsed_s=-2),
+                dict(base, race_phase=2, elapsed_s=0),
+                dict(base, race_phase=2, elapsed_s=202, lap=2),
+                dict(base, race_phase=2, elapsed_s=400, lap=3, race_position=2),
+                dict(base, race_phase=3, elapsed_s=591, lap=3, race_position=3, track_cuts=1,
+                     race_crossing_s=590, penalty_s=1, classification_pending=0, rival_triangles=0,
+                     best_s=198, last_s=191)]
+        active = verify_race(rows)
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            race_report(active, rows[-1])
+        report = stream.getvalue()
+        self.assertIn("P3/6", report)
+        self.assertIn("tiempo oficial 591.000 s", report)
+        self.assertIn("3000 triángulos", report)
+        for changes in (dict(best_s=460), dict(last_s=0), dict(last_s=593),
+                        dict(retired=1, race_crossing_s=0), dict(best_s=-1)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                verify_race(rows[:-1] + [dict(rows[-1], **changes)])
+
     def test_race_phases(self):
         base = dict(circuit=2, car=2, race_laps=1, lap=1, difficulty=1, mixed_grid=1,
                     full_grid=0, race_position=4, paused=False, wrong_way=False, rivals_main=2)
@@ -64,6 +220,11 @@ class Reports(unittest.TestCase):
                 dict(base, race_phase=3, elapsed_s=205, best_s=205, last_s=205, race_position=2)]
         rows.append(dict(rows[-1]))
         self.assertEqual(verify_race(rows), rows[1:3])
+        impacts = [dict(r, peak_delta_v_m_s=3 if i else 0) for i, r in enumerate(rows)]
+        self.assertEqual(verify_race(impacts), impacts[1:3])
+        impacts[2]["peak_delta_v_m_s"] = 1
+        with self.assertRaisesRegex(ValueError, "impacto"):
+            verify_race(impacts)
         for index, key, value in ((0, "race_phase", 2), (0, "race_position", 5),
                                   (1, "car", 1), (1, "mixed_grid", 0), (1, "difficulty", 0),
                                   (2, "elapsed_s", -1), (2, "paused", True), (2, "wrong_way", True),
@@ -179,6 +340,39 @@ class Reports(unittest.TestCase):
             plot(path, [dict(r, display_interval_ms=0) for r in panel])
         with self.assertRaisesRegex(ValueError, "sin ventana"):
             verify_matching(panel, self.source)
+
+    def test_graph_conditions(self):
+        path = self.root / "conditions.svg"
+        def render(rows):
+            plot(path, rows)
+            return xml.parse(path).getroot()
+
+        for track, name in enumerate(("BAHÍA CLARA", "MOUNT PANORAMA", "SPA-FRANCORCHAMPS")):
+            root = render([dict(r, circuit=track) for r in self.front])
+            self.assertIn(name, root[0].text)
+        legacy = [{k: v for k, v in r.items() if k != "circuit"} for r in self.front]
+        self.assertIn("BAHÍA CLARA", render(legacy)[0].text)
+        with self.assertRaisesRegex(ValueError, "circuito"):
+            render([dict(self.front[0], circuit=0), dict(self.front[1], circuit=2)])
+
+        sample = next(read(self.write_vehicle_sample(CURRENT, car=3, weather=2, circuit=2,
+                                                     length_m=7004, aids=15)))
+        rows = [dict(sample, frame=i, power_kw=power, interventions=active, sideslip_rad=slip)
+                for i, (power, active, slip) in enumerate(((250,2,.06),(0,0,0),(-90,12,-.08)), 1)]
+        ev = render(rows)
+        labels = " ".join(ev.itertext())
+        for item in ("Arco E", "Tormenta", "TCS · 1–1", "ESC · 3–3", "ABS · 3–3", "Deriva", "Batería", "kW"):
+            self.assertIn(item, labels)
+        # Regeneration and left-hand slip must survive as negative samples.
+        for header in ("Deriva", "Batería"):
+            chart = next(g for g in ev.findall("{*}g/{*}g") if g.get("aria-label", "").startswith(header))
+            line = chart.find("{*}polyline")
+            ys = [float(pair.split(",")[1]) for pair in line.get("points").split()]
+            self.assertEqual(len(ys), 3)
+            self.assertLess(ys[0], ys[1])
+            self.assertLess(ys[1], ys[2])
+        ice = render([dict(r, car=2, power_kw=0, battery_fraction=0, aids=1, interventions=0) for r in rows])
+        self.assertNotIn("Batería", " ".join(ice.itertext()))
 
 
 if __name__ == "__main__":

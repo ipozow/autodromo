@@ -23,6 +23,45 @@ struct SectorBuilder : Builder {
     std::vector<Batch> batches;
     Audience audience;
     U32 first=0, vertexStart=0;
+    // One panel spans four stations, with an intermediate support.
+    // Keep the local origin next to the seam even at the end of the lap.
+    // V is measured in metres from the crown of each steel corrugation.
+    template<class A,class B>
+    void guardPanel(A a,B b,V3 n,unsigned index,float side,float front,float back,float center,
+                    float halfHeight,float flat) {
+        float u=side*float(index%4);
+        auto band=[&](float x,float y,float z,float w,U32 color) {
+            quad(a(x,center+y),b(x,center+y),b(z,center+w),a(z,center+w),{Guardrail,color},
+                 n*(w-y)+up*(z-x),{u,y},{u+side,w});
+        };
+        band(back,-halfHeight,front,-flat,0x929CA0);
+        band(front,-flat,front,flat,steel.color);
+        band(front,flat,back,halfHeight,steel.color);
+    }
+    // The returns at the top of the catch fence lean towards the track.
+    // Unfold the UVs along the actual net length to keep the wire pitch
+    // and phase continuous through the bend.
+    template<class A,class B>
+    void fenceReturn(A a,B b,V3 n,float start,float end,float x,float top,
+                     float inset,float rise,U32 color) {
+        float run=std::hypot(inset,rise);
+        quad(a(x,top),b(x,top),b(x-inset,top+rise),a(x-inset,top+rise),
+             {Wire,color},n*rise-up*inset,{start,top},{end,top+run});
+        float edge=top+rise;
+        x-=inset;
+        quad(a(x,edge-.012f),b(x,edge-.012f),b(x,edge+.012f),a(x,edge+.012f),dark,n);
+    }
+    // A marker on a dark bracket. The reflective face is
+    // angled into approaching traffic, so it is readable at low eye height.
+    void marker(V3 p,V3 n,V3 forward,float side) {
+        V3 face=unit(n*.54f-forward);
+        V3 dx=simd_cross(face,up);
+        orientedBox(p,.069f*dx,up*.099f,face*.019f,dark);
+        auto center=p+face*.020f;
+        auto w=dx*.051f,h=up*.068f;
+        quad(center-w-h,center+w-h,center+w+h,center-w+h,
+             {Reflector,side<0?0xF14329U:0xE2E8DFU},face);
+    }
     // U stores the ignition step. Zero is the green row, red lamps
     // build from the centre outward in sync with the in-car start tones.
     void startLamp(V3 a,V3 b,float radius,unsigned step) {
@@ -49,7 +88,10 @@ struct SectorBuilder : Builder {
     }
 };
 struct Tree { V3 base; float height, radius, seed; U32 tint; bool trackside{true}; };
-void crown(Builder&,Tree,bool);
+class Ground;
+U32 standTint(const Tree&);
+V3 branchSpan(V3 width,V3 root,V3 tip,V3 sight);
+void crown(Builder&,Tree,bool,const Ground* field=nullptr);
 Scenery spa(const Track&,const std::filesystem::path& assets);
 Scenery bathurst(const Track&,const std::filesystem::path& assets);
 }
