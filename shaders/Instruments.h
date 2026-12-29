@@ -112,7 +112,7 @@ float3 instrument(float2 uv,constant FrameData& f,texture2d<half> face) {
     float distance=length(max(float2(abs(g.x)*2.35f-.164f,abs(g.y-.015f)-.138f),0.f))-.023f;
     color+=gear*(.028f+.058f*float(shift))*(1.f-smoothstep(-aa.y,aa.y,distance));
     color+=gear*.35f*(1.f-smoothstep(.001f,.01f,abs(distance)));
-    uint gearID=f.gear<0?11u:ev?10u:uint(f.gear);
+    uint gearID=f.gear<0?11u:f.gear==0?12u:ev?10u:uint(f.gear);
     color+=gear*marking(face,s,float2(.702f,.435f),float2(.112f,.395f),2,gearID);
     if(uv.y<.246f) {
         for(uint i=0;i<3;++i) {

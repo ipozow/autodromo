@@ -1,9 +1,11 @@
 #include "Painter.hpp"
 #include "ClockDisplay.hpp"
 #include "GarageLayout.hpp"
+#include "Guide.hpp"
 #include <ctime>
 
 namespace autodromo {
+void drawHub(hud::Painter&,const GarageView&,const GarageLayout&,bool touch,bool pad);
 namespace {
 using namespace hud;
 using Box=phone::Box;
@@ -84,13 +86,14 @@ struct Screen {
                 ui.gradient(b.x,b.y,b.w,b.h,clear,V4{.92f,.96f,1,hot(a)?.139f:.062f},true);
                 ui.rect(b.x,layout.bar-3,b.w,3,selected?active:smoke);
             }
-            ui.text(name,cx(b),y+49,17,selected || hot(a)?ice:smoke,1,.5f);
+            ui.text(name,cx(b),y+49,15.8f,selected || hot(a)?ice:smoke,1,.5f);
         };
         tab(A::home,"GARAJE",m.page==Page::cars || m.page==Page::routes || m.page==Page::format);
+        tab(A::career,"CARRERA",m.page==Page::hub);
         tab(A::drivers,"PILOTOS",m.page==Page::drivers);
         tab(A::history,"TIEMPOS",m.page==Page::history || m.page==Page::lap);
         if(!touch) tab(A::awards,"PREMIOS",m.page==Page::awards);
-        tab(A::settings,"AJUSTES",m.page==Page::settings);
+        tab(A::settings,"AJUSTES",m.page==Page::settings || m.page==Page::peripherals);
         // Helmet silhouette and visor, anchored to the measured driver name.
         auto box=layout.box(A::drivers,1);
         if(hot(A::drivers,1)) ui.rect(box.x,box.y,box.w,box.h,control);
@@ -112,10 +115,9 @@ struct Screen {
         ui.line({right-11,y+39},{right-5,y+45},1.8f,muted);
         ui.line({right-5,y+45},{right+1,y+39},1.8f,muted);
     }
-    void circuitMap(V2 c,float size) {
-        auto& outline=m.maps[unsigned(m.driver.circuit)];
-        const auto& points=outline.points;
-        float scale=m.driver.circuit==Circuit::panorama?-size:size;
+    void circuitMap(V2 c,float size,Circuit id) {
+        const auto& points=m.maps[unsigned(id)].points;
+        float scale=id==Circuit::panorama?-size:size;
         for(unsigned i=0;i<points.size();++i)
             ui.line(c+points[i]*scale,c+points[(i+1)%points.size()]*scale,2.36f,ice);
         ui.circle(c+points[0]*scale,5.4f,active);
@@ -141,10 +143,132 @@ struct Screen {
             } else ui.line(start,start+V2{-4,7}*s,std::max(1.3f,2.5f*s),color);
         }
     }
+    void peripherals() {
+        if(!m.rig) return;
+        using Rig=SteeringWheel;
+        const auto& rig=*m.rig;
+        auto& profile=rig.profile;
+        auto done=layout.box(A::done);
+        float lx=x+w*.5f;
+        ui.text("Volante y pedales",x,y+140,31,ice,-.6f);
+        auto title=rig.connected?rig.product.c_str():rig.enabled?"Buscando volante":"Volante desactivado";
+        label(title,lx,y+140,26,w*.5f-110,rig.connected?aqua:muted,-.34f);
+        ui.circle({right-9,y+130},6,rig.connected?aqua:rig.enabled?orange:smoke);
+        constexpr const char* choices[]={"Entrada de volante","Calibrar recorridos","Giro hasta el tope",
+            "Zona muerta","Curva de freno","Palanca en H","Retorno de fuerza","Restaurar perfil"};
+        char buf[124]{};
+        for(unsigned i=0;i<Rig::rowCount;++i) {
+            auto plus=layout.box(A::axisUp,i),minus=layout.box(A::axisDown,i);
+            auto b=plus;
+            if(minus.w) {b.x=minus.x;b.w+=minus.w;}
+            bool selected=m.choice==i,focus=hot(A::axisUp,i) || hot(A::axisDown,i);
+            ui.rect(b.x,b.y,b.w,b.h,focus?mid:selected?control:ink);
+            if(selected) ui.rect(b.x,b.y,4,b.h,active);
+            label(choices[i],b.x+21,cy(b)+6,18.6f,b.w-223,selected?ice:smoke,.08f);
+            const char* value="";
+            switch(i) {
+                case Rig::connect:value=rig.enabled?"Activada":"Activar";break;
+                case Rig::calibrate:value=rig.learning?"Confirmar":"Iniciar";break;
+                case Rig::lock:case Rig::deadZone:case Rig::brakeCurve:
+                    std::snprintf(buf,sizeof buf,"%u%%",i==Rig::lock?profile.travel:
+                                  i==Rig::deadZone?profile.deadZone:profile.brakeResponse);
+                    value=buf;
+                    break;
+                case Rig::returnForce:
+                    if(rig.feedback>0) {
+                        std::snprintf(buf,sizeof buf,"%.0f%%",100*rig.feedback);
+                        value=buf;
+                    } else value="No";
+                    break;
+                case Rig::gearbox:value=!rig.pattern?"Sin palanca":profile.pattern?"Activada":"Activar";break;
+                default:value="Restaurar";
+            }
+            float anchor=b.x+b.w;
+            auto tint=rig.connected || !i?aqua:faint;
+            if(minus.w) {
+                chevron(anchor-188,cy(b),7,-1,hot(A::axisDown,i)?ice:tint);
+                chevron(anchor-28,cy(b),7,1,hot(A::axisUp,i)?ice:tint);
+                ui.text(value,anchor-108,cy(b)+6.3f,18,tint,.18f,.5f);
+            } else ui.text(value,anchor-23,cy(b)+6.3f,17.3f,tint,.19f,1);
+        }
+        // The steering display follows the same calibrated axis as the car.
+        float rw=right-lx,span=h-310;
+        float px=lx+.228f*rw,py=y+168+span*.32f;
+        V2 hub{px,py};
+        float radius=std::min(86.f,span*.24f);
+        float angle=rig.output.steer*2.55f;
+        auto onRim=[&](float a,float t=1.f) {return hub+V2{std::sin(a),-std::cos(a)}*(t*radius);};
+        ui.rect(lx,y+167,rw,span,ink);
+        for(int i=-32;i<32;++i) {
+            float a=i*.086f;
+            auto color=a<angle && a>=0?orange:a>angle && a<0?aqua:lineColor;
+            ui.line(onRim(a,1.13f),onRim(a,i%4?1.19f:1.24f),2.2f,color);
+        }
+        ui.circle(hub,radius,smoke);
+        ui.circle(hub,radius-11,deep);
+        for(auto a:{-1.63f,1.63f,3.14159f}) ui.line(hub,onRim(a+angle,.97f),11,smoke);
+        ui.circle(hub,26,mid);
+        ui.circle(hub,19,deep);
+        ui.line(onRim(angle,.84f),onRim(angle,1.04f),7,orange);
+        std::snprintf(buf,sizeof buf,"%+.0f%%",rig.output.steer*100);
+        label(buf,px,py+4,13,33,ice,0,.5f);
+        const char* pedals[]={"GAS","FRENO","EMBRAGUE"};
+        const float samples[]={rig.output.throttle,rig.output.brake,rig.output.clutch};
+        auto bars=lx+rw*.46f,length=rw*.49f;
+        for(unsigned i=0;i<3;++i) {
+            float ty=y+168+span*(.095f+i*.195f);
+            auto color=rig.installed[i]?(i==1?orange:aqua):faint;
+            ui.text(pedals[i],bars,ty+12,14,rig.installed[i]?ice:smoke,.49f);
+            if(rig.installed[i]) std::snprintf(buf,sizeof buf,"%.0f%%",samples[i]*100);
+            else std::snprintf(buf,sizeof buf,"Sin señal");
+            ui.text(buf,bars+length,ty+12,14,smoke,.13f,1);
+            ui.rect(bars,ty+25,length,10,mid);
+            ui.rect(bars,ty+25,length*samples[i],10,color);
+            if(rig.learning && rig.installed[i]) {
+                auto peak=rig.learned.limits[i].pressed;
+                ui.rect(bars+length*peak-1,ty+22,2,16,ice);
+            }
+        }
+        float fy=y+167+span*.68f;
+        ui.rect(lx+20,fy,rw-40,1,lineColor);
+        if(rig.pattern) {
+            auto slot=rig.raw.slot;
+            if(slot>0) std::snprintf(buf,sizeof buf,"Palanca en H     %d",slot);
+            else std::snprintf(buf,sizeof buf,"Palanca en H     %s",slot<0?"R":"N");
+        } else std::snprintf(buf,sizeof buf,"Levas    %s",rig.raw.paddle>0?"+":rig.raw.paddle<0?"-":"En reposo");
+        ui.text(buf,lx+24,fy+33,16.7f,ice,.09f);
+        if(rig.degrees>0) {
+            std::snprintf(buf,sizeof buf,"Giro declarado    %.0f°",rig.degrees);
+            ui.text(buf,right-24,fy+33,16,smoke,.09f,1);
+        }
+        const char* force=rig.motor?"Retorno de fuerza en espera":
+            rig.feedback>0?"Retorno de fuerza no disponible":"Retorno de fuerza desactivado";
+        ui.text(force,lx+24,fy+63,15.6f,smoke,.09f);
+        if(rig.motor) {
+            std::snprintf(buf,sizeof buf,"Máx. %.0f%%",100*rig.feedback);
+            ui.text(buf,right-24,fy+63,15,aqua,.16f,1);
+        }
+        if(rig.learning) std::snprintf(buf,sizeof buf,"Izq. %.0f%%    /    Der. %.0f%%",
+                   100*(rig.learned.center-rig.learned.left),100*(rig.learned.right-rig.learned.center));
+        label(rig.learning?buf:"La señal se muestra con la calibración aplicada.",
+              lx+24,fy+89,15,rw-45,rig.learning?aqua:muted,.07f);
+        const char* help=rig.learning?"Gira a ambos topes y pisa cada pedal hasta el fondo. Luego confirma.":
+            !rig.enabled?"Activa el volante para usarlo mientras la ventana tenga el foco.":
+            !rig.connected?"Conecta un volante compatible con Game Controller para macOS.":
+            m.choice==Rig::returnForce?"Usa las flechas para elegir la intensidad de esta sesión. Máximo 30%.":
+            m.choice==Rig::gearbox?"Selecciona caja manual en Carrera y engrana con el embrague.":
+            m.choice==Rig::brakeCurve?"Más de 100% suaviza la frenada al comienzo del recorrido.":
+            "Para calibrar, centra el volante y suelta los pedales antes de iniciar.";
+        label(rig.note?rig.note:help,x,cy(done)-4,18.2f,done.x-x-28,rig.note?lightOrange:aqua,.13f);
+        label(rig.note?help:pad?"Cruceta    Ajustar      A    Elegir      B    Volver":
+              "Flechas    Ajustar      Enter    Elegir      Esc    Volver",x,cy(done)+24,15.5f,done.x-x-29,smoke);
+        primary(A::done,"LISTO",pad?"Menú    /    Ajustes":"V    /    Ajustes");
+        if(m.choice==Rig::rowCount) ui.rect(done.x,done.y,done.w,4,aqua);
+    }
     void settings() {
         auto second=layout.box(A::aid);
         ui.text("Clima",x,y+144,32,ice,-.5f);
-        ui.text("Ayudas de conducción",second.x,y+144,32,ice,-.5f);
+        ui.text("Ayudas y comunicación",second.x,y+144,32,ice,-.5f);
         const auto& a=m.session.aids;
         char buf[118];
         for(unsigned i=0;i<3;++i) {
@@ -165,13 +289,14 @@ struct Screen {
             ui.circle(p,9,ink);
             if(selected) ui.circle(p,5.8f,aqua);
         }
-        const char* names[]={"Trazada y velocidad","Control de tracción","Control de estabilidad","Frenos ABS"};
+        const char* names[]={"Trazada y velocidad","Control de tracción","Control de estabilidad","Frenos ABS","Radio de boxes"};
         const char* help[]={"Marca la línea y dónde frenar. No mueve el volante.",
             "Reduce el par si patinan las ruedas al acelerar.",
             "Frena una rueda para contener el sobreviraje.",
-            "Modula la frenada al detectar un bloqueo."};
-        const bool enabled[]={a.line,a.traction,a.stability,a.abs};
-        for(unsigned i=0;i<4;++i) {
+            "Modula la frenada al detectar un bloqueo.",
+            "Avisa de rivales, estrategia y puntos de frenada."};
+        const bool enabled[]={a.line,a.traction,a.stability,a.abs,m.teamRadio};
+        for(unsigned i=0;i<5;++i) {
             auto b=layout.box(A::aid,i);
             bool on=enabled[i];
             ui.rect(b.x,b.y,b.w,b.h,hot(A::aid,i)?mid:control);
@@ -188,16 +313,23 @@ struct Screen {
         auto done=layout.box(A::done);
         std::snprintf(buf,sizeof buf,"Tiempos y fantasma    /    %s    /    %s",
                       weatherTitle(m.session.weather),a.active()?"Con ayudas":"Sin ayudas");
-        ui.text(buf,x,cy(done)-5,19.5f,aqua,.04f);
+        float room=(m.rig?layout.box(A::peripherals).x:done.x)-x-24;
+        label(buf,x,cy(done)-5,19.5f,room,aqua,.04f);
         label("Los récords se separan por clima y asistencia mecánica. La trazada es solo visual.",
-              x,cy(done)+23,15.6f,done.x-x-24,muted);
+              x,cy(done)+23,15.6f,room,muted);
+        if(m.rig) pill(A::peripherals,pad?"Y    VOLANTE":"V    VOLANTE",aqua);
         primary(A::done,"LISTO",touch?nullptr:pad?"Menú    /    Volver":"O    /    Volver");
-        if(m.choice==7) ui.rect(done.x,done.y,done.w,5,aqua);
+        if(m.choice==8) ui.rect(done.x,done.y,done.w,5,aqua);
         if(!touch && m.message.empty() && m.storage)
-            ui.text(pad?"Cruceta    Elegir       A    Cambiar":"Flechas    Elegir       Enter    Cambiar",
+            ui.text(pad?"X    Guía del piloto      Cruceta    Elegir       A    Cambiar":"H    Guía del piloto       Flechas    Elegir       Enter    Cambiar",
                     right,bottom-11,13,smoke,.5f,1);
     }
     void car() {
+        auto guide=layout.box(A::handbook);
+        ui.rect(guide.x,guide.y,guide.w,guide.h,hot(A::handbook)?mid:ink);
+        float sx=guide.x+25,sy=cy(guide);
+        for(int i=0;i<3;++i) ui.rect(sx-8,sy-7+6*i,i==2?9:16,2,aqua);
+        label(touch || pad?"Guía del piloto":"H   Guía del piloto",sx+20,sy+6,16.7f,guide.w-53,ice,.05f);
         const auto& car=spec(m.driver.car);
         auto order=unsigned(m.driver.car);
         const float lead=y+h*.232f;
@@ -206,6 +338,15 @@ struct Screen {
         static_assert(std::size(categories)==cars.size());
         ui.rect(x,lead-14,4,16,active);
         ui.text(categories[order],x+14,lead,15.1f,ice,1.92f);
+        const auto& build=m.session.setup;
+        bool stock=m.session.timed();
+        if(m.storage && m.driver.id) {
+            auto at=x+31+ui.measure(categories[order],15.1f,1.92f);
+            bool owned=m.hub.stable.car(m.driver.car).owned;
+            auto status=!owned?"EN PRÉSTAMO":stock?"PROPIO   /   DE SERIE":build.upgrades?
+                        "PROPIO   /   MEJORADO":"EN PROPIEDAD";
+            label(status,at,lead,12.4f,x+358-at,owned?aqua:muted,.91f);
+        }
         std::string_view model=car.title;
         auto name=model.substr(0,model.find(' '));
         auto variant=model.substr(name.size()+1);
@@ -224,8 +365,9 @@ struct Screen {
             ui.text(buf,xx,row+36,29.3f,ice,-.9f,0,1);
             ui.text(unit,xx+ui.measure(buf,29.3f,-.9f,1)+6,row+36,14.4f,muted,.2f);
         };
-        attribute(0,"POTENCIA",car.peakKW(),"kW");
-        attribute(1,"PAR",car.peakTorque(),"Nm");
+        const float ratio=stock?1.f:build.torque();
+        attribute(0,"POTENCIA",car.peakKW()*ratio,"kW");
+        attribute(1,"PAR",car.peakTorque()*ratio,"Nm");
         attribute(2,"MASA",car.mass,"kg");
         if(m.session.timed()) {
             auto ref=layout.box(A::ghost);
@@ -258,6 +400,30 @@ struct Screen {
             ui.tri({b.x+18,cy(b)-9},{b.x+32,cy(b)},{b.x+18,cy(b)+9},aqua);
             ui.text("CONTINUAR",cx(b)+11,cy(b)-1,17.3f,ice,1,.5f);
             ui.text(spec(m.liveCar).name,cx(b)+11,cy(b)+18,14.5f,muted,.52f,.5f);
+        } else if(m.itinerary()) {
+            const auto goal=m.nextObjective();
+            auto b=layout.box(A::nextMeeting);
+            const auto& state=m.hub.stable;
+            bool school=goal.tab==HubTab::school,cup=goal.tab==HubTab::cups;
+
+            const char* title;
+            if(school) {
+                char grade=char('C'-int(goal.row));
+                if(state.license>goal.row) std::snprintf(buf,sizeof buf,"Oro en la licencia %c",grade);
+                else std::snprintf(buf,sizeof buf,"Licencia %c    /    %s",grade,circuitTitle(lessons[goal.row].circuit));
+                title=buf;
+            } else if(cup) {
+                auto series=state.championships[goal.row].rounds;
+                std::snprintf(buf,sizeof buf,"%s    /    %s",series==3?"Nueva temporada":
+                              goal.row?"Internacional":"Copa del Pacífico",spec(goal.car).name);
+                title=buf;
+            } else title=goal.row?challenges[goal.row-1].title:"Reto semanal";
+            ui.gradient(b.x,b.y,b.w,b.h,hot(A::nextMeeting)?mid:ink,deep);
+            ui.rect(b.x,b.y,3,b.h,aqua);
+            ui.text(touch?"PRÓXIMO OBJETIVO":pad?"B   /   PRÓXIMO OBJETIVO":"N   /   PRÓXIMO OBJETIVO",
+                    b.x+19,b.y+25,12.3f,aqua,.83f);
+            label(title,b.x+19,b.y+54,18.3f,b.w-67,ice,-.2f);
+            chevron(b.x+b.w-23,cy(b),7,1,aqua);
         }
         if(!touch && h>712) {
             ui.text(pad?"CRUCETA    /    AUTO Y MENÚ":"FLECHAS    /    CAMBIAR AUTO",axis,cy(prev)+57,
@@ -275,7 +441,7 @@ struct Screen {
             if(hot(a)) ui.rect(b.x,b.y,b.w,b.h,control);
             if(a!=A::track) ui.rect(b.x,b.y+13,1,b.h-24,lineColor);
         }
-        circuitMap({track.x+45,cy(track)},78);
+        circuitMap({track.x+45,cy(track)},78,m.driver.circuit);
         float tx=track.x+105;
         ui.text(touch?"CIRCUITO":pad?"CIRCUITO    /    LB":"CIRCUITO    /    TAB",tx,track.y+26,13,smoke,1.07f);
         label(circuitTitle(m.driver.circuit),tx,track.y+57,23,track.w-139,ice,-.15f);
@@ -286,8 +452,7 @@ struct Screen {
         chevron(track.x+track.w-20,cy(track),6,1,smoke);
         float lx=light.x+24;
         ui.text(touch?"LUZ":pad?"LUZ    /    RB":"LUZ    /    K",lx,light.y+26,13,smoke,1.07f);
-        constexpr const char* lightNames[]={"Día","Tarde","Atardecer"};
-        ui.text(lightNames[unsigned(m.light)],lx,light.y+57,22,ice,-.19f);
+        ui.text(lightName(m.light),lx,light.y+57,22,ice,-.19f);
         if(m.session.weather==Weather::dry) sun(lx+9,light.y+79,8);
         else cloud(lx+9,light.y+76,.46f,m.session.weather==Weather::storm,ice);
         ui.text(weatherTitle(m.session.weather),lx+27,light.y+84,14.7f,muted,.2f);
@@ -643,7 +808,7 @@ struct Screen {
         arrow(A::nextCar,1);
         label(spec(m.driver.car).name,(cx(a)+cx(b))*.5f,cy(b)+7,22,160,ice,0,.5f);
         ui.rect(track.x,track.y,track.w,track.h,hot(A::track)?mid:control);
-        circuitMap({track.x+39,cy(track)},43);
+        circuitMap({track.x+39,cy(track)},43,m.driver.circuit);
         label(circuitTitle(m.driver.circuit),track.x+81,cy(track)+7,20.3f,track.w-126,ice);
         chevron(track.x+track.w-26,cy(track),8,1);
         const float offset[]={.087f,.288f,.466f,.607f,.748f,.899f};
@@ -683,7 +848,7 @@ struct Screen {
         } else {
             float middle=layout.x+layout.w*.5f;
             float cy=y+h*.54f;
-            circuitMap({middle,cy-42},102);
+            circuitMap({middle,cy-42},102,m.driver.circuit);
             ui.text("Aún no hay tiempos",middle,cy+56,30,ice,-.23f,.5f);
             ui.text("Completa una vuelta válida en contrarreloj con este auto y circuito.",middle,cy+97,18,muted,.18f,.5f);
         }
@@ -721,10 +886,41 @@ struct Screen {
             label(clock.stamp(lap.corners[i]),left+width-14,baseline,18.6f,110,muted,.1f,1,1);
         }
     }
+    void invitation() {
+        auto center=x+w*.5f;
+        auto cancel=layout.box(A::back);
+        chevron(cancel.x+12,cy(cancel),8,-1);
+        ui.text("Cancelar",cancel.x+36,cy(cancel)+6,17,ice);
+        ui.text("Código de sala",center,y+73,35,ice,-.44f,.5f,1);
+        ui.text("Introduce los ocho números que aparecen en la pantalla del anfitrión.",
+                center,y+106,16,muted,.12f,.5f);
+        for(unsigned i=0;i<8;++i) {
+            float x0=center-241+58*i+(i>=4?24.f:0);
+            bool here=i==m.input.size() || m.replaceName;
+            ui.rect(x0,y+137,52,66,here?mid:control);
+            ui.rect(x0,y+201,52,2,here?active:i<m.input.size()?aqua:smoke);
+            if(i<m.input.size()) ui.text(std::string_view(m.input).substr(i,1),x0+26,y+181,32,ice,0,.5f);
+        }
+        for(unsigned i=0;i<12;++i) {
+            auto action=i==9?A::erase:i==11?A::accept:A::character;
+            unsigned k=i==10?9:i;
+            unsigned slot=action==A::character?k:0;
+            auto b=layout.box(action,slot);
+            bool focus=pad && i==m.letter;
+            bool done=i==11 && m.input.size()==8;
+            ui.rect(b.x,b.y,b.w,b.h,focus?ice:done?active:hot(action,slot)?mid:control);
+            auto title=i==9?"Borrar":i==11?"Consultar":keyCaps[k];
+            label(title,cx(b),cy(b)+(action==A::character?9:6),action==A::character?26:19,b.w-20,
+                  focus || done?deep:i==11?muted:ice,.08f,.5f);
+        }
+        if(m.message.empty())
+            ui.text("Comprueba el auto y el circuito antes de unirte.",center,bottom-17,16,muted,.12f,.5f);
+    }
     void edit() {
         auto left=layout.box(A::character).x;
         auto fieldW=816.f;
-        auto prompt=m.page==Page::create?"Nuevo piloto":"Renombrar piloto";
+        bool host=m.page==Page::server;
+        auto prompt=host?"Servidor de la liga":m.page==Page::create?"Nuevo piloto":"Renombrar piloto";
         ui.text(prompt,x+w*.5f,y+77,34,ice,-.46f,.5f);
         auto cancel=layout.box(A::back);
         chevron(cancel.x+12,cy(cancel),8,-1);
@@ -732,50 +928,131 @@ struct Screen {
         ui.rect(left,y+104,fieldW,72,control);
         ui.rect(left,y+174,fieldW,2,active);
         float textX=left+20;
-        if(m.replaceName) ui.rect(textX-3,y+119,ui.measure(m.input,27)+9,40,V4{.147f,.362f,.515f,1});
-        ui.text(m.input.empty()?"Nombre del piloto":m.input,textX,y+150,27,m.input.empty()?smoke:ice);
-        if(!m.replaceName) ui.rect(textX+2+ui.measure(m.input,27),y+121,2,36,lightOrange);
+        float type=host?22.f:27.f;
+        std::string_view input=m.input;
+        if(host) {
+            // The URL alphabet is ASCII. Keep the insertion point and
+            // end of long host names visible on the smallest safe area.
+            if(input.size()>110) input.remove_prefix(input.size()-110);
+            while(ui.measure(input,type)>fieldW-167) input.remove_prefix(1);
+            if(input.size()!=m.input.size()) {
+                ui.text("...",textX,y+150,type,muted);
+                textX+=24;
+            }
+        }
+        auto width=ui.measure(input,type);
+        if(m.replaceName) ui.rect(textX-3,y+119,width+9,40,V4{.147f,.362f,.515f,1});
+        auto empty=host?"liga.ejemplo.com":"Nombre del piloto";
+        ui.text(input.empty()?std::string_view(empty):input,textX,y+150,type,input.empty()?smoke:ice);
+        if(!m.replaceName) ui.rect(textX+2+width,y+121,2,36,lightOrange);
         auto length=std::count_if(m.input.begin(),m.input.end(),[](unsigned char c){return (c&0xc0)!=0x80;});
         char buf[40];
-        std::snprintf(buf,sizeof buf,"%d / 16",int(length));
+        std::snprintf(buf,sizeof buf,"%d / %d",int(length),host?int(online::maxOrigin):int(RecordBook::nameLimit));
         ui.text(buf,left+fieldW-20,y+147,17,muted,.61f,1);
         for(unsigned i=0;i<40;++i) {
             auto b=layout.box(A::character,i);
             bool focus=pad && m.letter==i;
             ui.rect(b.x,b.y,b.w,b.h,focus?ice:hot(A::character,i)?mid:control);
-            ui.text((m.lower?lowerCaps:keyCaps)[i],cx(b),cy(b)+8.8f,25,focus?deep:ice,0,.5f);
+            ui.text(editorKey(m,i),cx(b),cy(b)+8.8f,25,focus?deep:ice,0,.5f);
         }
-        const char* labels[]={"Aa","Espacio","Borrar","Guardar"};
+        const char* labels[]={host?"https://":"Aa",host?"Servidor local":"Espacio","Borrar","Guardar"};
         for(unsigned i=0;i<4;++i) {
             auto b=layout.box(lastRow[i]);
             bool focus=pad && m.letter==40+i;
-            pill(lastRow[i],labels[i],ice,i==3 || (i==0 && m.lower));
+            pill(lastRow[i],labels[i],ice,i==3 || (i==0 && m.lower && !host));
             if(focus) ui.rect(b.x,b.y,b.w,5,aqua);
         }
-        if(m.message.empty() && !touch)
+        if(m.message.empty() && host)
+            ui.text("Usa un dominio sin ruta. Guardar la dirección no inicia la conexión.",
+                    x+w*.5f,bottom-15,16,muted,.12f,.5f);
+        else if(m.message.empty() && !touch)
             ui.text(pad?"A    Escribir       X    Borrar       Menú    Guardar":"Escribe con el teclado y pulsa Enter para guardar",
                     x+w*.5f,bottom-15,16,muted,.12f,.5f);
     }
+    unsigned handbook() {
+        auto n=unsigned(*m.guide);
+        const auto& page=guidePages[n];
+        ui.rect(0,0,fullW,fullH,V4{.017f,.026f,.043f,.94f});
+        emblem(ui,x,y+30,23,active);
+        ui.text("GUÍA DEL PILOTO",x+48,y+49,21.5f,ice,1.2f);
+        float left=x+333,width=right-left;
+        label(touch?"Toca un tema para ver los pasos":pad?"Cruceta    Elegir tema        A    Abrir sección        B    Volver":
+              "Flechas    Elegir tema        Intro    Abrir sección        Esc    Volver",right,y+47,16,width,smoke,.14f,1);
+        ui.rect(0,y+81,fullW,1,lineColor);
+        char buf[96];
+        for(unsigned i=0;i<hubTitles.size();++i) {
+            auto b=layout.box(A::chapter,i);
+            bool selected=i==n;
+            auto fill=selected?mid:hot(A::chapter,i)?control:V4{.08f,.121f,.173f,.58f};
+            ui.rect(b.x,b.y,b.w,b.h,fill);
+            if(selected) ui.rect(b.x,b.y,4,b.h,active);
+            std::snprintf(buf,sizeof buf,"%02u",i+1);
+            ui.text(buf,b.x+24,cy(b)+5,14.4f,selected?lightOrange:smoke,.5f);
+            ui.text(guidePages[i].name,b.x+67,cy(b)+6,18.5f,selected?ice:muted,.07f);
+            if(selected) chevron(b.x+b.w-22,cy(b),7,1,aqua);
+        }
+        std::snprintf(buf,sizeof buf,"%02u    /    %s",n+1,hubTitles[n]);
+        ui.text(buf,left,y+125,14,aqua,1.18f);
+        label(page.title,left,y+172,35,width-230,ice,-.67f,0,1);
+        auto venue=*m.guide==HubTab::school?lessons.front().circuit:m.driver.circuit;
+        circuitMap({right-52,y+149},83,venue);
+        label(circuitTitle(venue),right-115,y+146,15.3f,131,ice,.31f,1);
+        const auto& map=m.maps[unsigned(venue)];
+        std::snprintf(buf,sizeof buf,"%.3f km",map.length/1000);
+        label(buf,right-115,y+167,14.2f,120,smoke,.23f,1);
+        float top=y+208,step=(h-339)/3;
+        for(unsigned i=0;i<3;++i) {
+            auto& s=page.steps[i];
+            float at=top+i*step;
+            ui.rect(left,at,width,1,lineColor);
+            float base=at+.415f*step;
+            ui.circle({left+17,base-5},15,mid);
+            std::snprintf(buf,sizeof buf,"%u",i+1);
+            ui.text(buf,left+17,base+.5f,15.5f,ice,0,.5f);
+            label(s.title,left+52,base+2,22.2f,width-253,ice,-.06f);
+            label(s.line,left+52,base+32,17.4f,width-58,smoke,.1f);
+            ui.rect(right-173,base-25,173,37,control);
+            label(s.shortcut(touch,pad),right-86.5f,base,16.5f,155,aqua,.08f,.5f);
+        }
+        ui.rect(left,top+3*step,width,1,lineColor);
+        pill(A::back,touch?"Volver":pad?"B    Volver":"Esc    Volver");
+        auto b=layout.box(A::visit);
+        float tipX=layout.box(A::back).x+242;
+        ui.text("CONSEJO",tipX,cy(b)-9,13.4f,lightOrange,1.24f);
+        label(page.tip,tipX,cy(b)+17,16.8f,b.x-tipX-24,ice,.09f);
+        ui.gradient(b.x,b.y,b.w,b.h,hot(A::visit)?V4{1,.66f,.29f,1}:lightOrange,active);
+        std::snprintf(buf,sizeof buf,"Abrir %s",*m.guide==HubTab::online?"liga":page.name);
+        label(buf,b.x+24,cy(b)+8,22.6f,b.w-67,deep,-.35f,0,1);
+        chevron(b.x+b.w-27,cy(b),8,1,deep);
+        return ui.count;
+    }
     unsigned paint() {
+        if(m.guide) return handbook();
         // Blend the left column into the stage without a hard vertical edge.
         float edge=x+w*.202f;
         ui.gradient(0,0,edge,fullH,deep,V4{.017f,.026f,.044f,.87f});
         ui.gradient(edge,0,w*.206f,fullH,V4{.017f,.026f,.044f,.87f},clear);
-        if(m.page==Page::drivers) {
+        if(m.page==Page::hub && m.hub.showroom() && !m.testing()) {
+            ui.gradient(0,0,fullW,y+203,deep,clear,true);
+            ui.gradient(0,bottom-225,fullW,fullH-bottom+225,clear,deep,true);
+        } else if(m.page==Page::drivers) {
             ui.rect(0,0,fullW,fullH,V4{.012f,.024f,.043f,.57f});
             ui.gradient(0,0,x+w*.72f,fullH,deep,clear);
         } else if(m.page!=Page::cars) ui.rect(0,0,fullW,fullH,V4{.016f,.027f,.042f,.923f});
         if(!m.editing()) top();
         switch(m.page) {
+            case Page::hub: drawHub(ui,m,layout,touch,pad);break;
             case Page::cars: car();break;
             case Page::drivers: drivers();break;
             case Page::routes: routes();break;
             case Page::format: format();break;
             case Page::settings: settings();break;
+            case Page::peripherals: peripherals();break;
             case Page::awards: awards();break;
             case Page::history: history();break;
             case Page::lap: lap();break;
-            case Page::create: case Page::rename: edit();break;
+            case Page::invitation: invitation();break;
+            case Page::create: case Page::rename: case Page::server: edit();break;
         }
         if(!m.message.empty() || !m.storage) {
             auto warning=m.message.empty()?"Modo invitado. Los tiempos no se guardarán.":m.message.c_str();

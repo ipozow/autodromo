@@ -14,9 +14,10 @@ import xml.etree.ElementTree as xml
 project = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(project / "tools"))
 from grafico import plot
+from fps import measure, distribution, display_summary
 from escalas import TRIAL, audit, quality, trial_check
-from medir import (CLASSIFICATION, CURRENT, GRANDSTANDS, MIRRORS, PASSES, PICKUP, TOURING, WET_PASSES, WHEEL_STATE, export_sheet,
-                   race_report, read, steering_return, timing_sheet, verify_matching, verify_race, verify_trial, wheel_report)
+from medir import (CLASSIFICATION, CPU_PACED, CURRENT, ENDURANCE, PAVED, SERIAL, TIMELINE, PACED, SCHEDULED, SWEPT, GRANDSTANDS, MIRRORS, PASSES, PICKUP, TOURING, WET_PASSES, WHEEL_STATE, export_sheet,
+                   race_report, read, steering_return, stint_report, timing_sheet, verify_matching, verify_race, verify_trial, wheel_report)
 
 
 class Reports(unittest.TestCase):
@@ -134,6 +135,136 @@ class Reports(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cabecera"):
             list(read(self.write_vehicle_sample(CURRENT[:-2])))
 
+    def test_stint_and_climate(self):
+        sample = dict(fuel_l=18, litres_hour=135, wear_fl=.28, kpa_rl=237, clutch=.7,
+                      grime=.15, dynamic_weather=1, water_film=.32, cloud_cover=.82, rain=.9,
+                      mu_fl=1.33, mu_rr=.81, swept_fl=.52, compound=4, range_m=21400, energy_per_lap=3.4, incidents=2)
+        data = list(read(self.write_vehicle_sample(CURRENT, **sample)))
+        self.assertTrue(all(key in data[0] for key in ENDURANCE))
+        for key, value in sample.items():
+            self.assertEqual(data[0][key], value)
+        older = self.write_vehicle_sample(PAVED)
+        self.assertFalse("fuel_l" in next(read(older)))
+        with self.assertRaisesRegex(ValueError, "resistencia"):
+            verify_matching(data, older)
+        for key, value in dict(fuel_l=49, litres_hour=-1, kpa_fr=-4, kpa_rr=777, wear_rr=1.1,
+                               clutch=-.1, yellow=2, local_yellow=1, pit_remaining_s=1,
+                               pit_stops=.5, sporting_penalty_s=3, qualifying_s=-1, race_grid=7,
+                               water_film=2, cloud_cover=-1, dynamic_weather=-1, tumbling=3, mu_fl=6, mu_fr=-1, swept_fr=1.1, swept_rl=-.01,
+                               range_m=-2, incidents=.5, compound=5, pit_compound=5, depleted=-1).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                list(read(self.write_vehicle_sample(CURRENT, **{key: value})))
+        old_strategy = self.write_vehicle_sample(CURRENT[:-len(SWEPT)])
+        self.assertNotIn("swept_fl", next(read(old_strategy)))
+        with self.assertRaisesRegex(ValueError, "agua desplazada"):
+            verify_matching(data, old_strategy)
+        with self.assertRaisesRegex(ValueError, "swept_fl"):
+            verify_matching(data, self.write_vehicle_sample(CURRENT, **dict(sample, swept_fl=.31)))
+        with self.assertRaisesRegex(ValueError, "kpa_rl"):
+            verify_matching(data, self.write_vehicle_sample(CURRENT, **dict(sample, kpa_rl=219)))
+
+    def test_budget_streaks(self):
+        run = distribution([12, 18, 10, 17, 19, 16, 11])
+        self.assertEqual(run["consecutive_over_budget"], 2)
+        self.assertEqual(run["above_budget"], 3)
+        self.assertEqual(run["p999_ms"], 19)
+        with self.assertRaises(ValueError):
+            distribution([10, float("nan"), 11])
+
+    def test_queued_deadline(self):
+        base = dict(wake_ms=.1, ready_ms=10, target_time_s=0, presented_time_s=-1)
+        trace = next(read(self.write_vehicle_sample(SCHEDULED, **base)))
+        breakdown = dict(prepare_ms=.08, record_ms=.09, commit_ms=.03, thread_ms=.19,
+                         encode_cpu_ms=.2, queued_ms=.24)
+        scheduled = next(read(self.write_vehicle_sample(PACED, **base, **breakdown)))
+        self.assertEqual(scheduled["queued_ms"], .24)
+        timed = next(read(self.write_vehicle_sample(CPU_PACED, **base, **breakdown,
+                                                    physics_thread_ms=.04, compound=4, pit_compound=4)))
+        self.assertEqual(timed["physics_thread_ms"], .04)
+        with self.assertRaisesRegex(ValueError, "CPU"):
+            list(read(self.write_vehicle_sample(CPU_PACED, **base, **breakdown, physics_thread_ms=-1)))
+        trace.update(race_phase=2, retired=0, paused=0, gpu_ms=5, output_w=1920, output_h=1080,
+                     internal_w=1920, internal_h=1080)
+        rows = [dict(trace, frame=i+1) for i in range(6)]
+        self.assertTrue(measure(rows, 1, 5, False, True)["passes"])
+        rows[-1]["ready_ms"] = 34
+        result = measure(rows, 1, 5, False, True)
+        self.assertFalse(result["passes"])
+        self.assertEqual(result["late_two_frames"], 1)
+        self.assertEqual(result["slow_frames"][0]["frame"], 6)
+        with self.assertRaises(ValueError):
+            measure(rows, 1, 5, False)
+        for change in (dict(ready_ms=0), dict(wake_ms=11), dict(target_time_s=1), dict(presented_time_s=1)):
+            with self.assertRaisesRegex(ValueError, "ready_ms"):
+                list(read(self.write_vehicle_sample(SCHEDULED, **dict(base, **change))))
+
+    def test_frame_budget(self):
+        data = next(read(self.write_vehicle_sample(SERIAL, serial_ms=8., target_time_s=0, presented_time_s=-1)))
+        self.assertEqual(data["serial_ms"], 8.)
+        for changes in (dict(serial_ms=0), dict(serial_ms=5, target_time_s=1),
+                        dict(serial_ms=5, presented_time_s=0)):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "serial_ms"):
+                list(read(self.write_vehicle_sample(SERIAL, **changes)))
+        base = dict(gpu_ms=6, thermal="NOMINAL", footprint_mib=302, output_w=1920, output_h=1080,
+                    internal_w=1920, internal_h=1080, race_phase=2, paused=0, retired=0)
+        rows = [dict(base, serial_ms=t, target_time_s=0, presented_time_s=-1) for t in (31, 7, 9, 14)]
+        report = measure(rows, 1, 3, False)
+        self.assertNotIn("display_fps", report)
+        self.assertTrue(report["passes"])
+        rows[-1]["serial_ms"] = 16.67
+        self.assertFalse(measure(rows, 1, 3, False)["passes"])
+        timeline = dict(queued_ms=.14, notify_ms=.26, resume_ms=.018, prepare_ms=.08, record_ms=.09,
+                        commit_ms=.03, thread_ms=.19, encode_cpu_ms=.2)
+        trace = next(read(self.write_vehicle_sample(TIMELINE, serial_ms=8., target_time_s=0,
+                                                   presented_time_s=-1, **timeline)))
+        for key, value in timeline.items():
+            self.assertEqual(trace[key], value)
+        for i, row in enumerate(rows):
+            row.update(timeline, frame=i+1, station_m=64, simulation_s=.123, physics_ms=.04)
+        rows[-1]["notify_ms"] = 9.21
+        report = measure(rows, 1, 3, False)
+        self.assertEqual(report["worst_frame"]["frame"], 4)
+        self.assertEqual(report["slow_frames"], [report["worst_frame"]])
+        self.assertEqual(report["peak_delay"]["notify_ms"], 9.21)
+        with self.assertRaises(ValueError):
+            measure(rows, 1, 3, True)
+        screen = [dict(base, target_time_s=1+i*.01, presented_time_s=1.02+i*.01) for i in range(5)]
+        self.assertAlmostEqual(measure(screen, 1, 4, True)["display_fps"], 100.)
+        rolling = [dict(base, target_time_s=1+i*.01, presented_time_s=1.02+i*.01)
+                   for i in range(102)]
+        for row in rolling:
+            row["callback_time_s"] = row["target_time_s"]-.01
+        result = measure(rolling, 1, 101, True)
+        self.assertAlmostEqual(result["slowest_60_intervals_fps"], 100.)
+        self.assertAlmostEqual(result["callback_to_present"]["mean_ms"], 30.)
+        self.assertTrue(result["passes"])
+        rolling[20]["presented_time_s"] = 0
+        rolling[22]["internal_w"] = rolling[23]["internal_w"] = 960
+        sample = measure(rolling, 1, 101, True)
+        self.assertAlmostEqual(sample["slowest_60_intervals_fps"], 60/.61)
+        self.assertEqual(sample["resolution_changes"], 2)
+        self.assertEqual(sample["resolutions"]["960x1080"], 2)
+        self.assertFalse(sample["passes"])
+        summary = display_summary(dict(adaptive=True, system="Mac", frames=101, warmup=1,
+                                       scenes={"front": sample}))
+        self.assertIn("front.svg  ·  Fuera de plazo", summary)
+        self.assertIn("100 visibles · 1 descartados", summary)
+        self.assertIn("máximo terminó en el envío 22", summary)
+        self.assertIn("960x1080 (2)", summary)
+        self.assertIn("98,36 FPS", summary)
+        screen[3]["presented_time_s"] = 0
+        report = measure(screen, 1, 4, True)
+        self.assertFalse(report["passes"])
+        self.assertEqual(report["dropped"], 1)
+        self.assertEqual(report["dropped_frames"], [4])
+        self.assertEqual(report["slow_frames"][0]["frame"], 5)
+        self.assertAlmostEqual(report["slow_frames"][0]["display_interval_ms"], 20)
+        self.assertEqual(report["intervals"]["above_budget"], 1)
+        for row in screen:
+            row["presented_time_s"] = 0
+        with self.assertRaisesRegex(ValueError, "sin presentaciones"):
+            measure(screen, 1, 4, True)
+
     def test_tread_pickup(self):
         rows = list(read(self.write_vehicle_sample(CURRENT)))
         for fields in (CLASSIFICATION, CLASSIFICATION + ["gpu_hz"] + WET_PASSES):
@@ -206,10 +337,34 @@ class Reports(unittest.TestCase):
         self.assertIn("P3/6", report)
         self.assertIn("tiempo oficial 591.000 s", report)
         self.assertIn("3000 triángulos", report)
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            race_report(active, dict(rows[-1], race_grid=5, qualifying_s=187.95, pit_stops=1,
+                                     penalty_s=4.5, sporting_penalty_s=3.5))
+        self.assertIn("Salida P5 · clasificación 187.950 s · paradas 1", stream.getvalue())
+        self.assertIn("Atajos 1 (+1.0 s) · sanción deportiva +3.5 s", stream.getvalue())
+        self.assertIn("tiempo oficial 594.500 s", stream.getvalue())
         for changes in (dict(best_s=460), dict(last_s=0), dict(last_s=593),
                         dict(retired=1, race_crossing_s=0), dict(best_s=-1)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 verify_race(rows[:-1] + [dict(rows[-1], **changes)])
+
+    def test_stint_report(self):
+        base = dict(lap=1, car=1, fuel_l=4.22, battery_fraction=.43, water_film=.45,
+                    compound=2, wear_fl=.12, wear_fr=.13, wear_rl=.05, wear_rr=.08,
+                    last_s=0., pit_service=0, local_yellow=0)
+        active = [base, dict(base, wear_fr=.24, pit_service=1),
+                  dict(base, lap=2, last_s=56.15, compound=3, fuel_l=36., local_yellow=1),
+                  dict(base, lap=2, last_s=57.15, compound=3, fuel_l=35.87)]
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            stint_report(active, dict(last_s=61.95))
+            stint_report([dict(base, car=3), dict(base, car=3, compound=4)], dict(last_s=66.))
+        lines = stream.getvalue().splitlines()
+        self.assertIn("V1 · 57.150 s · Blando · desgaste 24.0% · agua 45.0% · 4.22 l · boxes", lines[1])
+        self.assertIn("V2 · 61.950 s · Lluvia", lines[2])
+        self.assertIn("35.87 l · amarilla local", lines[2])
+        self.assertIn("Blando → Turismo", lines[-1])
+        self.assertIn("43.0%", lines[-1])
+        self.assertNotIn("4.22 l", lines[-1])
 
     def test_race_phases(self):
         base = dict(circuit=2, car=2, race_laps=1, lap=1, difficulty=1, mixed_grid=1,
@@ -332,8 +487,24 @@ class Reports(unittest.TestCase):
         offscreen = labels(self.front)
         self.assertIn("Sin medición de FPS de pantalla", offscreen)
         self.assertNotIn("FPS presentados", offscreen)
+        paced = [dict(r, ready_ms=17 if i == 1 else 8.4, wake_ms=.1) for i, r in enumerate(self.front)]
+        scheduled = labels(paced)
+        self.assertIn(f"1 de {len(paced)} fuera de plazo", scheduled)
+        self.assertIn(f'Envío {int(paced[1]["frame"])} · 17,000 ms', scheduled)
+        self.assertIn("Sin medición de FPS de pantalla", scheduled)
+        self.assertNotIn("FPS presentados", scheduled)
+        with self.assertRaisesRegex(ValueError, "mezcla"):
+            plot(path, paced + self.front)
         panel = list(itertools.islice(read(self.log("panel-auto")), 64))
         self.assertIn("FPS presentados", labels(panel))
+        # A gap that started in warmup must not affect the measured range.
+        trimmed = [dict(r, frame=i+1, presented_time_s=3+i*.01,
+                        display_interval_ms=90 if not i else 10) for i, r in enumerate(panel[:5])]
+        self.assertIn("100,00 FPS presentados", labels(trimmed))
+        trimmed[1]["presented_time_s"] = 0
+        trimmed[2]["display_interval_ms"] = 20
+        self.assertIn("Envío 3 · 20,000 ms", labels(trimmed))
+        self.assertIn("1 sin presentar", labels(trimmed))
         with self.assertRaisesRegex(ValueError, "mezcla"):
             plot(path, self.front + panel)
         with self.assertRaisesRegex(ValueError, "faltan intervalos"):

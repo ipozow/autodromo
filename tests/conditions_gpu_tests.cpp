@@ -51,8 +51,9 @@ int main(int argc,char** argv) {
     CHECK(gpu);
     {
         const auto atlas=Atlas::build();
+        for(auto ch:{176,186,35}) CHECK(atlas.fonts[1][ch].advance>0);
         for(auto& face:atlas.fonts)
-            for(auto c:std::u16string_view(u"ÁÉÍÓÚÜÑ")) CHECK(face[c].advance>0 && face[c].size.y>0);
+            for(auto c:std::u16string_view(u"ÁÉÍÓÚÜÑáéíóúüñabcxyz")) CHECK(face[c].advance>0 && face[c].size.y>0);
     }
     Track track(Circuit::spa,argv[1]);
     stencil(track);
@@ -75,6 +76,73 @@ int main(int argc,char** argv) {
     r.pose=run.car.state();
     r.time=47.2f;
     auto plain=capture("spa-arco");
+    {
+        // Seek past dusk, switch views and restore the original time.
+        // Compare all frame slots, including a light preset change with
+        // no motion and a moving weather clock at constant replay time.
+        auto saved=r;
+        r.width=960; r.height=540;
+        r.session.mode=Discipline::race;
+        r.session.weekend.changing=true;
+        r.race.phase=RacePhase::racing;
+        r.race.participants=1;
+        r.selectedLight=Light::cycle;
+        r.race.weatherTime=12;
+        r.time=12;
+        r.motion=false;
+        auto summer=capture("spa-clouds");
+        auto sun=renderer.readIrradiance();
+        for(int i=0;i<3;++i) {
+            r.race.weatherTime=72;
+            auto clouded=capture(nullptr);
+            CHECK(changed(summer,clouded,32)>50000);
+        }
+        r.race.weatherTime=12;
+        auto check=[&]() {
+            for(int i=0;i<3;++i) {
+                CHECK(changed(summer,capture(nullptr),10)<20);
+                auto sky=renderer.readIrradiance();
+                CHECK(simd_distance(sky.coefficient[0],sun.coefficient[0])<.00001f);
+            }
+        };
+        check();
+        r.selectedLight=Light::night;
+        for(int i=0;i<3;++i) CHECK(changed(summer,capture(i?nullptr:"spa-moon"))>100000);
+        r.selectedLight=Light::cycle;
+        check();
+        // Switch only the sky grid at the same time, internal size and
+        // pose. Restore all three slots and their reflection probes.
+        {
+            auto clear=r;
+            r.time=101; r.race.weatherTime=101;
+            r.camera=Camera::cabin;
+            r.scale=.75f; r.useFX=false;
+            r.adaptive=false;
+            auto detailed=capture(nullptr);
+            auto light=renderer.readIrradiance();
+            r.adaptive=true;
+            for(int i=0;i<3;++i) {
+                auto reduced=capture(nullptr);
+                CHECK(changed(detailed,reduced,30)<r.width*r.height/1000);
+            }
+            r.adaptive=false;
+            for(int i=0;i<3;++i) {
+                CHECK(changed(detailed,capture(nullptr),10)<20);
+                auto restored=renderer.readIrradiance();
+                CHECK(simd_distance(light.coefficient[0],restored.coefficient[0])<.00001f);
+            }
+            r=clear;
+        }
+        r.time=163; r.race.weatherTime=163;
+        for(auto camera:{Camera::front,Camera::cabin,Camera::nose}) {
+            r.camera=camera;
+            CHECK(changed(summer,capture(nullptr))>100000);
+        }
+        r.camera=saved.camera;
+        r.time=12; r.race.weatherTime=12;
+        check();
+        r=saved;
+    }
     {
         // A full-width diffuser and six small projectors can saturate
         // together if the high end of the tone curve clips. Exclude the
@@ -213,6 +281,36 @@ int main(int argc,char** argv) {
         }
         r=live;
     }
+    {
+        auto live=r;
+        r.camera=Camera::nose;
+        r.motion=r.bloom=false;
+        r.session={Discipline::race,1,1,true,Weather::storm};
+        r.race.phase=RacePhase::countdown;
+        r.race.seconds=-.4;
+        r.race.participants=1;
+        r.selectedLight=Light::night;
+        Vehicle grid(track,r.car);
+        grid.reset(-37);
+        r.pose=grid.state();
+        auto wait=capture("spa-wet-hold");
+        r.race.phase=RacePhase::racing;
+        r.race.seconds=0;
+        auto go=capture("spa-wet-launch");
+        // The image of the traffic lights changes colour with the lamps.
+        // Sample below the horizon and above the bonnet. Bloom is disabled.
+        unsigned red=0,green=0;
+        for(unsigned y=r.height*52/100;y<r.height*82/100;++y) {
+            for(unsigned x=r.width/3;x<r.width*2/3;++x) {
+                auto i=(x+y*r.width)*4;
+                red+=int(wait[i+2])-int(go[i+2])>22;
+                green+=int(go[i+1])-int(wait[i+1])>22;
+            }
+        }
+        std::printf("Wet starting gantry red %u green %u\n",red,green);
+        CHECK(red>12 && green>12);
+        r=live;
+    }
     r.camera=Camera::cabin;
     {
         // Isolate the physical instruments. The steering, scene, auxiliary
@@ -331,9 +429,18 @@ int main(int argc,char** argv) {
         r.race.spray=history;
         CHECK(changed(caught,capture(nullptr),18)<20);
         r.camera=Camera::chase;
-        auto outside=capture(nullptr);
+        auto outside=capture("spa-swept");
         r.race.spray={};
         CHECK(changed(outside,capture(nullptr),18)<20);
+        auto swept=r.race.waterLine;
+        CHECK(swept);
+        r.race.waterLine.reset();
+        auto full=capture("spa-unswept");
+        auto drained=changed(outside,full,12);
+        std::printf("Standing water | %u pixels changed after the field\n",drained);
+        CHECK(drained>400 && drained<outside.size()/24);
+        r.race.waterLine=swept;
+        CHECK(changed(outside,capture(nullptr),12)<20);
         r=saved;
     }
     r.session.weather=Weather::dry;
@@ -423,8 +530,13 @@ int main(int argc,char** argv) {
     auto residue=changed(fragments,capture("impact-bare"),22);
     std::printf("Contact at +166 ms | %u changed pixels\n",residue);
     CHECK(residue>300);
-    for(int i=0;i<FixedClock::hz*2;++i) crash.step({});
+    // This Filo impact trips the chassis. Give the rigid-body solver
+    // the full roll and settle interval, keeping the short coast test
+    // for ordinary wrecks.
+    bool airborne=crash.car.state().tumble.active;
+    for(int i=0;i<FixedClock::hz*(airborne?5:2);++i) crash.step({});
     CHECK(crash.retired());
+    if(airborne) CHECK(crash.car.state().tumble.inverted && crash.car.state().groundSpeed()<.5f);
     r.pose=crash.car.state();
     r.time=float(crash.ticks)/FixedClock::hz;
     r.camera=Camera::quarter;

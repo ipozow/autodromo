@@ -10,8 +10,8 @@ struct SeatingBlock {
     U32 first{},count{};
 };
 
-// A single seated figure is instanced for an entire block. Nearby spectators
-// have separate limbs and headwear. Farther away the head and torso remain.
+// A single articulated rig is instanced per seating block. Distant rigs keep
+// the stance and head tracking, omitting smaller accessories and gestures.
 struct Audience {
     std::vector<Spectator> seats;
     std::vector<SeatingBlock> blocks;

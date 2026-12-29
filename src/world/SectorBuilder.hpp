@@ -22,6 +22,19 @@ inline void unify(Batch& a,Batch& b) {
 struct SectorBuilder : Builder {
     std::vector<Batch> batches;
     Audience audience;
+    std::vector<TrackLamp> lights;
+    void fixture(V3 p,V3 axis,V3 energy,float range,float width,float outer=.29f) {
+        lights.push_back({vec4(p,square(range)),vec4(simd_normalize(axis),outer),vec4(energy,width)});
+    }
+    // Split a bank of LEDs into glass panels and a dark mullion. Keep
+    // the radiometric centre on the underside of the support arm.
+    void projector(V3 p,V3 inward,V3 along,bool warm=false) {
+        auto trim=warm?0xFFDCB2u:0xD8EBFFu;
+        for(float side:{-1.f,1.f})
+            orientedBox(p+along*(.189f*side),inward*.525f,up*.037f,along*.164f,{Floodlight,trim});
+        fixture(p-up*.046f,1.13f*inward-up,
+                (warm?V3{1,.69f,.39f}:V3{.83f,.927f,1})*34.f,37.f,1.18f,.21f);
+    }
     U32 first=0, vertexStart=0;
     // One panel spans four stations, with an intermediate support.
     // Keep the local origin next to the seam even at the end of the lap.
@@ -79,6 +92,7 @@ struct SectorBuilder : Builder {
             // Include maximum wind displacement from vertexPoint in Race.metal.
             auto mat=mesh.vertices[i].tag;
             if(mat==Flag) margin=.36f;
+            if(mat==PitCrew) margin=std::max(margin,.10f);
             if(mat==Bough) margin=std::max(margin,.07f);
             lo=simd_min(lo,p); hi=simd_max(hi,p);
         }
@@ -92,6 +106,9 @@ class Ground;
 U32 standTint(const Tree&);
 V3 branchSpan(V3 width,V3 root,V3 tip,V3 sight);
 void crown(Builder&,Tree,bool,const Ground* field=nullptr);
+void marshalPosts(SectorBuilder&,const Track&);
+void waterfront(SectorBuilder&);
+void teamBay(SectorBuilder&,V3 threshold,V3 outward,float width,float lintel,unsigned index);
 Scenery spa(const Track&,const std::filesystem::path& assets);
 Scenery bathurst(const Track&,const std::filesystem::path& assets);
 }

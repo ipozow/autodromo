@@ -59,7 +59,7 @@ inline float brakeSound(BrakeVoice& channel,const Pose& pose,Car model,int i,flo
     return force;
 }
 
-inline Sound driveSound(const Pose& pose,bool cabin,bool silent,Car model=Car::bruma,Weather weather=Weather::dry) {
+inline Sound driveSound(const Pose& pose,bool cabin,bool silent,Car model=Car::bruma,Weather weather=Weather::dry,float film=-1) {
     float speed=pose.groundSpeed();
     bool stopped=pose.damage.wrecked();
     Sound sound{stopped?0.f:pose.rpm,stopped?0.f:pose.throttle,std::copysign(speed,pose.speed),
@@ -67,7 +67,7 @@ inline Sound driveSound(const Pose& pose,bool cabin,bool silent,Car model=Car::b
     sound.car=model;
     sound.gear=pose.gear;
     float padForce=0;
-    sound.wet=wetness(weather);
+    sound.wet=film<0?wetness(weather):film;
     sound.powerKW=stopped?0.f:pose.powerKW;
     sound.driveDamage=pose.damage.drive;
     sound.windPan=std::clamp(.023f*pose.lateral+.075f*pose.yawRate,-.36f,.36f);
@@ -91,7 +91,7 @@ inline Sound driveSound(const Pose& pose,bool cabin,bool silent,Car model=Car::b
         if(load>0) padForce+=brakeSound(channel.brakes,pose,model,i,travel.x);
         if(tire.surface==Surface::kerb) channel.kerb+=load;
         if(paved) {
-            channel.spray+=load*sound.wet;
+            channel.spray+=load*sound.wet*roadFilm::ejected(tire.swept);
             // Loose grains leave a rotating, loaded tread on its return
             // to pavement. A locked wheel or a stopped car keeps them.
             if(tire.pickup>0 && load>0) {
@@ -105,7 +105,7 @@ inline Sound driveSound(const Pose& pose,bool cabin,bool silent,Car model=Car::b
             if(wetRoad && load>0) {
                 auto arm=Vehicle::wheelOffset(i);
                 auto patch=pose.position+arm.y*forward+arm.x*rightOf(forward);
-                channel.film+=load*ponding(patch,sound.wet);
+                channel.film+=load*ponding(patch,sound.wet)*roadFilm::standing(tire.swept);
             }
         } else loose+=load*tire.slip;
         // Radius loss grows after the puncture. The stronger loaded contact
@@ -214,18 +214,38 @@ inline void roadsideSound(Sound& mix,const Request& view,const Track& track) {
 }
 
 inline Sound driveSound(const Request& view,const Track* track=nullptr) {
-    bool stopped=view.race.pending() || (view.paused && (!view.clip.turn || view.clip.still));
-    if(view.camera!=Camera::trackside) {
-        bool cabin=view.camera==Camera::cabin;
-        auto mix=driveSound(view.pose,cabin,stopped || view.muted,view.car,view.session.weather);
+    bool stopped=view.lesson.frozen() || view.race.pending() || (view.paused && (!view.clip.turn || view.clip.still));
+    if(view.podium()) {
+        Sound celebration;
+        celebration.car=view.car;
+        celebration.ignition=celebration.rpm=0;
+        celebration.gain=view.muted?0:.68f;
+        celebration.ceremony=view.ceremony;
+        return celebration;
+    }
+    if(view.service()) {
+        const auto& stop=view.race.entries[0];
+        auto mix=driveSound(view.pose,false,stopped || view.muted,view.car,Weather::dry);
         mix.brakeTime=view.time;
-        mix.reverseView=view.camera==Camera::front;
+        mix.serviceTime=float(stop.serviceTotal-stop.serviceLeft);
+        mix.serviceDuration=float(stop.serviceTotal);
+        mix.ignition=0;
+        return mix;
+    }
+    if(view.camera!=Camera::trackside) {
+        bool cabin=view.activeCamera()==Camera::cabin;
+        auto mix=driveSound(view.pose,cabin,stopped || view.muted,view.car,view.session.weather,view.climate().film);
+        mix.brakeTime=view.time;
+        mix.reverseView=view.activeCamera()==Camera::front;
         // Preserve which light was on across a silent pause.
         mix.startCue=view.race.startSignal();
         if(mix.gain<=0 || view.showroom()) return mix;
+        if(view.teamRadio && !view.tv.active && !view.clip.turn && !view.photo.active &&
+           view.radio.call!=Call::none && view.radio.age<.20f) mix.radio=view.radio;
         if(track) roadsideSound(mix,view,*track);
+        if(view.session.changing()) mix.precipitation=view.climate().rain;
         if(cabin && mix.wet>0) {
-            mix.wiper=wiperPhase(view.session.weather,view.time);
+            if(view.climate().wipers()!=Weather::dry) mix.wiper=view.climate().phase(view.time);
             auto spray=incidentSpray(view);
             mix.windshield={spray.x,spray.y};
         }
@@ -239,6 +259,7 @@ inline Sound driveSound(const Request& view,const Track* track=nullptr) {
         auto right=xz(rightOf(direction(view.pose.heading)))*(view.camera==Camera::front?-1.f:1.f);
         static_assert(trafficVoices==rivals);
         for(unsigned i=0;i<rivals;++i) {
+            if(!view.race.onTrack(i+1)) continue;
             auto& rival=view.race.opponents[i];
             auto& entry=view.race.entries[i+1];
             if(entry.retired || rival.damage.wrecked()) continue;
@@ -264,12 +285,13 @@ inline Sound driveSound(const Request& view,const Track* track=nullptr) {
         }
         return mix;
     }
-    // Only the recorded player produces sound. Keep the microphone fixed on
-    // the track as the optical axis and zoom follow the two cars.
+    // Monitor the subject through the trackside microphone during a replay.
     const auto& heard=view.clip.sound;
-    auto sound=driveSound(heard.emitted,false,stopped || view.muted || heard.seconds<0,view.car,view.session.weather);
+    auto model=view.tv.subject?view.race.entries[view.tv.subject].model:view.car;
+    auto sound=driveSound(heard.emitted,false,stopped || view.muted || heard.seconds<0,model,view.session.weather,view.climate().film);
+    if(view.session.changing()) sound.precipitation=view.climate().rain;
     sound.brakeTime=float(heard.seconds);
-    sound.rate=heard.rate;
+    sound.rate=heard.rate*(view.tv.active?view.tv.speed:1.f);
     sound.trackside=1;
     sound.left=std::sqrt(1-.81f*heard.pan);
     sound.right=std::sqrt(1+.81f*heard.pan);

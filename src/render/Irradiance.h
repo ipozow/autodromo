@@ -17,7 +17,7 @@ struct Irradiance {
     // w stores three RGB triplets (windscreen, left door, right door).
     Float4 coefficient[ProbeTerms];
 };
-static_assert(ProbeTerms==3*3);
+static_assert(ProbeTerms==3*3,"Nine spherical harmonic coefficients required");
 // View-independent incoming directions expressed in chassis space.
 // A positive cosine to the eighth weights the visible part of each
 // opening. The convolution divides by its integrated solid angle.

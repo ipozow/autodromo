@@ -1,28 +1,33 @@
 # Roadmap
 
-The [0.6 Mac build](README.md) includes a four-car field, weather, driver aids, local rewards and visible crash damage. The following milestones are proposals. Each needs a reproducible test and a comparison with the current path before adoption.
+The [0.7 Mac build](README.md) has a local championship ladder, an economy, a driving school, car setup, live duels and a self-hosted league. The following items are work to validate or extend that build. Each needs a reproducible test, a comparison with the shipping path and a clear fallback.
 
-## 1. Validate the driving model
+## 1. Keep a 60 Hz frame budget
 
-Compare acceleration, stopping distance, steady-state cornering, countersteer and steering step response with measured reference data. Evaluate Jolt for 3D contacts and compare suspension queries, contact stability, energy drift and p99 cost with the existing model. Keep a single owner for tire forces. Calibrate the [temperature and water models](docs/dynamics.md) against known tires. Investigate wear, fuel, cell temperature, suspension failure and energy absorption in 3D crashes.
+Measure each stage from input sampling to presentation on a display. Count frames that miss 16.67 ms and consecutive late frames, including the first moments after a camera cut, the finish and a return from the garage. Use the [six driving scenes](docs/performance.md) with a controller. Publish settings, raw records, thermal state and the exact build. Keep instrumented shader checks separate from timing runs.
 
-## 2. Stabilize the image in motion
+| Target Mac | Output pixels | Display goal |
+| --- | --- | --- |
+| M1 | 1920 × 1080 | 60 FPS |
+| M1 Pro, 16-inch MacBook Pro | 3456 × 2234 | 60 FPS |
+| M4 | 1920 × 1080 | 60 FPS |
+| M4 Pro | 2560 × 1440 | 60 FPS |
+| M4 Max | 3840 × 2160 | 60 FPS |
 
-Compare temporal reconstruction, disocclusion handling, automatic resolution, occlusion rejection and mesh shading against indexed rendering. Record GPU pass costs, memory, temporal error, thin features, ghost visibility, HUD clarity and end-to-end latency. Keep a measured fallback for unsupported hardware.
+These are targets. Earlier measurements apply to the specific builds, modes and devices indicated in the [records](docs/performance.md). Require per-device foreground testing before claiming a sustained minimum.
 
-## 3. Evaluate light transport and weather
+## 2. Extend the driving reference
 
-Build reference images with path tracing. Compare indirect illumination and hardware ray-traced reflections with the existing probes. Evaluate output HDR, volumetric lighting, moving sunlight, transitions between weather presets and surface drainage. Test MetalFX temporal scaling, denoising and interpolation independently on devices that report each capability.
+Repeat the [steering comparison](docs/telemetry-reference.md) with a matching wheelbase, mass, tyre and centre of gravity. Keep manoeuvres out of the tuning set to measure prediction error. Add measured combined slip, fuel use, brake fade, tyre pressure and long-run wear. Check angular momentum, body deformation and energy loss in oblique collisions and multi-car pile-ups. Test the wheel calibration and force sign on named wheel, pedal and shifter models.
 
-## 4. Validate by device
+## 3. Improve motion, light and weather
 
-| Target Mac | Output pixels | Intended quality | Display goal |
-| --- | --- | --- | --- |
-| M1 | 1920 × 1080 | To be defined | 60 FPS |
-| M1 Pro, 16-inch MacBook Pro | 3456 × 2234 | High | 60 FPS |
-| M4 Pro | 2560 × 1440 | Ultra | 60 FPS |
-| M4 Max | 3840 × 2160 | Ultra | 60 FPS |
+Capture identical drives in different lighting with wet glass, spray, spectators and thin fences. Compare temporal reconstruction, disocclusion handling and native sampling on changing internal sizes. Check luminance stability, ghost visibility and the readability of braking markers at speed. Compare probes and near shadows against offline lighting references. Measure mist, standing water and drainage against repeat passes over a wet road. Keep the frame budget visible in every comparison.
 
-These are engineering targets. Quality presets remain to be specified. Repeat foreground runs with an external controller on each machine, log dropped frames, thermals and latency, and publish the settings and raw records. [Earlier M1 Pro measurements](docs/performance.md) are specific to those builds.
+## 4. Grow the race programme
 
-Credits and reputation track local results. The current build has no shop, paid upgrades, multiplayer, organized championships or vehicle customization.
+Measure progression with first-time players in addition to the [simulated season](docs/testing.md). Review licence thresholds, earnings, pit advice and difficulty by car and circuit. Test new events against the original save migrations. Build additional cars and venues to the same cockpit, collision, reference lap, scenery, replay and performance standards.
+
+## 5. Qualify online play for a wider audience
+
+Run the [league](docs/league.md) across independent networks. Test latency, reconnection, data retention and operator recovery under load. Verify race adjudication, ghost compatibility and sportsmanship with human drivers. Larger grids, a managed public competition service, moderation and cross-region operation need separate testing and operational ownership.

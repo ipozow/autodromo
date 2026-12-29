@@ -9,6 +9,16 @@ int main() {
         auto features = autodromo::queryDevice(gpu.get());
         features.print();
         if (!features.ready()) return 2;
+#ifdef AUTODROMO_METAL3
+        auto queue = NS::TransferPtr(gpu->newCommandQueue());
+        auto done = NS::TransferPtr(gpu->newSharedEvent());
+        if (!queue || !done) return 3;
+        auto* command=queue->commandBuffer();
+        command->encodeSignalEvent(done.get(),1);
+        command->commit();
+        if (!done->waitUntilSignaledValue(1, 5000)) return 4;
+        std::puts("Metal 3 queue and shared event OK");
+#else
         auto queue = NS::TransferPtr(gpu->newMTL4CommandQueue());
         auto allocator = NS::TransferPtr(gpu->newCommandAllocator());
         auto command = NS::TransferPtr(gpu->newCommandBuffer());
@@ -21,6 +31,7 @@ int main() {
         queue->signalEvent(done.get(), 1);
         if (!done->waitUntilSignaledValue(1, 5000)) return 4;
         std::puts("Metal 4 queue and shared event OK");
+#endif
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

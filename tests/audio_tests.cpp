@@ -1,5 +1,6 @@
 #include "audio/Synth.hpp"
 #include "app/DriveSound.hpp"
+#include "app/PitRadio.hpp"
 #include "sim/LapRun.hpp"
 #include "Check.hpp"
 #include <array>
@@ -41,6 +42,126 @@ double energy(const Channel& channel,unsigned from=rateHz/2,unsigned to=rateHz) 
 double tonePower(const Channel& channel,double hz) {
     auto level=projection(channel.data(),hz);
     return 4*level*level/(rateHz*energy(channel));
+}
+
+void receiver() {
+    PitRadio radio;
+    Request r;
+    r.session.mode=Discipline::race;
+    r.session.weekend.strategy=true;
+    r.time=8.f;
+    r.pose.speed=23.f;
+    r.race.seconds=5;
+    r.race.phase=RacePhase::racing;
+    r.race.participants=3;
+    r.race.laps=3;
+    auto sample=[&](float dt) {
+        r.time+=dt;
+        r.radio=radio.update(r);
+        return r.radio.call;
+    };
+    auto& a=r.race.opponents[0];
+    auto& b=r.race.opponents[1];
+    a.position=rightOf(direction(r.pose.heading))*-2.1f;
+    a.height=5;
+    CHECK(sample(.01f)==Call::none && sample(.2f)==Call::none);
+    a.height=0;
+    CHECK(sample(.01f)==Call::none && sample(.05f)==Call::none);
+    CHECK(sample(.03f)==Call::left);
+    auto signal=driveSound(r);
+    auto serial=signal.radio.serial;
+    CHECK(serial && signal.radio.pan()==-1);
+    CHECK(sample(.025f)==Call::left && r.radio.serial==serial);
+    a.height=3;
+    CHECK(sample(.08f)==Call::left && sample(.33f)==Call::left);
+    a.height=0;
+    CHECK(sample(.035f)==Call::left && r.radio.serial==serial);
+    b.position=-a.position;
+    CHECK(sample(.1f)==Call::left && sample(.1f)==Call::between);
+    a.height=4;
+    CHECK(sample(.01f)==Call::between && sample(.49f)==Call::right);
+    b.height=4;
+    CHECK(sample(.01f)==Call::right && sample(.51f)==Call::clear);
+    CHECK(sample(.3f)==Call::clear && !driveSound(r).radio.serial);
+    r.race.localYellow=true;
+    CHECK(sample(.01f)==Call::caution);
+    r.race.localYellow=false;
+    CHECK(sample(.01f)==Call::green);
+    r.paused=true;
+    CHECK(sample(0)==Call::none && !driveSound(r).radio.serial);
+    r.paused=false;
+    CHECK(sample(.01f)==Call::none);
+    r.race.entries[0].callPit=true;
+    r.race.seconds=25;
+    for(int i=0;i<4;++i) sample(.6f);
+    CHECK(r.radio.call==Call::box);
+    r.race.entries[0].pitPhase=PitPhase::lane;
+    CHECK(sample(.05f)==Call::none);
+    r.race.entries[0].pitPhase=PitPhase::track;
+    r.race.entries[0].callPit=false;
+    CHECK(sample(.01f)==Call::release);
+    r.time=0;
+    r.race.range={30,1,100,200};
+    CHECK(sample(.01f)==Call::save);
+    r.race.range={350,1,100,400};
+    r.time=0;
+    CHECK(sample(0)==Call::energy);
+    r.race.range={};
+    r.pose.damage.tires[1]=.81f;
+    radio.reset();
+    CHECK(sample(.03f)==Call::flat);
+    r.pose.damage={};
+    r.pose.wheels[3].wear=.78f;
+    radio.reset();
+    CHECK(sample(.03f)==Call::wear);
+    r.teamRadio=false;
+    CHECK(sample(.03f)==Call::none);
+    r.teamRadio=true;
+    r.race={};
+    r.trial.phase=TrialPhase::timed;
+    r.trial.brakeTurn=2;
+    r.trial.lap=3;
+    r.trial.brakeIn=20.f;
+    r.trial.mode=GhostMode::best;
+    CHECK(sample(.1f)==Call::none);
+    r.trial.brakeIn=7;
+    r.pose.brake=.45f;
+    CHECK(sample(.1f)==Call::none);
+    r.pose.brake=0;
+    CHECK(sample(.1f)==Call::brake && r.radio.serial>serial && !r.radio.visible());
+    auto prev=r.radio.serial;
+    CHECK(sample(.03f)==Call::brake && r.radio.serial==prev);
+    r.tv.active=true;
+    CHECK(!driveSound(r).radio.serial && sample(.1f)==Call::none);
+    r.tv.active=false;
+    CHECK(sample(.1f)==Call::none);
+    ++r.trial.lap;
+    CHECK(sample(.03f)==Call::brake && r.radio.serial!=prev);
+
+    // Compare against an identical engine over irregular callback lengths.
+    // Repeating a mailbox value must neither retrigger nor consume RNG.
+    for(auto call:{Call::left,Call::right,Call::between,Call::brake,Call::wear,Call::clear,Call::penalty}) {
+        Synth plain,receiver;
+        std::array<float,737> l{},rr{},plainL{},plainR{};
+        double le=0,re=0;
+        Sound clean=signal;
+        clean.radio={};
+        signal.radio.call=call;
+        for(unsigned at=0;at<rateHz;at+=l.size()) {
+            plain.render(plainL.data(),plainR.data(),l.size(),clean);
+            receiver.render(l.data(),rr.data(),l.size(),signal);
+            for(size_t i=0;i<l.size();++i) {
+                CHECK(std::isfinite(l[i]) && std::isfinite(rr[i]));
+                if(at+i>rateHz*.32) CHECK(l[i]==plainL[i] && rr[i]==plainR[i]);
+                le+=square(l[i]-plainL[i]);
+                re+=square(rr[i]-plainR[i]);
+            }
+        }
+        CHECK(le+re>2);
+        if(call==Call::left) CHECK(le>re*16);
+        if(call==Call::right) CHECK(re>le*16);
+        if(!signal.radio.pan()) CHECK(std::abs(le-re)<.20f*(le+re));
+    }
 }
 
 void coherentControls() {
@@ -270,6 +391,11 @@ void surfaceAndDamage() {
     }
     auto wet=driveSound(req);
     CHECK(wet.wet==1 && wet.tires[0].spray>.99f && wet.tires[1].spray>.99f);
+    req.pose.wheels[0].swept=req.pose.wheels[2].swept=.74f;
+    auto line=driveSound(req);
+    CHECK(line.tires[0].spray<wet.tires[0].spray*.63f && line.tires[0].film<=wet.tires[0].film*.35f);
+    CHECK(line.tires[1].spray==wet.tires[1].spray && line.tires[1].film==wet.tires[1].film);
+    req.pose.wheels[0].swept=req.pose.wheels[2].swept=0;
     req.session.weather=Weather::dry;
     auto intact=driveSound(req);
     req.pose.damage.tires[0]=.9f;
@@ -1505,7 +1631,69 @@ void roadSound() {
     }
 }
 }
+void pitSound() {
+    Request req;
+    req.race.phase=RacePhase::racing;
+    auto& entry=req.race.entries[0];
+    entry.inPit=true;
+    entry.serviceTotal=12;
+    entry.serviceLeft=10.4;
+    auto active=driveSound(req);
+    CHECK(active.serviceTime>1.59f && active.serviceDuration==12 && !active.ignition);
+    Recording clip,quiet;
+    Synth activeSynth,idleSynth;
+    constexpr unsigned samples=rateHz/60;
+    for(unsigned j=0;j<60;++j) {
+        auto signal=active;
+        signal.serviceTime+=float(j)/60.f;
+        signal.brakeTime=signal.serviceTime;
+        activeSynth.render(clip.left.data()+j*samples,clip.right.data()+j*samples,samples,signal);
+        signal.serviceTime=-1;
+        idleSynth.render(quiet.left.data()+j*samples,quiet.right.data()+j*samples,samples,signal);
+    }
+    CHECK(energy(clip.left)>energy(quiet.left)*1.15);
+    double side=0;
+    for(unsigned i=0;i<rateHz;++i) {
+        CHECK(std::isfinite(clip.left[i]) && std::isfinite(clip.right[i]));
+        side+=square(clip.left[i]-clip.right[i]);
+    }
+    CHECK(side>1);
+    req.paused=true;
+    CHECK(!driveSound(req).gain);
+}
+void ceremonySound() {
+    Request shot;
+    shot.paused=true;
+    shot.ceremony=.1f;
+    CHECK(!driveSound(shot).ignition && driveSound(shot).gain>0);
+    Recording quiet,cheers;
+    Synth track;
+    constexpr unsigned block=rateHz/60;
+    for(unsigned j=0;j<120;++j) {
+        shot.ceremony=(j<60?.15f:3.18f)+(j%60)/60.f;
+        auto sound=driveSound(shot);
+        auto& r=j<60?quiet:cheers;
+        track.render(r.left.data()+(j%60)*block,r.right.data()+(j%60)*block,block,sound);
+    }
+    CHECK(energy(quiet.left)>1 && energy(cheers.left)>2*energy(quiet.left));
+    double stereo=0;
+    for(unsigned i=0;i<rateHz;++i) {
+        CHECK(std::isfinite(cheers.left[i]) && std::abs(cheers.left[i])<.69f);
+        CHECK(std::isfinite(cheers.right[i]) && std::abs(cheers.right[i])<.69f);
+        stereo+=square(cheers.left[i]-cheers.right[i]);
+    }
+    CHECK(stereo>1);
+    shot.muted=true;
+    CHECK(!driveSound(shot).gain);
+    quiet.render(track,driveSound(shot));
+    CHECK(!energy(quiet.left) && !energy(quiet.right));
+    shot.muted=false;shot.ceremony=0;
+    CHECK(!driveSound(shot).gain && driveSound(shot).ceremony<0);
+}
 int main(int argc,char** argv) {
+    receiver();
+    ceremonySound();
+    pitSound();
     coherentControls();
     powertrains();
     surfaceAndDamage();

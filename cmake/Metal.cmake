@@ -1,0 +1,27 @@
+find_program(XCRUN xcrun REQUIRED)
+# Xcode 26 can mount Metal as a separate component on Sequoia while
+# its xcrun shim still reports a missing toolchain. Prefer the SDK's
+# normal lookup, with an explicit override for offline build hosts.
+set(AUTODROMO_METAL_BIN "" CACHE PATH "Metal.xctoolchain/usr/bin directory")
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(METAL_SDK iphoneos)
+else()
+  set(METAL_SDK macosx)
+endif()
+set(MSL_COMPILER "${XCRUN}" --sdk ${METAL_SDK} metal)
+set(MSL_LINKER "${XCRUN}" --sdk ${METAL_SDK} metallib)
+if(NOT AUTODROMO_METAL_BIN)
+  execute_process(COMMAND ${MSL_COMPILER} --version RESULT_VARIABLE metal_status
+                  OUTPUT_QUIET ERROR_QUIET TIMEOUT 12)
+  if(NOT metal_status EQUAL 0)
+    file(GLOB mounted "/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-*/Metal.xctoolchain/usr/bin")
+    list(LENGTH mounted count)
+    if(count EQUAL 1)
+      set(AUTODROMO_METAL_BIN "${mounted}")
+    endif()
+  endif()
+endif()
+if(AUTODROMO_METAL_BIN)
+  set(MSL_COMPILER "${AUTODROMO_METAL_BIN}/metal")
+  set(MSL_LINKER "${AUTODROMO_METAL_BIN}/metallib")
+endif()

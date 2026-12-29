@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #include "Gamepad.hpp"
+#include "RacingWheel.hpp"
 #include "SessionCheck.hpp"
 #include "Pacing.hpp"
 #import <QuartzCore/CAMetalLayer.h>
@@ -29,6 +30,12 @@ std::optional<Key> keyFor(unsigned code) {
         case 4:return Key::hud;
         case 17:return Key::details;
         case 46:return Key::mute;
+        case 33:return Key::downshift;
+        case 30:return Key::upshift;
+        case 12:return Key::clutch;
+        case 6:return Key::pit;
+        case 16:return Key::career;
+        case 29:return Key::adaptive;
         case 18:return Key::low;
         case 19:return Key::medium;
         case 20:return Key::high;
@@ -57,6 +64,10 @@ void menu() {
     [appMenu addItemWithTitle:@"Ocultar Autódromo" action:@selector(hide:) keyEquivalent:@"h"];
     [appMenu addItemWithTitle:@"Salir de Autódromo" action:@selector(terminate:) keyEquivalent:@"q"];
     appItem.submenu=appMenu;
+    auto editItem=[bar addItemWithTitle:@"" action:nil keyEquivalent:@""];
+    NSMenu* editMenu=[[NSMenu alloc] initWithTitle:@"Edición"];
+    [editMenu addItemWithTitle:@"Pegar" action:@selector(paste:) keyEquivalent:@"v"];
+    editItem.submenu=editMenu;
     auto viewItem=[bar addItemWithTitle:@"Visualización" action:nil keyEquivalent:@""];
     NSMenu* viewMenu=[[NSMenu alloc] initWithTitle:@"Visualización"];
     auto full=[viewMenu addItemWithTitle:@"Pantalla completa" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
@@ -99,7 +110,7 @@ void menu() {
     return NSMakePoint(location.x/std::max(1.,self.bounds.size.width),1.-location.y/std::max(1.,self.bounds.size.height));
 }
 - (void)mouseDown:(NSEvent*)event {
-    if(!self.drive || !self.drive->paused()) return;
+    if(!self.drive || (!self.drive->paused() && !self.drive->view().duel.dialog())) return;
     auto p=[self gamePoint:event];
     self.drive->press(float(p.x),float(p.y));
     self.displayLink.paused=NO;
@@ -117,6 +128,19 @@ void menu() {
 - (void)mouseUp:(NSEvent*)event {
     (void)event;
     if(self.drive) self.drive->release();
+}
+- (void)paste:(id)sender {
+    (void)sender;
+    auto* game=self.drive;
+    if(!game || !game->garage() || !game->garage()->editing()) return;
+    NSString* value=[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    if(!value) return;
+    auto text=[value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString* raw=text.precomposedStringWithCanonicalMapping;
+    if(raw.length && raw.UTF8String) {
+        game->type(std::string_view(raw.UTF8String,[raw lengthOfBytesUsingEncoding:NSUTF8StringEncoding]));
+        self.displayLink.paused=NO;
+    }
 }
 - (void)keyDown:(NSEvent*)event {
     if(event.modifierFlags & NSEventModifierFlagCommand) { [super keyDown:event]; return; }
@@ -306,11 +330,18 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         case 38: click(A::weather,0);break;
         case 39: click(A::aid,2);break;
         case 40: check(m && m->session.weather==Weather::dry && m->session.aids.mask()==11);click(A::done);break;
-        case 41: click(A::resume);break;
-        case 42:
+        case 41: click(A::handbook);break;
+        case 42: check(m && m->guide==HubTab::school);click(A::chapter,unsigned(HubTab::workshop));break;
+        case 43: check(m && m->guide==HubTab::workshop);click(A::visit);break;
+        case 44: check(m && !m->guide && m->page==P::hub && m->hub.tab==HubTab::workshop);
+                 tap(4,@"h");break;
+        case 45: check(m && m->guide==HubTab::workshop);click(A::back);break;
+        case 46: check(m && m->page==P::hub && !m->guide);click(A::home);break;
+        case 47: check(m && m->canResume);click(A::resume);break;
+        case 48:
             check(!m && !game.paused() && game.view().race.active() && game.view().car==Car::arco &&
                   game.view().session.weather==Weather::storm && game.view().session.aids.mask()==15);
-            std::puts("AppKit | garage / UTF-8 / drivers / history / Spa / Arco E / storm / aids / inspection / awards / resume | PASS");
+            std::puts("AppKit | garage / UTF-8 / drivers / history / Spa / Arco E / storm / aids / inspection / awards / handbook / resume | PASS");
             return true;
     }
     return false;
@@ -333,6 +364,7 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
     dispatch_queue_t keyQueue;
     SessionCheck sessionCheck;
     Pacing pacing;
+    RacingWheel wheel;
 }
 @property(nonatomic) int result;
 - (instancetype)initWithOptions:(const Options&)options;
@@ -419,18 +451,29 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         config.follow=!submitted;
     }
     drive=std::make_unique<Drive>(device.get(),config);
+    // Renderer sample IDs restart at one on a track change. Never wait
+    // for the new session to reach the previous race's last frame ID.
+    pacing={};
+    if(link && !settings.latency) link.preferredFrameLatency=float(defaultLatency(drive->view()));
     view.drive=drive.get();
     [self bindKeyboard];
 }
 - (instancetype)initWithOptions:(const Options&)options {
     self=[super init];
-    if(self) settings=options;
+    if(self) {
+        settings=options;
+        if(!options.frames && !options.sessionSmoke && !options.garageSmoke) {
+            wheel.setup(settings.wheel,settings.feedback);
+            settings.rig=&wheel.state;
+        }
+    }
     return self;
 }
 - (void)stopWithCode:(int)code {
     if(ending) return;
     if((settings.sessionSmoke || settings.garageSmoke) && !finishing && !code) code=8;
     ending=YES;
+    wheel.release();
     [NSNotificationCenter.defaultCenter removeObserver:self];
     keyboardReleases(keyboard,{});
     keyboard=nil;
@@ -459,8 +502,14 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         device=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
         queryDevice(device.get()).print();
         menu();
+        if(settings.rig) {
+            auto center=NSNotificationCenter.defaultCenter;
+            [center addObserver:self selector:@selector(wheelEvent:) name:GCRacingWheelDidConnectNotification object:nil];
+            [center addObserver:self selector:@selector(wheelEvent:) name:GCRacingWheelDidDisconnectNotification object:nil];
+        }
         NSScreen* screen=NSScreen.mainScreen;
         if(!screen) throw std::runtime_error("Se necesita una pantalla para el modo interactivo");
+        settings.view.targetHz=displayTarget(unsigned(screen.maximumFramesPerSecond));
         CGFloat scale=screen.backingScaleFactor;
         CGFloat w=settings.view.width/scale,h=settings.view.height/scale;
         if(settings.smoke) {w=880; h=550;}
@@ -517,8 +566,10 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
             link=[[CAMetalDisplayLink alloc] initWithMetalLayer:metal];
             link.delegate=self;
             view.displayLink=link;
-            link.preferredFrameLatency=settings.latency>0?float(settings.latency):1.f;
-            link.preferredFrameRateRange=CAFrameRateRangeMake(60,60,60);
+            link.preferredFrameLatency=settings.latency>0?float(settings.latency):float(defaultLatency(settings.view));
+            float targetHz=float(settings.view.targetHz);
+            link.preferredFrameRateRange=CAFrameRateRangeMake(60,targetHz,targetHz);
+            if(settings.frames) std::printf("Display | native %ld Hz | target %.0f Hz\n",long(screen.maximumFramesPerSecond),targetHz);
             if(settings.frames) std::printf("CAMetalDisplayLink | preferred latency %.2f\n",link.preferredFrameLatency);
             [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         }
@@ -595,6 +646,21 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
     (void)note;
     [self updateExtent];
 }
+- (void)windowDidChangeScreen:(NSNotification*)note {
+    (void)note;
+    if(!window.screen || ending) return;
+    unsigned hz=displayTarget(unsigned(window.screen.maximumFramesPerSecond));
+    if(hz!=settings.view.targetHz) {
+        settings.view.targetHz=hz;
+        if(drive) drive->setDisplayTarget(hz);
+        if(link) {
+            link.preferredFrameRateRange=CAFrameRateRangeMake(60,float(hz),float(hz));
+            if(!settings.latency) link.preferredFrameLatency=float(defaultLatency(drive?drive->view():settings.view));
+            link.paused=NO;
+        }
+    }
+    [self updateExtent];
+}
 - (void)windowDidChangeBackingProperties:(NSNotification*)note {
     (void)note;
     [self updateExtent];
@@ -634,10 +700,15 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
                     settings=*next;
                     [self startSession];
                 }
-                finished=drive->frame(target,settings.frames?Controls{}:axes(controller.extendedGamepad),
-                                      expected,callbackTime,link?unsigned(link.preferredFrameLatency):0);
+                Controls pedals=settings.frames?Controls{}:axes(controller.extendedGamepad);
+                if(settings.rig) pedals=wheel.sample(pedals,window.keyWindow);
+                finished=drive->frame(target,pedals,expected,callbackTime,link?unsigned(link.preferredFrameLatency):0);
+                if(settings.rig) {
+                    const auto& state=drive->view();
+                    wheel.update(state.pose,state.intervalMs,window.keyWindow && drive->steeringLive());
+                }
                 if(link && !settings.latency) {
-                    unsigned next=pacing.after(drive->view());
+                    unsigned next=pacing.after(drive->view(),&drive->latest());
                     if(next!=unsigned(link.preferredFrameLatency)) {
                         link.preferredFrameLatency=float(next);
                         if(settings.frames) {
@@ -661,13 +732,13 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
                     [self stopWithCode:0];
                 });
             } else if(link && !settings.garageSmoke && drive->idle() && (!settings.scripted || settings.trialSmoke || settings.sessionSmoke)) {
-                // A delayed result can settle while the race is paused.
-                // Revisit the receipt without running Metal at display rate.
+                // Poll delayed results and movie exports at low frequency
+                // while the scene is still.
                 link.paused=YES;
-                if(drive->receiptPending()) {
+                if(drive->needsRefresh()) {
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,160*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
                         if(!self->ending && self->link && self->drive
-                           && self->drive->receiptPending()) self->link.paused=NO;
+                           && self->drive->needsRefresh()) self->link.paused=NO;
                     });
                 } else if(settings.smoke) {
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,140*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -685,11 +756,26 @@ static bool garageSmoke(NSWindow* window,NSView* view,const Drive& game,unsigned
         }
     }
 }
+- (void)wheelEvent:(NSNotification*)note {
+    bool removed=[note.name isEqualToString:GCRacingWheelDidDisconnectNotification];
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(self->ending || !self->window.keyWindow || !self->wheel.state.enabled) return;
+        self->wheel.release();
+        if(removed && self->drive) {
+            self->drive->suspend();
+            self->link.paused=NO;
+        }
+        self->wheel.acquire();
+        self->link.paused=NO;
+    });
+}
 - (void)windowDidBecomeKey:(NSNotification*)note {
+    if(settings.rig && !ending) wheel.acquire();
     (void)note;
     [self bindKeyboard];
 }
 - (void)windowDidResignKey:(NSNotification*)note {
+    wheel.release();
     (void)note;
     [self bindKeyboard];
     if(drive) drive->suspend();
@@ -738,6 +824,12 @@ int main(int argc,char** argv) {
                 NSURL* support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                       inDomains:NSUserDomainMask].firstObject;
                 if(support) opts.records=std::filesystem::path(support.fileSystemRepresentation)/"Autodromo"/"Records";
+                NSURL* photos=[NSFileManager.defaultManager URLsForDirectory:NSPicturesDirectory
+                                      inDomains:NSUserDomainMask].firstObject;
+                if(photos) opts.photos=std::filesystem::path(photos.fileSystemRepresentation)/"Autodromo";
+                NSURL* movies=[NSFileManager.defaultManager URLsForDirectory:NSMoviesDirectory
+                                      inDomains:NSUserDomainMask].firstObject;
+                if(movies) opts.movies=std::filesystem::path(movies.fileSystemRepresentation)/"Autodromo";
                 Garage::prepare(opts);
             }
             return opts.offscreen?offscreen(opts):interactive(opts);

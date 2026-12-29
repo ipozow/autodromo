@@ -11,6 +11,9 @@ float smooth(float t) {
 constexpr SurfaceStyle paddock{Pasture,0xAFA071};
 constexpr float switchDistance=FullDetailRadius;
 constexpr int localStep=CellMeters,distantStep=20,horizonStep=80;
+constexpr int localPatch=16,ridgeX=9,ridgeZ=13;
+static_assert(TileMeters%(localStep*localPatch)==0);
+static_assert(2160==3*ridgeX*horizonStep && 3120==3*ridgeZ*horizonStep);
 bool diagonalAC(float a,float b,float c,float d) {
     return std::abs(a-c)<std::abs(b-d);
 }
@@ -38,7 +41,13 @@ void tile(SectorBuilder& m,const Ground& ground,int x0,int z0,int width,int heig
         auto& v=m.mesh.vertices[index(x,z)];
         V3 n=unit(simd_cross(pt(x,z+1)-pt(x,z-1),pt(x+1,z)-pt(x-1,z)));
         v.nx=n.x;v.ny=n.y;v.nz=n.z;
-        if(x<w && z<h) {
+    }
+    // Walk square patches within each tile. A 512-triangle visibility
+    // range on the local grid is now 80 x 80 m instead of a 240 m strip.
+    // Original corner samples, split diagonals and boundary skirts remain.
+    const int dx=remote?ridgeX:cover?localPatch:w, dz=remote?ridgeZ:cover?localPatch:h;
+    for(int z1=0;z1<h;z1+=dz) for(int x1=0;x1<w;x1+=dx) {
+        for(int z=z1;z<z1+dz;++z) for(int x=x1;x<x1+dx;++x) {
             auto a=index(x,z),b=index(x+1,z),c=index(x+1,z+1),d=index(x,z+1);
             if(cover) {
                 // A triangle cannot dip below its lowest vertex. Read the
@@ -146,7 +155,17 @@ float Ground::height(V2 point,float* clearance,bool coarse) const {
     if(clearance) *clearance=gap;
     float floor=st.height+simd_dot(st.gradient(),point-st.point);
     float road=floor-.38f-.038f*std::max(0.f,-gap);
-    float fade=smooth((gap-1.f)/13.f);
+    // The elevation raster predates the excavated lane in both paddocks.
+    // Extend the road cut below the apron and building slab, feathering
+    // the ends into natural ground. Keep the opposite bank untouched.
+    float cut=0;
+    if((track.spa()?side:-side)>0) {
+        float s=std::remainder(st.distance,track.length());
+        float first=track.spa()?-274.f:-103.f,last=track.spa()?111.f:188.f;
+        float weight=smooth((s-first+17.f)/17.f)*smooth((last+17.f-s)/17.f);
+        cut=weight*std::max(0.f,35.f-st.boundary(side));
+    }
+    float fade=smooth((gap-cut-1.f)/13.f);
     float natural=std::lerp(road,raw,fade);
     if(coarse) natural-=3.f*(1-smooth((gap-6.f)/15.f));
     return natural;
@@ -185,6 +204,20 @@ U32 valley(SectorBuilder& m,const Ground& field,TerrainCover& terrain) {
         int ox=-1200+i*2160,oz=z0+j*3120;
         tile(m,field,ox,oz,2160,3120,horizonStep,true);
         m.finish(0,17000);
+        // Keep the ridge's original LOD anchor. Each of its nine
+        // patches can now fail the view test on its own. The last
+        // range holds only the skirt joining the neighbouring ridges.
+        auto strip=m.batches.back();
+        m.batches.pop_back();
+        constexpr unsigned stride=ridgeX*ridgeZ*6;
+        for(unsigned k=0;k<9;++k) {
+            auto patch=strip;
+            patch.count=stride;
+            m.batches.push_back(patch);
+            strip.first+=stride;
+            strip.count-=stride;
+        }
+        m.batches.push_back(strip);
     }
     auto base=m.batches.size();
     for(int j=0;j<13;++j) for(int i=0;i<9;++i) {

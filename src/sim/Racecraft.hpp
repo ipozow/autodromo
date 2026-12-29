@@ -22,6 +22,7 @@ struct Approach {
     float aggression;
     float curvature;        // maximum absolute road curvature through the overlap
     bool canChangeLine,start,finished;
+    float pitSide{}; // keep clear of an entering car unless already alongside
     bool tight() const {return curvature>.032f;}
 };
 class Racecraft {

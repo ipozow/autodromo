@@ -3,6 +3,7 @@
 #include "world/Atmosphere.hpp"
 #include "world/Textures.hpp"
 #include "world/Scenery.hpp"
+#include "world/Lighting.hpp"
 #include "world/Ambient.hpp"
 #include "render/Coverage.hpp"
 #include "render/DriverRig.hpp"
@@ -23,16 +24,56 @@ bool matchesShader(unsigned material,bool vehicle) {
         case Matte:return true;
         case Paint:case Carbon:case Rubber:case Rim:case Polished:case Glass:case RearLight:
         case HeadLight:case Cockpit:case Seat:case Brake:case Screen:case Mirror:case Deck:
-        case Suede:case Nappa:case Braid:case Anodized:
+        case Suede:case Nappa:case Braid:case Anodized:case HelmetShell:case Visor:
         case Plate:case StopLight:case ReverseLight:case Grille:case Rotor:case LapDisplay:return vehicle;
         case Road:case Stripe:case Kerb:case Runoff:case Gravel:case Grass:case Rock:case Concrete:
         case Guardrail:case Reflector:case Rail:case Leaves:case Trunk:case Water:case BuildingGlass:case Banner:case Wire:
-        case Lamp:case DistanceBoard:case Flag:case Bough:case Pasture:case Sandstone:
+        case PitCrew:case WorkshopBadge:
+        case MarshalBoard:case Luminaire:case Floodlight:case Lamp:case DistanceBoard:case Flag:case Bough:case Pasture:case Sandstone:
         case WallPaint:case Barrier:case LetteredBarrier:case Sign:case TrackClock:case PitNumber:return !vehicle;
         case MaterialCount:break;
     }
     return false;
 }
+static void illumination(const Scenery& scene) {
+    const auto& lamps=scene.lights;
+    CHECK(lamps.size()>=20 && lamps.size()<=LampLimit);
+    auto grid=lightingGrid(lamps);
+    auto& g=*grid;
+    unsigned cursor=0;
+    for(auto tile:g.tiles) {
+        CHECK(tile.first==cursor && tile.count<=10 && tile.first+tile.count<=LampLinks);
+        unsigned previous=0;
+        for(unsigned i=0;i<tile.count;++i) {
+            auto source=g.links[tile.first+i];
+            CHECK(source<lamps.size() && (!i || source>previous));
+            previous=source;
+        }
+        cursor+=tile.count;
+    }
+    unsigned high=0;
+    for(unsigned i=0;i<lamps.size();++i) {
+        auto& lamp=g.lamps[i];
+        CHECK(lamp.axis.y<0 && lamp.axis.w>0 && lamp.axis.w<1);
+        CHECK(std::abs(simd_length(xyz(lamp.axis))-1.f)<.0001f);
+        CHECK(simd_reduce_min(lamp.power)>0 && lamp.position.w>0);
+        high+=lamp.position.w>400;
+        // Test the footprint near the boundary. A missed link creates
+        // a square cutoff in both the light pool and its wet reflection.
+        for(unsigned k=0;k<36;++k) for(float r:{0.f,.47f,.999f}) {
+            V2 point=lamp.position.xz+direction(tau*k/36)*r*std::sqrt(lamp.position.w);
+            V2 cell=(point-g.domain.xy)*g.domain.z;
+            CHECK(simd_reduce_min(cell)>=0 && simd_reduce_max(cell)<LightingSide);
+            auto tile=g.tiles[unsigned(cell.y)*LightingSide+unsigned(cell.x)];
+            auto* start=g.links+tile.first;
+            CHECK(std::find(start,start+tile.count,i)!=start+tile.count);
+        }
+    }
+    unsigned glass=0;
+    for(auto& v:scene.mesh.vertices) glass+=v.tag==Floodlight;
+    CHECK(high>=20 && glass>=high*8);
+}
+
 static void terrainBounds(const Track& track,const Scenery& scene) {
     const auto& grid=scene.terrain;
     if(!track.elevated()) {CHECK(grid.cells.empty());return;}
@@ -183,7 +224,13 @@ static void cockpit(const Mesh& m,Car model) {
             CHECK(i>=m.cabinFirst);
         if(i>=m.cabinFirst) {++materials[mat];++interior[part];}
     }
-    for(auto mat:{Suede,Nappa,Braid,Anodized}) CHECK(materials[mat]>0);
+    for(auto mat:{Suede,Nappa,Braid,Anodized,HelmetShell,Visor}) CHECK(materials[mat]>0);
+    for(auto& v:m.vertices) if((v.tag&65535)==HelmetShell || (v.tag&65535)==Visor) {
+        CHECK((v.tag>>16)==Helmet);
+        auto p=v.position()-pilot::helmet;
+        CHECK(simd_length(p)<.211f && std::abs(p.x)<.157f);
+        if((v.tag&65535)==Visor) CHECK(p.z<0 && simd_dot(p,v.normal())>0);
+    }
     for(auto part:{DigitsLeft,DigitsRight,ThumbLeft,ThumbRight,Torso,Steering}) CHECK(interior[part]>0);
     for(auto mat:{Screen,LapDisplay,Mirror}) {
         CHECK(materials[mat]==6);
@@ -511,6 +558,78 @@ static void waterOnGlass() {
     std::printf("Water beads | minimum margin %.4f, mean area %.4f of a cell\n",closest,area);
     CHECK(closest>.014f && area>.043 && area<.049);
 }
+static void probeCoverage() {
+    CHECK(boxFaces(V3{},V3{})==63u);
+    CHECK(boxFaces(V3{1,2,3},V3{4,1,3})==23u);
+    CHECK(boxFaces(V3{1,2,3},V3{.3f,.5f,.5f})==20u);
+    // Every sampled point in an asymmetric box must keep all of its
+    // major axes. This includes seams, creases and the camera origin.
+    auto vp=ortho(54.f,54.f,1.f,317.f)*lookAt(V3{81,121,-61},V3{});
+    ShadowBounds shadow(vp);
+    unsigned clipped=0;
+    for(int i=-5;i<=5;++i) for(int j=-5;j<=5;++j) for(int k=-5;k<=5;++k) {
+        V3 d{float(i),float(j),float(k)};
+        for(V3 size:{V3{0,0,0},V3{2,.05f,3},V3{.2f,4,0},V3{1,2,4},V3{.7f,1.7f,1.7f}}) {
+            auto mask=boxFaces(d,size);
+            VisibilityRange r{{},vec4(d*22,1),vec4(size*22,0)};
+            bool visible=shadow.sees(r);
+            clipped+=!visible;
+            for(float x:{-1.f,0.f,1.f}) for(float y:{-1.f,0.f,1.f}) for(float z:{-1.f,0.f,1.f}) {
+                V3 p=d+V3{x,y,z}*size;
+                float depth=simd_reduce_max(simd_abs(p));
+                for(unsigned face=0;face<6;++face)
+                    if((face%2?-1:1)*p[face/2]>=depth) CHECK(mask&(1u<<face));
+                V4 q=vp*vec4(p*22,1);
+                if(std::max(std::abs(q.x),std::abs(q.y))<=1) CHECK(visible);
+            }
+        }
+    }
+    CHECK(clipped>1000);
+    std::array<VisibilityRange,8> spans{};
+    for(U32 i=0;i<spans.size();++i) {
+        spans[i].source.first=3*i;
+        spans[i].source.count=3;
+    }
+    static constexpr U32 masks[]={7,7,0,7,3,3,1,0};
+    U32 cursor=0,draws=0;
+    lightRuns(spans,[](const VisibilityRange& b){return masks[b.source.first/3];},
+              [&](U32 first,U32 count,U32 faces){
+        CHECK(first>=cursor && count && first+count<=24);
+        while(cursor<first) {CHECK(!masks[cursor/3]);cursor+=3;}
+        ++draws;
+        for(;cursor<first+count;cursor+=3) CHECK(masks[cursor/3]==faces);
+    });
+    CHECK(draws==4 && cursor==21);
+    CHECK(probeFaces(V3{},0)==63u);
+    CHECK(probeFaces(V3{0,4,0},1)==4u);
+    CHECK(probeFaces(V3{0,-2,0},2.12f)==63u);
+    CHECK(probeFaces(V3{15,-15,0},.1f)==9u);
+    CHECK(probeFaces(V3{-12,12,-12},.03f)==38u);
+    for(unsigned mask=0;mask<64;++mask) {
+        unsigned seen=0,after=0;
+        probeRuns(mask,[&](unsigned first,unsigned count){
+            CHECK(count && first>=after && first+count<=6);
+            after=first+count+1;
+            seen|=((1u<<count)-1u)<<first;
+        });
+        CHECK(seen==mask);
+    }
+    // A point from a batch can touch an edge or corner even when its
+    // centre is outside the frustum. Include both signs of every axis.
+    for(int i=-5;i<=5;++i) for(int j=-5;j<=5;++j) for(int k=-5;k<=5;++k) {
+        V3 d{float(i),float(j),float(k)};
+        for(float r:{.05f,1.f,2.48f,4.78f}) {
+            unsigned mask=probeFaces(d,r);
+            for(int v=-5;v<=5;++v) for(int u=0;u<24;++u) {
+                float sine=v*.2f,c=std::sqrt(std::max(0.f,1.f-sine*sine));
+                V3 p=d+r*V3{c*std::cos(tau*u/24),sine,c*std::sin(tau*u/24)};
+                float depth=simd_reduce_max(simd_abs(p));
+                for(unsigned face=0;face<6;++face)
+                    if((face%2?-1:1)*p[face/2]>=depth) CHECK(mask&(1u<<face));
+            }
+        }
+    }
+}
 static void lightCoverage(const Track& road,std::span<const Batch> world) {
     LocalLightRanges ranges;
     ranges.bind(world);
@@ -591,6 +710,19 @@ int main(int argc,char** argv) {
                 CHECK(b.tag==a.tag && lensProfile(a.v)==lensProfile(b.v));
             }
         }
+        // The rollover detail sits within the wheel envelopes and above
+        // the road. It stays on the chassis when individual hubs move.
+        unsigned underbody=0;
+        bool conduit=false,exhaust=false;
+        for(auto& v:car.vertices) if(v.undertray()) {
+            ++underbody;
+            CHECK(v.y>.05f && v.y<.225f && std::abs(v.x)<.73f);
+            if(std::abs(v.z+Vehicle::front)<.34f) CHECK(std::abs(v.x)<.51f);
+            if(std::abs(v.z-Vehicle::rear)<.34f) CHECK(std::abs(v.x)<.65f);
+            conduit|=(v.rgb&0xffffffu)==0xe25c13u;
+            exhaust|=(v.rgb&0xffffffu)==0x9c7e62u;
+        }
+        CHECK(underbody>1800 && conduit==spec(model).electric() && exhaust!=conduit);
         panelSeams(car);
         rearOpenings(car,model);
         deformation(car,model);
@@ -638,19 +770,48 @@ int main(int argc,char** argv) {
         auto a=skyFor(argv[2],time);
         CHECK(a.sun.y<prior && a.sun.y>.12f && a.direct.x>a.direct.z && a.exposure>exposure);
         CHECK(simd_reduce_min(a.diffuse)>0 && simd_reduce_max(a.diffuse)<.4f);
-        double density=0,variance=0;
         for(auto pixel:a.sky) {
             for(unsigned i=0;i<3;++i) CHECK(std::isfinite(float(pixel[i])) && pixel[i]>=0);
-            double c=pixel.w;
-            CHECK(c>=0 && c<=1);
-            density+=c;
-            variance+=(c-.5)*(c-.5);
+            CHECK(pixel.w==1);
         }
-        CHECK(std::abs(density/a.sky.size()-.5)<.008 && variance/a.sky.size()>.075);
         prior=a.sun.y;exposure=a.exposure;
+    }
+    // The density used to occupy the unused alpha channel of the sky.
+    // Validate the filtered, periodic 3D field actually sampled by the shader.
+    const auto& cloud=cloudField();
+    constexpr unsigned cloudSide=cloudSize;
+    CHECK(cloud.size()==cloudSide*cloudSide*cloudSide);
+    double sum=0,variance=0;
+    for(auto value:cloud) {
+        double d=value/255.;
+        sum+=d;
+        variance+=(d-.5)*(d-.5);
+    }
+    std::printf("Cloud density %.3f, variance %.3f\n",sum/cloud.size(),variance/cloud.size());
+    CHECK(std::abs(sum/cloud.size()-.5)<.08 && variance/cloud.size()>.012);
+    for(unsigned stride:{1u,cloudSide,cloudSide*cloudSide}) {
+        double slope=0,wrap=0,decorrelation=0;
+        for(unsigned i=0;i<cloud.size();++i) {
+            int d=cloud[i];
+            if((i/stride)%cloudSide==0) wrap+=std::abs(d-cloud[i+(cloudSide-1)*stride]);
+            else slope+=std::abs(d-cloud[i-stride]);
+            if((i/stride)%cloudSide<cloudSide/2) decorrelation+=std::abs(d-cloud[i+cloudSide/2*stride]);
+        }
+        CHECK(slope>cloud.size() && decorrelation>slope*1.45);
+        CHECK(wrap*(cloudSide-1)<slope*1.8 && wrap*(cloudSide-1)>slope*.32);
     }
     auto maps=RoadTextures::load(argv[2]);
     CHECK(maps.channels[0].size()==1024*1024);
+    // Coverage must survive filtering without coating the whole road.
+    for(unsigned i=0;i<3;++i) {
+        unsigned painted=0,partial=0;
+        for(auto& p:maps.channels[i]) {
+            auto density=p[i==1?2:3];
+            painted+=density>83;
+            partial+=density>0 && density<230;
+        }
+        CHECK(painted>512 && painted<maps.channels[i].size()/3 && partial>1024);
+    }
     CrowdMesh fans;
     fans.mesh.validate();
     U32 cursor=0;
@@ -660,15 +821,34 @@ int main(int argc,char** argv) {
     }
     CHECK(cursor==fans.mesh.indices.size() && fans.level[0].count>fans.level[1].count &&
           fans.level[1].count>fans.level[2].count);
-    for(auto& point:fans.mesh.vertices) CHECK(point.rgb<4);
+    unsigned joints=0;
+    for(auto& point:fans.mesh.vertices) {
+        CHECK(point.rgb<4 && point.v>=0 && point.v<=FanScarf && point.v==std::floor(point.v));
+        joints|=1u<<unsigned(point.v);
+    }
+    CHECK(joints==(2u<<FanScarf)-1);
     for(auto layout:circuits) {
         Track road(layout,argv[2]);
         auto scene=buildScenery(road,argv[2]);
         scene.mesh.validate();
         terrainBounds(road,scene);
-        unsigned panels=0,markers=0,returns=0;
+        illumination(scene);
+        unsigned panels=0,markers=0,returns=0,signals=0;
+        float lastPost=-1;
         for(auto& v:scene.mesh.vertices) {
             CHECK(v.tag<MaterialCount && matchesShader(v.tag,false));
+            if(v.tag==MarshalBoard) {
+                float station=std::floor(v.u);
+                CHECK(station>=0 && station<road.length());
+                if(signals%4==0) {
+                    CHECK(lastPost<station && station-lastPost<=170.f);
+                    lastPost=station;
+                } else CHECK(lastPost==station);
+                auto post=road.at(station);
+                CHECK(simd_dot(post.forward,horizontal(v.normal()))<-.84f);
+                CHECK(std::abs(simd_dot(horizontal(v.position())-post.point,rightOf(post.forward)))>=post.width);
+                ++signals;
+            }
             if(v.tag==Guardrail) {
                 CHECK(std::abs(v.u)<=4 && std::abs(v.v)<.16f && std::abs(v.ny)<.95f);
                 if(std::abs(v.ny)<.001f) ++panels;
@@ -676,26 +856,62 @@ int main(int argc,char** argv) {
             else if(v.tag==Wire && v.ny<-.5f) ++returns;
         }
         CHECK(panels>1500 && markers>80 && returns>200);
+        CHECK(signals%4==0 && signals>=road.length()/168.f*4 && road.length()-lastPost<100.f);
         CHECK(scene.ridgeIndices>0);
         auto& crowd=scene.audience;
-        CHECK(road.elevated()==!crowd.blocks.empty());
+        CHECK(!crowd.blocks.empty());
         U32 occupied=0;
+        unsigned stances=0,accessories=0,patterns=0;
         for(auto& section:crowd.blocks) {
             CHECK(section.first==occupied && section.count && occupied+section.count<=crowd.seats.size());
             for(U32 k=0;k<section.count;++k) {
                 auto& fan=crowd.seats[occupied+k];
                 CHECK(simd_distance(xyz(fan.seat),xyz(section.bounds))+1<section.bounds.w);
+                CHECK((fan.palette[1]>>24)<=2 && (fan.palette[2]>>24)<=3 && (fan.palette[3]>>24)<=5);
+                stances|=1u<<(fan.palette[1]>>24);
+                accessories|=1u<<(fan.palette[2]>>24);
+                patterns|=1u<<(fan.palette[3]>>24);
                 CHECK(fan.seat.w>.8f && fan.seat.w<1.15f && std::abs(fan.facing.w)<1);
                 CHECK(std::abs(std::hypot(fan.facing.x,fan.facing.y)-1)<.001f);
             }
             occupied+=section.count;
         }
-        CHECK(occupied==crowd.seats.size());
+        CHECK(occupied==crowd.seats.size() && occupied>280);
+        CHECK(stances==7 && accessories==15 && patterns==63);
+        unsigned badges=0,engineers=0,leaning=0,visors=0;
+        for(auto& v:scene.mesh.vertices) {
+            if(v.tag==WorkshopBadge) {
+                CHECK(v.u>0 && v.u<3 && v.v>=0 && v.v<=1);
+                badges|=1u<<unsigned(v.u);
+            }
+            if(v.tag==PitCrew) {
+                float gain=std::hypot(v.u-std::floor(v.u)-.5f,v.v);
+                CHECK(gain<.091f && v.u>0 && v.u<63);
+                visors+=v.u>32;
+                ++engineers;
+                leaning+=gain>.043f;
+            }
+        }
+        CHECK(badges==7 && engineers>5000 && leaning>1000 && visors>500);
+        auto lighting=[&](const auto& file) {
+            auto transfer=loadAmbient(file,scene.mesh);
+            CHECK(transfer.size()==scene.mesh.vertices.size());
+            size_t tinted=0,occluded=0,bright=0;
+            for(auto c:transfer) {
+                auto lo=std::min({c.x,c.y,c.z}),hi=std::max({c.x,c.y,c.z});
+                tinted+=hi-lo>8;
+                bright+=hi>65;
+                occluded+=c.w>8;
+            }
+            std::printf("Colour transfer %zu tinted | %zu bright | %zu occluded\n",tinted,bright,occluded);
+            CHECK(tinted>500 && bright>400 && occluded>2000);
+        };
+        if(!road.elevated()) lighting(folder/coastalAmbient);
         std::printf("%s | %u spectators in %zu blocks\n",road.name(),occupied,crowd.blocks.size());
         if(road.spa()) {
             CHECK(scene.reflectance.empty() && occupied>6000);
             grandstandEnds(road,scene);
-            loadAmbient(folder/belgianAmbient,scene.mesh);
+            lighting(folder/belgianAmbient);
         }
         if(road.mountain()) {
             CHECK(road.stations().size()==WallSteps && road.length()==float(WallLength));
@@ -707,7 +923,7 @@ int main(int argc,char** argv) {
             catch(const std::runtime_error&) {stale=true;}
             CHECK(stale);
             std::swap(scene.mesh.indices[0],scene.mesh.indices[1]);
-            loadAmbient(argv[3],scene.mesh);
+            lighting(argv[3]);
             size_t shade=0,light=0,walls=0,painted=0;
             std::array<std::array<unsigned,WallSteps/WallPeriod+1>,2> stencil{};
             for(auto& v:scene.mesh.vertices) {
@@ -741,7 +957,23 @@ int main(int argc,char** argv) {
         }
         CHECK(total==scene.mesh.indices.size());
         auto cutout=groupCoverage(scene);
+        if(!road.elevated()) probeCoverage();
         lightCoverage(road,std::span(scene.batches).first(cutout.first[WireWorld]));
+        VenueMirror mirror(scene.mesh,std::span(scene.batches).first(cutout.first[MaskedWorld]));
+        U32 next=0;
+        std::array<bool,MaterialCount> reflected{};
+        for(auto& b:mirror.batches) {
+            CHECK(b.first==next && b.count>0 && b.count%3==0);
+            CHECK(b.first+b.count<=mirror.indices.size());
+            for(U32 i=0;i<b.count;i+=3) {
+                auto id=scene.mesh.vertices.at(mirror.indices.at(b.first+i)).tag&65535;
+                CHECK(id<MaterialCount && id!=Road && id!=Leaves);
+                reflected[id]=true;
+            }
+            next+=b.count;
+        }
+        CHECK(next==mirror.indices.size() && next<scene.mesh.indices.size()/4);
+        CHECK(reflected[Lamp] && reflected[BuildingGlass] && reflected[TrackClock]);
         CameraBounds culler(scene,cutout);
         CHECK(culler.ranges.size()>scene.batches.size());
         CHECK(culler.layout.first[WorldGroups]==culler.ranges.size());
@@ -771,6 +1003,25 @@ int main(int argc,char** argv) {
             }
             CHECK(range==culler.layout.first[group+1]);
         }
+        auto reduced=culler;
+        reduced.forMirrors(scene.mesh);
+        unsigned simpler=0;
+        for(std::size_t i=0;i<reduced.ranges.size();++i) {
+            const auto& a=culler.ranges[i].source;
+            const auto& b=reduced.ranges[i].source;
+            CHECK(a.first==b.first && a.count==b.count && b.minDistance==a.minDistance);
+            CHECK(b.maxDistance<=a.maxDistance);
+            if(b.maxDistance>=a.maxDistance) continue;
+            CHECK(!a.minDistance);
+            for(U32 j=a.first;j<a.first+a.count;++j) {
+                auto& v=scene.mesh.vertices[scene.mesh.indices[j]];
+                float closest=b.maxDistance-simd_distance(v.position(),xyz(a.sphere));
+                CHECK(closest>=CameraBounds::rearReach(v.tag)-.01f);
+            }
+            simpler+=b.count/3;
+        }
+        std::printf("Shorter optical reach for %u distant mirror triangles\n",simpler);
+        CHECK(simpler>0);
         CHECK(cutout.first[MaskedWorld]>0 && cutout.first[MaskedWorld]<cutout.first[WireWorld]);
         CHECK(cutout.first[WireWorld]<scene.batches.size() && cutout.first[WorldGroups]==scene.batches.size());
         std::vector<bool> visited(total/3);

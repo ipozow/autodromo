@@ -50,8 +50,10 @@ int main() {
     }
     for(auto s:{Screen{844,390,47,0,47,21},Screen{667,375},Screen{812,375,50,0,50,21},
                 Screen{932,430,59,0,59,21},Screen{568,320}}) {
-        for(auto page:{Page::drive,Page::pause,Page::times,Page::replay}) {
-            Layout layout(s,page);
+        for(auto page:{Page::drive,Page::pause,Page::times,Page::replay,Page::broadcast})
+        for(auto settings:{DrivingLayout{},DrivingLayout{true,false,true},
+                           DrivingLayout{true,true,true},DrivingLayout{true,true,true,true}}) {
+            Layout layout(s,page,settings);
             REQUIRE(layout.count>0 && layout.count<=layout.items.size());
             for(unsigned i=0;i<layout.count;++i) {
                 auto [k,b]=layout.items[i];
@@ -82,6 +84,26 @@ int main() {
         REQUIRE(touches.value(steer)==1);
         touches.clear();
         REQUIRE(!touches.held(brake) && !touches.held(steer) && touches.end(4)==none);
+
+        Layout manual(s,Page::drive,{true,true,true});
+        auto tap=[&](unsigned id,Action k,float fraction=.5f) {
+            auto box=manual.box(k);
+            return touches.begin(id,manual,box.x+box.w*.5f,box.y+box.h*fraction)==k;
+        };
+        REQUIRE(tap(1,clutch,.12f) && tap(2,brake) && tap(3,downshift) && tap(4,steer));
+        REQUIRE(touches.end(1)==clutch && touches.end(3)==downshift);
+        auto state=touches.poll();
+        REQUIRE(state.shift==-1 && state.clutch==1 && !state.pit);
+        state=touches.poll();
+        REQUIRE(!state.shift && !state.clutch && !state.pit);
+        REQUIRE(tap(5,pit) && touches.end(5)==pit);
+        REQUIRE(touches.poll().pit && !touches.poll().pit);
+        REQUIRE(tap(6,upshift));
+        REQUIRE(touches.poll().shift==1 && touches.poll().shift==1);
+        REQUIRE(touches.end(6)==upshift && !touches.poll().shift);
+        REQUIRE(tap(5,downshift));
+        touches.clear();
+        REQUIRE(!touches.poll().shift);
     }
     REQUIRE(renderScale(2,true)==renderScale(0,false) && renderScale(1,false)==.67f);
     std::puts("Both landscape orientations, stale motion, safe areas, multitouch and thermal cap passed");

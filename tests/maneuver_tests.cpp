@@ -28,7 +28,8 @@ struct Stop {
 
 Stop straight(const Track& track, float target, Surface surface) {
     Vehicle car(track);
-    car.reset(-43.f, surface == Surface::asphalt ? 0.f : 9.8f);
+    // The right apron is paved here for the pit lane.
+    car.reset(-43.f, surface == Surface::asphalt ? 0.f : -9.8f);
     Stop result;
     int ticks = 0;
     while (car.state().kmh() < target && ticks < limit) {

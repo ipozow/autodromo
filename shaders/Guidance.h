@@ -14,6 +14,39 @@ float3 advisory(float3 color,float2 road,constant FrameData& f,texture2d<half> g
     float2 point=mix(f.guide[at],f.guide[at+1],fract(index));
     float x=road.x-point.x;
     float width=abs(x);
+    // On the training course each symbol is tied to the same physical
+    // gate used by the evaluator. Shape is independent of colour vision:
+    // paired bars for brakes, a target ring and a chequered exit.
+    if(f.exercise.w>0) {
+        float3 delta=distance-f.exercise.xyz;
+        if(delta.z>1.1f) return color;
+        float3 tone=0.f;
+        float gate=0.f;
+        float aa=clamp(pixel.y*.57f,.035f,.6f);
+        bool stripe=abs(delta.x)<2.4f;
+        if(stripe) {
+            float offset=abs(abs(delta.x)-.64f);
+            gate=(1.f-smoothstep(.25f-aa,.25f+aa,offset))*(1.f-smoothstep(3.2f,3.6f,width));
+            tone=float3(1.25f,.125f,.012f);
+        } else if(abs(delta.y)<3.7f) {
+            float ring=length(float2(x,delta.y*.53f));
+            float edge=clamp(.5f*max(pixel.x,.53f*pixel.y),.025f,.25f);
+            gate=(1.f-smoothstep(.18f-edge,.18f+edge,abs(ring-1.f)))+
+                 (1.f-smoothstep(.21f-edge,.21f+edge,ring));
+            tone=float3(.012f,.94f,1.04f);
+        } else if(abs(delta.z)<1.1f) {
+            float squares=abs(fract(floor(road.x/.61f)*.5f+step(0.f,delta.z)*.5f)*2.f);
+            tone=mix(float3(.005f),float3(1.f),mix(squares,.5f,smoothstep(.22f,.8f,pixel.x)));
+            gate=1.f-smoothstep(.69f-aa,.69f+aa,abs(delta.z));
+        }
+        if(gate>0) {
+            float emph=(stripe && f.exercise.w==1.f) || (abs(delta.y)<3.7f && f.exercise.w==2.f) ||
+                       (abs(delta.z)<1.1f && f.exercise.w==3.f)?1.f:.74f;
+            gate*=emph*smoothstep(.35f,1.1f,ahead)*(1.f-smoothstep(73.f,112.f,ahead));
+            float light=1.f/max(.14f,f.photometry.x);
+            return mix(color,tone*light,gate);
+        }
+    }
     if(width>1.75f) return color;
     float excess=f.speedKmh-point.y;
     float3 free=float3(.004f,.438f,.176f);
@@ -39,7 +72,9 @@ float3 advisory(float3 color,float2 road,constant FrameData& f,texture2d<half> g
     float tip=max(chevron,braking*second);
     float alpha=mix(.19f*line,.15f*line+.75f*tip,fade);
     float3 mark=tint;
-    if(abs(label)<4.3f) {
+    if(abs(label)<4.3f && (f.exercise.w==0 ||
+       (abs(distance-label-f.exercise.x)>6.f && abs(distance-label-f.exercise.y)>8.f &&
+        abs(distance-label-f.exercise.z)>6.f))) {
         // All pixels of a numeral must agree on the value. Sample the
         // profile at the centre of the plate, even when speeds change fast.
         float k=clamp((distance-label)/f.route.z,0.f,float(GuideSamples-1)-.001f);

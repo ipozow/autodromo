@@ -1,7 +1,10 @@
 #include "Drive.hpp"
+#include "render/DrillLayout.hpp"
 #include "DriveSound.hpp"
 #include "render/Device.hpp"
+#include "render/PhotoLayout.hpp"
 #include <cstdio>
+#include <TargetConditionals.h>
 
 namespace autodromo {
 struct Drive::Presentation {
@@ -25,7 +28,7 @@ Drive::Drive(MTL::Device* device,const Options& opts)
    // until Start in case another session improves the record.
    simulation_(std::make_unique<Simulation>(track_,opts.scripted,opts.startDistance,true,
                                              opts.session.timed() && !opts.startInGarage,opts.records,
-                                             opts.lap,opts.leadSeconds,opts.follow,opts.view.car,opts.driver,opts.session,keyboard_)) {
+                                             opts.lap,opts.leadSeconds,opts.follow,opts.view.car,opts.driver,opts.session,keyboard_,opts.opponent.get())) {
     syncSession();
     if(opts.startInGarage) openGarage(false);
     presented_=std::make_shared<Presentation>(opts.frames+opts.warmup);
@@ -41,6 +44,15 @@ void Drive::syncSession() {
     options_.view.session=opts.session;
     options_.view.selectedLight=opts.light;
     options_.view.ghostMode=opts.ghost;
+    if(!opts.startInGarage && !change_ && opts.session.event.kind==EventKind::exercise && !rehearsal_)
+        startExercise();
+    if(opts.duel && !duel_ && !opts.startInGarage && !change_) {
+        opts.view.duel.active=true;
+        opts.view.duel.friendly=opts.access.friendly();
+        opts.view.paused=false;
+        keyboard_->clear();
+        duel_=std::make_unique<DuelSession>(opts);
+    }
 }
 void Drive::resetClock() {
     last_={};
@@ -49,18 +61,33 @@ void Drive::resetClock() {
     presented_->last=0;
 }
 void Drive::pauseInput() {
+    tireHold_={};
+    cycleTires_=false;
     input_.clear();
     simulation_->controls({},true,false,options_.ghost);
 }
 void Drive::openGarage(bool resume) {
     if(!options_.profiles || change_ || garage_) return;
     auto& view=options_.view;
+    if(duel_) {
+        duel_.reset();
+        options_.duel=false;
+        options_.access={};
+        view.duel={};
+        view.race={};
+        view.traffic=nullptr;
+        view.rubber={};
+        view.trail={};
+        traffic_={};
+        resume=false;
+    }
     pauseInput();
     reset_=false;
     review_={};
     view.paused=true;
     view.sheet=false;
     view.inspecting=false;
+    view.ceremony=0;
     simulation_->flushRecords();
     if(audioReady_) audio_.publish({.gain=0});
     Options pending=options_;
@@ -72,6 +99,7 @@ void Drive::openGarage(bool resume) {
 void Drive::leaveGarage(Garage::Result result) {
     if(result==Garage::Result::stay) return;
     auto& view=options_.view;
+    view.teamRadio=garage_->view().teamRadio;
     if(result==Garage::Result::drive) {
         const auto& picked=garage_->view();
         // Keep the Metal residency set on a change of car or driver. Only
@@ -83,10 +111,11 @@ void Drive::leaveGarage(Garage::Result result) {
                     picked.driver.car!=view.car || picked.session!=options_.session;
         if(!options_.startInGarage) options_.startDistance=-43;
         garage_->apply(options_);
+        radio_.reset();
         if(!change_ && reset) {
             simulation_.reset();
             simulation_=std::make_unique<Simulation>(track_,false,options_.startDistance,true,options_.session.timed(),
-                options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_);
+                options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_,options_.opponent.get());
         }
         view.trial={};
         view.race={};
@@ -121,6 +150,37 @@ void Drive::press(float x,float y) {
         return;
     }
     const auto& v=options_.view;
+    if(v.podium()) {activate(Key::confirm);return;}
+    if(rehearsal_ && v.lesson.done() && !v.touch.screen) {
+        float scale=hudScale(v.width,v.height);
+        DrillLayout report(v.width/scale,v.height/scale,v.lesson);
+        auto action=report.hit(x*v.width/scale,y*v.height/scale);
+        if(action!=DrillLayout::none) activate(action==DrillLayout::retry?Key::reset:Key::times);
+        return;
+    }
+    if(duel_ && !playback_.active) {
+        if(v.duel.dialog()) {
+            float scale=hudScale(v.width,v.height);
+            float dx=(x-.5f)*v.width/scale,dy=(y-.5f)*v.height/scale;
+            if(std::abs(dx)<261 && dy>50 && dy<108)
+                activate(dx<0 && v.duel.leaving?Key::pause:
+                         dx<0 && v.duel.hasReplay?Key::replay:Key::confirm);
+        }
+        return;
+    }
+    if(playback_.active) {
+        if(edit_.take.active) return pressEditor(x,y);
+        if(photo_.active) return pressPhoto(x,y);
+        PhotoLayout layout(v.width,v.height);
+        float scale=layout.scale;
+        if(!v.touch.screen && v.hud && layout.button(x*layout.w,y*layout.h)) return activate(Key::inspect);
+        if(!v.touch.screen && v.hud && Timeline(v.width,v.height).button(x*layout.w,y*layout.h))
+            return activate(Key::lookBack);
+        if(y*v.height>v.height-86*scale && v.width>64*scale) {
+            playback_.cursor=playback_.duration*saturate((x*v.width-32*scale)/(v.width-64*scale));
+        } else activate(Key::handbrake);
+        return;
+    }
     if(v.race.pending()) {
         ResultsLayout layout(v.width,v.height,v.touch.screen);
         auto button=layout.home;
@@ -138,9 +198,22 @@ void Drive::press(float x,float y) {
     if(v.finished()) {
         ResultsLayout layout(v.width,v.height,v.touch.screen);
         float px=x*v.width/layout.scale,py=y*v.height/layout.scale;
+        if(v.onPodium() && layout.podium.contains(px,py)) activate(Key::camera);
         if(layout.retry.contains(px,py)) activate(Key::confirm);
         if(layout.home.contains(px,py)) activate(Key::garage);
-        if(!v.touch.screen && layout.inspect.contains(px,py)) activate(Key::inspect);
+        if(layout.inspect.contains(px,py))
+            activate(v.touch.screen || py-layout.inspect.y>layout.inspect.h*.5f?Key::replay:Key::inspect);
+        return;
+    }
+    if(v.sheet && !review_.playing && !v.touch.screen) {
+        float scale=hudScale(v.width,v.height);
+        float dx=(x-.5f)*v.width/scale+458,dy=(y-.5f)*v.height/scale+295;
+        if(dx>=335 && dx<894 && dy>=103 && dy<103+v.trial.corner*18)
+            review_.selected=1+unsigned((dy-103)/18);
+        if(dx>=355 && dx<=566 && dy>=13 && dy<=48) activate(Key::confirm);
+        else if(dy>=547 && dy<590 && dx>=28 && dx<151) activate(Key::pause);
+        else if(dy>=547 && dy<590 && dx>=612 && dx<760) activate(Key::handbrake);
+        else if(dy>=547 && dy<590 && dx>=796 && dx<894) activate(Key::times);
         return;
     }
     if(!v.paused || v.sheet || !options_.profiles || v.touch.screen) return;
@@ -148,7 +221,7 @@ void Drive::press(float x,float y) {
     float px=(x-.5f)*v.width/scale+362,py=(y-.5f)*v.height/scale+212;
     if(py>365 && py<424 && px>=512) openGarage(true);
     else if(py>365 && py<424 && px<218) activate(Key::pause);
-    else if(py>365 && py<424 && v.session.timed()) activate(Key::times);
+    else if(py>365 && py<424) activate(v.trial.phase==TrialPhase::practice?Key::replay:Key::times);
     else if(px>26 && px<358 && py>301 && py<345) activate(Key::confirm);
     else if(px>26 && px<358 && py>112 && py<190) activate(Key::track);
     else if(px>26 && px<358 && py>194 && py<218) activate(Key::mode);
@@ -158,10 +231,28 @@ void Drive::press(float x,float y) {
     else if(px>=410 && px<=697 && py>=316 && py<=354) activate(Key::inspect);
 }
 void Drive::suspend() {
+    if(rehearsal_) leaveDrill();
     if(options_.frames || options_.sessionSmoke) return;
     pauseInput();
+    if(edit_.take.active) {
+        edit_.take.still=true;
+        playback_.wasPaused=true;
+        release();
+        audio_.publish({.gain=0});
+        resetClock();
+        return;
+    }
+    if(duel_) {
+        duel_->brake();
+        audio_.publish({.gain=0});
+        resetClock();
+        return;
+    }
     options_.view.paused=true;
     options_.view.sheet=false;
+    options_.view.ceremony=0;
+    playback_={};
+    photo_={};
     review_={};
     options_.view.selected=options_.circuit;
     options_.view.session=options_.session;
@@ -170,8 +261,19 @@ void Drive::suspend() {
     release();
     resetClock();
 }
+bool Drive::steeringLive() const {
+    const auto& v=options_.view;
+    return !change_ && panel()==Panel::driving && !v.showroom() &&
+           !v.lesson.frozen() && !v.finished() && !v.pose.tumble.active &&
+           !v.race.pending() && !v.race.countdown() && !v.race.entries[0].assisted() &&
+           !v.duel.delayed && (!v.duel.active || (v.duel.joined && !v.duel.rival.empty()));
+}
 Panel Drive::panel() const {
     if(garage_) return Panel::garage;
+    if(edit_.take.active) return Panel::film;
+    if(photo_.active) return Panel::photo;
+    if(playback_.active) return Panel::replay;
+    if(options_.view.duel.dialog()) return Panel::pause;
     auto& view=options_.view;
     if(view.sheet) return review_.playing?Panel::replay:Panel::times;
     return view.paused?Panel::pause:Panel::driving;
@@ -188,15 +290,224 @@ void Drive::key(Key key,bool held,KeySource source) {
 }
 void Drive::button(Button button,bool down) {
     if(down) options_.view.padHints=true;
-    auto action=input_.change(button,down,panel());
+    auto mapping=panel();
+    if(mapping==Panel::driving && options_.session.setup.transmission!=Transmission::automatic &&
+       !spec(options_.view.car).electric()) mapping=Panel::manual;
+    auto action=input_.change(button,down,mapping);
+    if(button==Button::down && panel()==Panel::driving && options_.session.racing() &&
+       options_.session.weekend.strategy && options_.view.race.phase==RacePhase::racing) {
+        if(action==Key::details) {
+            tireHold_=Clock::now();
+            return;
+        }
+        if(!down && tireHold_!=Clock::time_point{}) {
+            action=milliseconds(tireHold_)>450?Key::details:Key::times;
+            tireHold_={};
+        }
+    }
+    if(options_.view.sheet && button==Button::leftShoulder && action==Key::details) action=Key::confirm;
+    if(panel()==Panel::replay && playback_.active && button==Button::menu && action==Key::pause && !options_.view.touch.screen)
+        action=Key::inspect;
+    if(panel()==Panel::replay && playback_.active && button==Button::leftShoulder && action==Key::details) action=Key::track;
+    if(panel()==Panel::pause && options_.view.onPodium() && action==Key::light) action=Key::camera;
     if(panel()==Panel::pause && options_.view.session.racing() && action==Key::times) action=Key::inset;
+    if(panel()==Panel::pause && (options_.view.finished() || !options_.session.racing()) &&
+       action==Key::ghost) action=Key::replay;
     if(options_.profiles && panel()==Panel::pause && button==Button::up && action==Key::inset)
         action=Key::garage;
     activate(action);
 }
 void Drive::disconnect() {
+    tireHold_={};
     input_.clearPad();
     options_.view.padHints=false;
+}
+bool Drive::coverage(Key key) {
+    auto& view=options_.view;
+    if(!playback_.active) {
+        if(key!=Key::replay || view.sheet || options_.frames || view.inspecting ||
+           (options_.session.timed() && !view.paused)) return false;
+        if(view.time<.08f) return true;
+        pauseInput();
+        playback_={};
+        playback_.duration=duel_?duel_->tape().duration():simulation_->tapeDuration();
+        if(!playback_.duration) return true;
+        playback_.cursor=std::max(0.,playback_.duration-16.);
+        playback_.wasPaused=view.paused;
+        view.paused=playback_.active=true;
+        return true;
+    }
+    if(edit_.take.active) {
+        editMovie(key);
+        return true;
+    }
+    if(key==Key::lookBack && !view.touch.screen) {
+        openEditor();
+        return true;
+    }
+    if(photo_.active) {
+        adjustPhoto(key);
+        return true;
+    }
+    switch(key) {
+        case Key::inspect:
+            if(!view.touch.screen) {
+                photo_={};
+                photo_.active=true;
+                input_.clear();
+            }
+            break;
+        case Key::replay:case Key::times:case Key::pause:case Key::confirm:
+            view.paused=playback_.wasPaused || view.finished();
+            playback_={};
+            input_.clear();
+            resetClock();
+            break;
+        case Key::up:case Key::down:
+            if(view.race.active() && !view.race.qualifying() && view.race.participants) {
+                unsigned count=view.race.participants;
+                playback_.subject=(playback_.subject+(key==Key::up?count-1:1))%count;
+            }
+            break;
+        case Key::handbrake:
+            if(playback_.cursor>=playback_.duration) playback_.cursor=0;
+            playback_.still=!playback_.still;
+            break;
+        case Key::details:
+            playback_.rate=(playback_.rate+1)%Playback::rates.size();
+            break;
+        case Key::track:case Key::ghost:
+            if(duel_) duel_->tape().jump(playback_,key==Key::ghost);
+            else simulation_->jump(playback_,key==Key::ghost);
+            break;
+        case Key::camera:playback_.camera();break;
+        case Key::hud:view.hud=!view.hud;break;
+        case Key::mute:view.muted=!view.muted;break;
+        case Key::garage:
+            playback_={};
+            openGarage(!view.finished());
+            break;
+        default:break;
+    }
+    return true;
+}
+void Drive::startExercise() {
+    auto& v=options_.view;
+    auto event=options_.session.event;
+    if(event.round>=exercises.size()) throw std::invalid_argument("Ejercicio desconocido");
+    const auto& task=exercises[event.round];
+    pauseInput();
+    auto plan=simulation_->rehearse(false,task.turn);
+    if(!plan || plan->exercise!=event) throw std::runtime_error("No se pudo preparar el ejercicio");
+    rehearsal_=std::make_unique<CornerPractice>(track_,std::move(*plan));
+    drillClock_={};
+    drillSteering_.cancel();
+    baseTime_=0;
+    grade_={};
+    try {
+        if(garage_) grade_.best=garage_->view().hub.stable.training[event.round];
+        else if(options_.driver && !options_.records.empty()) {
+            RecordBook book(options_.records,RecordBook::LockWait::none);
+            grade_.best=book.stable(options_.driver).training[event.round];
+        }
+    } catch(const std::exception&) {grade_.failed=true;}
+    v.pose=rehearsal_->car().state();
+    v.lesson=rehearsal_->view();
+    v.sheet=v.paused=false;
+}
+void Drive::collectGrade() {
+    if(!grade_.posting.valid()) return;
+    try {
+        grade_.best=grade_.posting.get();
+        grade_.failed=false;
+    } catch(const std::exception&) {grade_.failed=true;}
+}
+void Drive::postGrade(DrillView& lesson) {
+    if(grade_.posting.valid() && grade_.posting.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+        collectGrade();
+    if(!grade_.posting.valid() && lesson.attempt!=grade_.attempt && lesson.medal>grade_.best) {
+        grade_.attempt=lesson.attempt;
+        try {
+            grade_.posting=std::async(std::launch::async,
+                [dir=options_.records,driver=options_.driver,index=lesson.exercise.round,value=lesson.medal] {
+                    if(!driver || dir.empty()) throw std::invalid_argument("Falta el perfil de escuela");
+                    RecordBook book(dir,RecordBook::LockWait::shutdown);
+                    return book.trainingResult(driver,index,value);
+                });
+        } catch(const std::exception&) {grade_.failed=true;}
+    }
+    lesson.record=grade_.best;
+    lesson.saving=grade_.posting.valid();
+    lesson.failed=grade_.failed;
+}
+void Drive::enterDrill() {
+    auto& v=options_.view;
+    if(!v.sheet || !review_.selected || options_.frames) return;
+    auto plan=simulation_->rehearse(review_.completed,review_.selected);
+    if(!plan) return;
+    pauseInput();
+    rehearsal_=std::make_unique<CornerPractice>(track_,std::move(*plan));
+    drillClock_={};
+    drillSteering_.cancel();
+    baseTime_=v.time;
+    v.lesson=rehearsal_->view();
+    v.sheet=v.paused=false;
+    review_.playing=false;
+    resetClock();
+}
+void Drive::leaveDrill() {
+    pauseInput();
+    const bool school=rehearsal_->view().studying();
+    rehearsal_.reset();
+    auto& v=options_.view;
+    v.lesson={};
+    v.paused=true;
+    v.sheet=!school;
+    v.session=options_.session;
+    auto parent=simulation_->read(review_.completed);
+    v.pose=parent.pose;
+    v.trial=parent.trial;
+    v.time=float(parent.elapsed);
+    v.trail=parent.trail;
+    v.rubber=std::move(parent.rubber);
+    resetClock();
+    if(school) {
+        collectGrade();
+        openGarage(false);
+        if(garage_ && grade_.failed) garage_->trainingError();
+    }
+}
+void Drive::driveDrill(Controls input) {
+    auto& v=options_.view;
+    auto& lesson=*rehearsal_;
+    auto time=Clock::now();
+    v.steps=0;
+    if(!lesson.view().done()) {
+        v.steps=drillClock_.advance(v.intervalMs*.001,[&]{
+            auto sample=keyboard_->consume();
+            if(sample.tap) drillSteering_.press(sample.tap);
+            lesson.step(drillSteering_.apply(input,sample.keys,lesson.car().state()));
+        });
+    }
+    v.lesson=lesson.view();
+    if(v.lesson.studying()) postGrade(v.lesson);
+    v.time=float(baseTime_+lesson.elapsed());
+    v.pose=v.lesson.done() || lesson.elapsed()==0?lesson.car().state():lesson.car().sample(drillClock_.blend());
+    if(v.lesson.phase==DrillPhase::ready) {
+        v.pose=lesson.car().state();
+        v.pose.throttle=v.pose.brake=0;
+    }
+    v.trail=lesson.wake();
+    v.rubber={};
+    v.trial={};
+    v.trial.mode=options_.ghost;
+    v.trial.distance=lesson.car().contact().road.distance;
+    if(auto ahead=lesson.guide();ahead && options_.ghost!=GhostMode::hidden) {
+        v.trial.ghost=ahead->pose;
+        v.trial.ghostDistance=ahead->station;
+        v.trial.hasGhost=true;
+    }
+    v.physicsMs=milliseconds(time,Clock::now());
 }
 void Drive::activate(Key key) {
     if(key==Key::count || change_) return;
@@ -205,7 +516,59 @@ void Drive::activate(Key key) {
         leaveGarage(garage_->key(key,view.padHints));
         return;
     }
+    if(duel_) {
+        auto& d=view.duel;
+        if((playback_.active || d.hasReplay) && coverage(key)) return;
+        if(key==Key::pause || key==Key::garage || (key==Key::confirm && d.dialog())) {
+            if(d.finished || !d.error.empty() || d.rival.empty() || (d.leaving && key!=Key::pause))
+                openGarage(false);
+            else {
+                d.leaving=!d.leaving;
+                keyboard_->clear();
+                input_.clear();
+                duel_->brake();
+            }
+            return;
+        }
+        if(d.dialog() || (key!=Key::camera && key!=Key::reset && key!=Key::hud && key!=Key::details &&
+            key!=Key::mute && key!=Key::adaptive && key!=Key::low && key!=Key::medium &&
+            key!=Key::high && key!=Key::efficient)) return;
+    }
+    if(rehearsal_) {
+        switch(key) {
+            case Key::ghost:
+                options_.ghost=options_.ghost==GhostMode::hidden?defaultGhost:GhostMode::hidden;
+                view.ghostMode=options_.ghost;
+                return;
+            case Key::garage:leaveDrill();openGarage(true);return;
+            case Key::times:case Key::pause:leaveDrill();return;
+            case Key::confirm:case Key::reset:case Key::replay:
+                pauseInput();
+                rehearsal_->retry();
+                drillClock_={};
+                drillSteering_.cancel();
+                view.lesson=rehearsal_->view();
+                resetClock();
+                return;
+            case Key::camera:case Key::mute:case Key::hud:case Key::details:
+            case Key::low:case Key::medium:case Key::high:case Key::adaptive:case Key::efficient:break;
+            default:return;
+        }
+    } else if(view.sheet && key==Key::confirm) {enterDrill();return;}
+    if(view.podium()) {
+        if(key==Key::mute) view.muted=!view.muted;
+        else if(key==Key::hud) view.hud=!view.hud;
+        else if(key==Key::confirm || key==Key::camera || key==Key::pause || key==Key::handbrake ||
+           key==Key::garage || key==Key::replay || key==Key::inspect) {
+            view.ceremony=0;
+            input_.clear();
+            if(key==Key::garage) openGarage(false);
+            else if(key==Key::replay || key==Key::inspect) activate(key);
+        }
+        return;
+    }
     if(view.race.pending() && key!=Key::pause && key!=Key::mute) return;
+    if(!duel_ && coverage(key)) return;
     if(view.inspecting) {
         if(key==Key::pause || key==Key::inspect || key==Key::confirm || key==Key::garage) {
             view.inspecting=false;
@@ -223,11 +586,19 @@ void Drive::activate(Key key) {
         return;
     }
     if(view.finished()) {
-        if(key==Key::garage || key==Key::pause) openGarage(false);
+        if(key==Key::camera && view.onPodium()) {
+            view.ceremony=.0001f;
+            last_={};
+        }
+        else if(key==Key::garage || key==Key::pause) openGarage(false);
         else if(key==Key::confirm && !options_.frames) {
+            if(view.race.sport.team && !view.race.sport.remaining) {
+                options_.session.sponsor=0;
+                view.session.sponsor=0;
+            }
             simulation_.reset();
             simulation_=std::make_unique<Simulation>(track_,false,-43,true,options_.session.timed(),
-                options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_);
+                options_.records,0,0,false,view.car,options_.driver,options_.session,keyboard_,options_.opponent.get());
             view.race={};view.trial={};view.retired=false;view.paused=false;
             view.pose={};view.time=0;view.trail={};view.traffic=nullptr;
             review_={};
@@ -256,6 +627,10 @@ void Drive::activate(Key key) {
             review_.playing=true;
             break;
         case Key::times:
+            if(!view.paused && options_.session.weekend.strategy && view.race.phase==RacePhase::racing) {
+                cycleTires_=true;
+                break;
+            }
             if(!options_.session.timed() || (options_.frames && !options_.trialSmoke)) break;
             if(view.sheet && review_.playing) {review_.playing=false;break;}
             if(!view.paused) {
@@ -268,6 +643,7 @@ void Drive::activate(Key key) {
             review_={};
             break;
         case Key::inset:
+            if(!view.paused && options_.session.racing()) break; // right D-pad requests service
             if(view.paused && !view.sheet && view.session.racing()) view.session.length();
             else if(!options_.session.racing()) view.autoReplay=!view.autoReplay;
             break;
@@ -295,7 +671,7 @@ void Drive::activate(Key key) {
             break;
         case Key::light:
             if(view.paused && !view.sheet && !options_.frames)
-                view.selectedLight=Light((unsigned(view.selectedLight)+1)%3);
+                view.selectedLight=nextLight(view.selectedLight);
             break;
         case Key::confirm:
             if(!view.paused || view.sheet || options_.frames) break;
@@ -303,6 +679,10 @@ void Drive::activate(Key key) {
                 try {
                     RecordBook(options_.records).choose({options_.driver,view.car,view.selected,view.session.weather,view.session.aids});
                 } catch(const std::exception& e) {std::fprintf(stderr,"Selección: %s\n",e.what());}
+            }
+            if(view.session!=options_.session || view.selected!=options_.circuit) {
+                view.session.event={};
+                options_.opponent.reset();
             }
             options_.circuit=view.selected;
             options_.session=view.session;
@@ -329,8 +709,20 @@ void Drive::activate(Key key) {
             else view.details=!view.details;
             break;
         case Key::mute: view.muted=!view.muted;break;
+        case Key::add:
+            if(!view.sheet) {
+                view.teamRadio=!view.teamRadio;
+                showRadioUntil_=Clock::now()+std::chrono::milliseconds(1550);
+            }
+            break;
+        case Key::adaptive:
+            view.adaptive=true;
+            scalePolicy_={};
+            showScaleUntil_=Clock::now()+std::chrono::seconds(2);
+            break;
         case Key::low: case Key::medium: case Key::high: case Key::efficient:
             // The launch-time --no-fx policy applies even after switching back.
+            view.adaptive=false;
             view.preferMSL=key==Key::efficient;
             view.scale=key==Key::low?.67f:(key==Key::high?1.f:.8f);
             showScaleUntil_=Clock::now()+std::chrono::seconds(2);
@@ -342,6 +734,7 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     auto now=Clock::now();
     auto& req=options_.view;
     req.showScale=now<showScaleUntil_;
+    req.showRadio=now<showRadioUntil_ && !req.showScale;
     req.targetPresentation=targetPresentation;
     req.callbackTime=callbackTime;
     req.latency=latency;
@@ -351,35 +744,56 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
     Controls input{pad.throttle,pad.brake,
         std::clamp(pad.steer,-1.f,1.f),
         pressed(Key::reverse)>0 || pad.reverse,pressed(Key::handbrake)>0 || pad.handbrake};
-    simulation_->controls(req.race.pending()?Controls{}:input,req.paused,reset_,options_.ghost);
-    reset_=false;
-    auto snapshot=simulation_->read(req.sheet && review_.completed,req.session.racing()?&traffic_:nullptr);
-    if(req.sheet) {
-        if(!review_.initialized && !snapshot.trial.corner && snapshot.trial.last)
-            snapshot.trial=simulation_->read(true).trial;
-        review_.sync(snapshot.trial);
-        req.selectedTurn=review_.selected;
+    input.rack=pad.rack;
+    input.slot=pad.slot;
+    input.cycleTires=cycleTires_ || pad.cycleTires;
+    cycleTires_=false;
+    input.pit=pad.pit || pressed(Key::pit) || (req.padHints && pressed(Key::inset));
+    input.clutch=std::max(pad.clutch,pressed(Key::clutch));
+    input.shift=pad.shift?pad.shift:int(pressed(Key::upshift))-int(pressed(Key::downshift));
+    if(rehearsal_) driveDrill(input);
+    else if(duel_) {
+        auto held=keyboard_->consume();
+        if(!held.keys.direction) held.keys.direction=held.tap;
+        duel_->frame(req,track_,traffic_,{input,held.keys,reset_});
+        reset_=false;
+    } else {
+        simulation_->controls(req.race.pending()?Controls{}:input,req.paused,reset_,options_.ghost);
+        reset_=false;
+        auto snapshot=simulation_->read(req.sheet && review_.completed,req.session.racing()?&traffic_:nullptr);
+        if(req.sheet) {
+            if(!review_.initialized && !snapshot.trial.corner && snapshot.trial.last)
+                snapshot.trial=simulation_->read(true).trial;
+            review_.sync(snapshot.trial);
+            req.selectedTurn=review_.selected;
+        }
+        req.pose=snapshot.pose;
+        req.trail=snapshot.trail;
+        req.rubber=std::move(snapshot.rubber);
+        req.trial=snapshot.trial;
+        if(!req.race.pending() && snapshot.race.pending()) {
+            input_.clear();
+            keyboard_->clear();
+        }
+        req.race=snapshot.race;
+        req.retired=snapshot.retired;
+        req.traffic=req.race.active()?&traffic_:nullptr;
+        if(req.finished() && !req.paused && !options_.frames) {
+            req.paused=true;
+            pauseInput();
+            if(req.pose.damage.wrecked()) activate(Key::inspect);
+            else if(req.onPodium()) req.ceremony=.0001f;
+        } else if(req.podium()) {
+            req.ceremony+=float(std::clamp(req.intervalMs,0.,65.))*.001f;
+            if(req.ceremony>=Request::ceremonyLength) req.ceremony=0;
+        }
+        if(req.inspecting)
+            rotate(float(std::min(65.,req.intervalMs))*.00033f*(pressed(Key::left)-pressed(Key::right)));
+        req.time=float(snapshot.elapsed);
+        req.steps=snapshot.steps;
+        req.physicsMs=snapshot.physicsMs;
     }
-    req.pose=snapshot.pose;
-    req.trail=snapshot.trail;
-    req.trial=snapshot.trial;
-    if(!req.race.pending() && snapshot.race.pending()) {
-        input_.clear();
-        keyboard_->clear();
-    }
-    req.race=snapshot.race;
-    req.retired=snapshot.retired;
-    req.traffic=req.race.active()?&traffic_:nullptr;
-    if(req.finished() && !req.paused && !options_.frames) {
-        req.paused=true;
-        pauseInput();
-        if(req.pose.damage.wrecked()) activate(Key::inspect);
-    }
-    if(req.inspecting)
-        rotate(float(std::min(65.,req.intervalMs))*.00033f*(pressed(Key::left)-pressed(Key::right)));
-    req.time=float(snapshot.elapsed);
-    req.steps=snapshot.steps;
-    req.physicsMs=snapshot.physicsMs;
+    req.radio=radio_.update(req,garage_ || playback_.active);
     maxKmh_=std::max(maxKmh_,req.pose.kmh());
     // A real-time input session can also render into private textures for
     // regression tests. Only a CAMetalDrawable supplies presentation times.
@@ -396,6 +810,7 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
             data->display(index,d->presentedTime());
         });
     }
+    if(drawable && !garage_ && !photo_.active) scalePolicy_.update(req,latest());
     std::optional<Request> alternate;
     if(garage_) {
         garage_->receipt(req.race);
@@ -403,6 +818,7 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
         alternate=req;
         alternate->garage=&garage_->view();
         alternate->car=garage_->view().driver.car;
+        alternate->session=garage_->view().session;
         alternate->trial={};
         alternate->race={};
         alternate->trail={};
@@ -410,6 +826,43 @@ bool Drive::frame(CA::MetalDrawable* drawable,Controls pad,double targetPresenta
         alternate->pose={};
         alternate->camera=Camera::chase;
         alternate->motion=false;
+    } else if(playback_.active) {
+        int direction=int(pressed(Key::right)-pressed(Key::left));
+        if(edit_.take.active) {
+            if(export_ && export_->poll(edit_)) export_.reset();
+            edit_.advance(req.intervalMs*.001,direction);
+        } else if(!photo_.active) playback_.advance(req.intervalMs*.001,direction);
+        auto read=[&](const Playback& player) {
+            return duel_?duel_->tape().read(track_,player,video_):simulation_->broadcast(track_,player,video_);
+        };
+        Playback frame=edit_.take.active?edit_.take:playback_;
+        if(photo_.active) {
+            photo_.advance(req.width,req.height,direction,float(req.intervalMs*.001));
+            frame.cursor=photo_.cursor(frame.cursor,frame.duration);
+        }
+        bool recorded=read(frame);
+        if(recorded && photo_.active && frame.cursor!=playback_.cursor && !photo_.sameTake(video_))
+            recorded=read(playback_); // teleport, pit cut or change of driver
+        if(recorded) {
+            alternate=tvView(req,video_);
+            alternate->session=options_.session;
+            alternate->selectedLight=options_.light;
+            if(edit_.take.active) {
+                alternate->muted=!edit_.stereo || req.muted;
+                alternate->program=edit_.preview();
+                alternate->hud=!edit_.preview() || edit_.overlay;
+                if(!edit_.preview()) alternate->edit=&edit_;
+            } else if(photo_.active) {
+                photo_.compose(*alternate,track_);
+                if(photo_.requested && photo_.sample>Photo::samples) savePhoto(*alternate);
+            }
+        } else {
+            export_.reset();
+            edit_={};
+            photo_={};
+            req.paused=playback_.wasPaused || req.finished();
+            playback_={};
+        }
     } else if(req.sheet && review_.playing) {
         review_.advance(req.intervalMs*.001,pressed(Key::right)-pressed(Key::left));
         if(auto clip=simulation_->review(review_.completed,review_.selected,review_.position,review_.details)) {

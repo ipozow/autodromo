@@ -21,6 +21,11 @@ class Distribution(unittest.TestCase):
                 names = {name.removeprefix("Autodromo/") for name in package.namelist()}
                 self.assertEqual(len(names), len(package.infolist()))
                 self.assertIn("NOTICE", names)
+                self.assertIn("tools/Medir-FPS.command", names)
+                self.assertTrue(package.getinfo("Autodromo/tools/Medir-FPS.command").external_attr >> 16 & 0o100)
+                self.assertTrue(package.getinfo("Autodromo/tools/Telemetria.command").external_attr >> 16 & 0o100)
+                for file in ("tools/telemetria.py", "tools/telemetria.html.in", "tests/test_telemetria.py"):
+                    self.assertIn(file, names)
                 self.assertIn("shaders/Studio.h", names)
                 self.assertIn("src/sim/Records.cpp", names)
                 for unit in ("Race", "RacingLine", "Racecraft"):
@@ -36,6 +41,12 @@ class Distribution(unittest.TestCase):
                     self.assertIn(f"docs/{doc}.md", names)
                 for image in ("conditions", "guide", "inspection", "awards", "settings"):
                     self.assertIn(f"docs/{image}.png", names)
+                for file in ("server/host.cpp", "server/Iniciar.command", "server/standings.py",
+                             "src/app/PitRadio.hpp", "tools/kit_telemetry.py", "tools/Weekend.hpp",
+                             "tools/league_kit.py", "tools/fps.py", "cmake/Metal.cmake"):
+                    self.assertIn(file, names)
+                command = package.getinfo("Autodromo/server/Iniciar.command")
+                self.assertTrue(command.external_attr >> 16 & 0o100)
                 self.assertIn("tools/Cockpit.cpp", names)
                 self.assertIn("src/render/BladePath.h", names)
                 self.assertIn("assets/Spa.bht", names)

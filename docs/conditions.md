@@ -1,6 +1,12 @@
 # Weather, driving aids and damage on Mac
 
-From the [garage](garage.md), press **O** or choose **Ajustes**. Select the weather with the arrow keys and Enter, then use the four switches on the right. Select **Listo** and start an event. With a gamepad, use **Menu**, the D-pad and **A**. The same settings apply for a whole run. Starting a new run saves the selection for that driver.
+From the [garage](garage.md), press **O** or choose **Ajustes**. Select the weather with the arrow keys and Enter, then adjust the four driving aids and the optional pit radio. Select **Listo** and start an event. With a gamepad, use **Menu**, the D-pad and **A**. The preset is fixed in time trials. In practice and racing, **Carrera → Reglas → Clima y luz** can start a moving front. Starting a new run saves the selection for that driver.
+
+## Moving weather
+
+Select **Dinámicos** or launch with `--dynamic` for a 228-second weather cycle. From a dry start the clouds build first. Rain begins around 28 seconds, reaches full intensity around 57 seconds and fades by 105 seconds. The surface can stay wet up to the 182-second mark. Starting in rain or a storm changes the first part of the cycle. The day and night lighting cycle runs over six minutes. **K** can also select a fixed night through the garage. The same simulation clock drives conditions in the TV replay.
+
+The sky pass integrates density through a cloud layer. Its coverage also controls the direct light and cloud shadows. Wet asphalt combines environmental lighting, actual vehicle and venue reflections, lights and surface roughness. Wheel passes break up those reflections. Persistent tyre deposits, dust, spray, wheel pickup and the windscreen film have separate lifetimes. An individual droplet is a visual approximation.
 
 ## Reading the road
 
@@ -11,6 +17,10 @@ From the [garage](garage.md), press **O** or choose **Ajustes**. Select the weat
 | **Tormenta** | Standing water, spray and fog make the road harder to read. The two sides of the car can meet different amounts of water. | Leave space to the car ahead. Watch its brake lamps through the spray. |
 
 The renderer and physics solver sample the [same road field](../src/sim/RoadFilm.h). Each wheel picks up and sheds water over several steps. The field describes relative coverage. It has no measured depth or flow between patches. Water cools the tires and brakes. The wipers and [their sound](sound.md) follow one cycle, including the rest at the bottom of each sweep.
+
+In a wet race against the computer, each passing car sweeps two narrow tracks through the water. A following tire encounters less standing water, generates less spray and regains some grip. A heavy shower can refill a single pass in roughly seven seconds. Look for broken reflections behind a braking car. The underlying pavement stays wet. These rates are tuning parameters. The surface resets on a fresh start and timed laps use a fixed field.
+
+The [surface history](../src/sim/WaterLine.hpp) follows the circuit through the start line. Replays and the mirrors use the same cells as the tire solver. CSV channels `swept_fl`, `swept_fr`, `swept_rl` and `swept_rr` range from zero for untouched water to one for maximum displacement. Compare them with `water_film` and the `mu_*` channels to see how the effect differs across the two axles.
 
 In a wet race, the car ahead leaves mist over the line its rear tires took. Entering that mist adds fine drops to the windscreen. The patter and the amount of water can differ between the two sides. The next sweep clears the drops in the path of each blade. Look for a clearer sightline before committing to an overtake.
 
@@ -63,4 +73,4 @@ Press **P** and then **J** to pause and inspect. On a gamepad, use **Menu** and 
 
 A punctured rear tire can make it impossible to pull away on a steep hill, particularly in the wet. Try gentle throttle or short taps on the accelerator. A hint appears near standstill and fades as the car picks up speed. If it cannot climb, press **P** and then **Enter** to start a new session with the car repaired. On a gamepad use **Menu** and then **A**. This abandons the unfinished run.
 
-The [vehicle model](dynamics.md#impact-and-recovery) resolves planar contacts. The [bodywork](cockpit.md#collision-geometry) uses controlled folds and rigid pieces. Flying fragments are visual effects. The model cannot reconstruct real crashes, predict occupant loads or reproduce arbitrary tearing of a chassis.
+The [vehicle model](dynamics.md#chassis-contact-and-rollovers) uses three-dimensional contact hulls and can roll over after a severe lateral impact. The [bodywork](cockpit.md#collision-geometry) uses controlled folds and rigid pieces. Flying fragments are visual effects. The model cannot reconstruct real crashes, predict occupant loads or reproduce arbitrary tearing of a chassis.

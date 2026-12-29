@@ -1,4 +1,5 @@
 #include "Track.hpp"
+#include "PitLane.hpp"
 #include <array>
 #include <limits>
 
@@ -46,6 +47,45 @@ Track::Track(Circuit id,const std::filesystem::path& assets) : id_(id) {
     }
     bounds();
 }
+Track::Track(TestCourse course):id_(Circuit::bahia) {
+    if(course==TestCourse::handlingPad) {
+        // Analytic flat asphalt for measured steering inputs. The car may
+        // drive an arbitrary slalom, spiral or reversing manoeuvre.
+        handlingPad_=true;
+        step_=length_=stripLength;
+        mapSize_={length_,length_};
+        Station flat{{0,0},{0,-1}};
+        flat.width=flat.leftWall=flat.rightWall=.5f*length_;
+        stations_.push_back(flat);
+        return;
+    }
+    // Keep the test vehicle clear of the joins, including the final
+    // stop after a mile of cooling. Both circles are mirror images.
+    bool straight=course==TestCourse::dragStrip;
+    float direction=course==TestCourse::counterClockwise?-1.f:1.f;
+    float side=straight?stripLength:0.f;
+    float r=skidRadius;
+    length_=2*(side+pi*r);
+    int count=straight?int(std::ceil(length_/1.25f)):768;
+    step_=length_/count;
+    stations_.reserve(count);
+    for(int i=0;i<count;++i) {
+        float station=i*step_;
+        bool returning=2*i>=count;
+        float d=station-(returning?.5f*length_:0.f);
+        float angle=std::max(0.f,d-side)/r;
+        float sine=std::sin(angle),cosine=std::cos(angle);
+        V2 p{-r*cosine,-std::min(d,side)-r*sine},f{sine,-cosine};
+        if(returning) {
+            p={-p.x,-side-p.y};
+            f=-f;
+        }
+        p.x*=direction;
+        f.x*=direction;
+        stations_.push_back({p,f,station,d<side?0:direction/r});
+    }
+    bounds();
+}
 void Track::bounds() {
     V2 lo=stations_[0].point,hi=lo;
     for(const auto& st:stations_) {
@@ -57,6 +97,12 @@ void Track::bounds() {
 }
 
 Station Track::at(float s) const {
+    if(handlingPad_) {
+        auto station=stations_.front();
+        station.distance=s;
+        station.point={0,-s};
+        return station;
+    }
     s = wrapped(s, length_);
     float q = s/step_;
     int i = std::min(int(q), int(stations_.size())-1);
@@ -78,6 +124,7 @@ Station Track::at(float s) const {
 }
 
 Contact Track::project(V2 p, int hint) const {
+    if(handlingPad_) return {at(-p.y),p.x,0,Surface::asphalt};
     const int n = int(stations_.size());
     bool local = hint>=0 && hint<n;
     float best = std::numeric_limits<float>::max(), frac{};
@@ -94,7 +141,11 @@ Contact Track::project(V2 p, int hint) const {
     Station atPoint = at((segment+frac) * step_);
     float x = simd_dot(p-atPoint.point, rightOf(atPoint.forward));
     auto surface=surfaceAt(x,atPoint.width);
-    if(surface==Surface::gravel) surface=outerSurface(stations_[segment].distance);
+    if(surface==Surface::gravel) {
+        float s=stations_[segment].distance;
+        surface=!elevated() && x>0 && PitLane::apron(std::remainder(s,length_))?
+            Surface::runoff:outerSurface(s);
+    }
     return {atPoint,x,segment,surface};
 }
 Surface Track::outerSurface(float s) const {

@@ -7,6 +7,8 @@ xcuserdata/
 /.cache/
 /compile_commands.json
 __pycache__/
+/Vuelta-*/
+/tools/Vuelta-*/
 # Historical runs are distributed with the preview release.
 /docs/mediciones/
 /CMakeUserPresets.json

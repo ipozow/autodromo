@@ -1,12 +1,23 @@
 #include "Metrics.hpp"
 #include "sim/Vehicle.hpp"
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <cstdio>
 #include <fstream>
 #include <numeric>
 #include <stdexcept>
 
 namespace autodromo {
+// GPUStartTime / GPUEndTime use the host uptime clock. Convert ticks
+// explicitly so these diagnostics do not depend on steady_clock's epoch.
+double uptime() {
+    static const double seconds=[] {
+        mach_timebase_info_data_t tb{};
+        mach_timebase_info(&tb);
+        return 1.e-9*tb.numer/tb.denom;
+    }();
+    return double(mach_absolute_time())*seconds;
+}
 double memoryMiB() {
     task_vm_info_data_t info{};
     mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
@@ -19,6 +30,11 @@ const char* thermalName(unsigned state) {
 }
 void Sample::setWheelState(const Pose& p) {
     peakDeltaV=p.strike.peakDeltaV;
+    fuel=p.fuelL;
+    flow=p.litresPerHour;
+    clutch=p.clutch;
+    grime=p.dirt;
+    tumbling=p.tumble.active;
     for(unsigned i=0;i<p.wheels.size();++i) {
         const auto& w=p.wheels[i];
         wheelLoad[i]=w.load;
@@ -27,16 +43,23 @@ void Sample::setWheelState(const Pose& p) {
         brakeC[i]=w.brakeC;
         deflation[i]=w.deflation;
         pickup[i]=w.pickup;
+        wear[i]=w.wear;
+        kPa[i]=w.kPa;
+        friction[i]=w.friction;
+        swept[i]=w.swept;
     }
 }
 void Cadence::add(double ms) {
     if(!(ms>0 && std::isfinite(ms))) return;
+    overBudget-=intervals[cursor]>budget;
     lastMs=intervals[cursor]=float(ms);
+    overBudget+=lastMs>budget;
     cursor=(cursor+1)%window;
     n=std::min(window,n+1);
     auto sorted=intervals;
     std::sort(sorted.begin(),sorted.begin()+n);
     p95=sorted[(95*n-1)/100]; p99=sorted[(99*n-1)/100];
+    worstMs=sorted[n-1];
     double sum=std::accumulate(sorted.begin(),sorted.begin()+n,0.);
     fps=float(n*1000./sum);
 }
@@ -49,7 +72,11 @@ void Metrics::push(Sample s) {
     if(log.size()<limit) log.push_back(s);
     submitted.add(s.frameMs);
 }
-void Metrics::writeCSV(const char* path) const {
+void Metrics::writeCSV(const char* path,std::span<const double> serial,std::span<const FrameRelease> paced) const {
+    if(!paced.empty() && (!serial.empty() || paced.size()!=log.size()))
+        throw std::invalid_argument("Cronología de GPU incompatible");
+    if(!serial.empty() && serial.size()!=log.size())
+        throw std::invalid_argument("Faltan muestras de tiempo de fotograma");
     std::ofstream out(path);
     const bool profile=!log.empty() && log.front().frequency;
     out<<"frame,interval_ms,encode_cpu_ms,physics_ms,physics_steps,gpu_ms,footprint_mib,draw_calls,"
@@ -69,10 +96,21 @@ void Metrics::writeCSV(const char* path) const {
          "damage_fl,damage_fr,damage_rl,damage_rr,battery_fraction,power_kw,yaw_rate_rad_s,sideslip_rad,"
          "impact,retired,tire_fl_c,tire_fr_c,tire_rl_c,tire_rr_c,brake_fl_c,brake_fr_c,brake_rl_c,brake_rr_c,"
          "deflation_fl,deflation_fr,deflation_rl,deflation_rr,peak_delta_v_m_s,mirror_views,"
-         "race_crossing_s,penalty_s,track_cuts,classification_pending,pickup_fl,pickup_fr,pickup_rl,pickup_rr";
+         "race_crossing_s,penalty_s,track_cuts,classification_pending,pickup_fl,pickup_fr,pickup_rl,pickup_rr,"
+         "wear_fl,wear_fr,wear_rl,wear_rr,kpa_fl,kpa_fr,kpa_rl,kpa_rr,fuel_l,litres_hour,clutch,grime,tumbling,"
+         "dynamic_weather,rain,water_film,cloud_cover,race_grid,qualifying_s,yellow,local_yellow,"
+         "pit_request,pit_service,pit_remaining_s,pit_stops,sporting_penalty_s,"
+         "mu_fl,mu_fr,mu_rl,mu_rr,compound,pit_compound,range_m,energy_per_lap,goal_m,forecast_film,incidents,depleted,"
+         "swept_fl,swept_fr,swept_rl,swept_rr";
+    const bool timeline=(!serial.empty() || !paced.empty()) && log.front().timeline;
+    if(timeline) out<<",prepare_ms,record_ms,commit_ms,thread_ms,physics_thread_ms,queued_ms";
+    if(timeline && !serial.empty()) out<<",notify_ms,resume_ms";
+    if(!serial.empty()) out<<",serial_ms";
+    if(!paced.empty()) out<<",wake_ms,ready_ms";
     if(profile) out<<",gpu_hz,visibility_ms,probe_ms,shadow_ms,wet_ms,mirror_ms,inset_ms,world_ms,bloom_ms,composite_ms";
     out<<'\n';
     out.precision(15);
+    size_t sampleIndex=0;
     for(auto& s:log) {
         out<<s.id<<','<<s.frameMs<<','<<s.cpuMs<<','<<s.physicsMs<<','<<s.stepCount<<','
         <<s.gpuMs<<','<<s.footprintMiB<<','<<s.draws<<','<<s.triangles<<','<<s.mainTriangles
@@ -107,6 +145,24 @@ void Metrics::writeCSV(const char* path) const {
         out<<','<<s.peakDeltaV<<','<<s.mirrorViews<<','<<s.raceCrossing<<','<<s.penalty
            <<','<<s.trackCuts<<','<<s.classificationPending;
         for(float value:s.pickup) out<<','<<value;
+        for(float value:s.wear) out<<','<<value;
+        for(float value:s.kPa) out<<','<<value;
+        out<<','<<s.fuel<<','<<s.flow<<','<<s.clutch<<','<<s.grime<<','<<s.tumbling
+           <<','<<s.dynamic<<','<<s.rain<<','<<s.waterFilm<<','<<s.cloudCover<<','<<s.grid
+           <<','<<s.qualifying<<','<<s.yellow<<','<<s.localYellow<<','<<s.pitRequest
+           <<','<<s.pitService<<','<<s.pitLeft<<','<<s.stops<<','<<s.sporting;
+        for(float value:s.friction) out<<','<<value;
+        out<<','<<s.compound<<','<<s.pitCompound<<','<<s.range<<','<<s.energyPerLap
+           <<','<<s.goalMetres<<','<<s.forecastFilm<<','<<s.incidents<<','<<s.depleted;
+        for(float value:s.swept) out<<','<<value;
+        if(timeline) out<<','<<s.prepareMs<<','<<s.recordMs<<','<<s.commitMs<<','<<s.threadMs<<','<<s.physicsThreadMs
+                        <<','<<s.queuedMs;
+        if(timeline && !serial.empty()) out<<','<<s.notifyMs<<','<<s.resumeMs;
+        if(!serial.empty()) out<<','<<serial[sampleIndex++];
+        if(!paced.empty()) {
+            const auto& frame=paced[sampleIndex++];
+            out<<','<<(frame.woke-frame.scheduled)*1000.<<','<<(s.gpuEnd-frame.scheduled)*1000.;
+        }
         if(profile) {
             out<<','<<s.frequency;
             for(auto stage:s.stages) out<<','<<stage;

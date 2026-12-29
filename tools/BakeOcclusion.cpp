@@ -9,12 +9,13 @@ namespace {
 
 struct Face {
     V3 a,ab,ac,center;
-    U32 node,material,ordinal;
+    U32 node,material,ordinal,color;
 };
 struct Ray {
     V3 origin,dir,inv;
     U32 node,material;
     float closest,minimum;
+    U32 hitColor{};
 };
 struct Bounds {
     V3 lo{1e10f,1e10f,1e10f},hi{-1e10f,-1e10f,-1e10f};
@@ -79,7 +80,10 @@ class Occluders {
         float w=simd_dot(ray.dir,q)/det;
         if(w<0 || u+w>1) return;
         float t=simd_dot(f.ac,q)/det;
-        if(t>ray.minimum && t<ray.closest) ray.closest=t;
+        if(t>ray.minimum && t<ray.closest) {
+            ray.closest=t;
+            if constexpr(track) ray.hitColor=f.color;
+        }
     }
     void cast(U32 index,Ray& ray) const {
         const Node& node=nodes[index];
@@ -102,7 +106,8 @@ public:
                 // same piece of terrain. Transparent cards cannot occlude a ray
                 // as if their entire rectangular support were opaque.
                 while(i>=course->batches[batch].first+course->batches[batch].count) ++batch;
-                if(i<course->ridgeIndices || course->batches[batch].minDistance>0) continue;
+                if((i>=course->firstRidge && i<course->firstRidge+course->ridgeIndices) ||
+                   course->batches[batch].minDistance>0) continue;
             }
             const auto& v=mesh.vertices[mesh.indices[i]];
             U32 mat=v.tag&65535;
@@ -113,7 +118,9 @@ public:
             }
             auto a=v.position(),b=mesh.vertices[mesh.indices[i+1]].position();
             auto c=mesh.vertices[mesh.indices[i+2]].position();
-            faces.push_back({a,b-a,c-a,(a+b+c)/3,v.tag>>16,mat,i});
+            // The asphalt colour bytes carry tyre-line data, not a pigment.
+            U32 reflectance=mat==Road?0x474648u:mat==BuildingGlass?0x243442u:v.rgb;
+            faces.push_back({a,b-a,c-a,(a+b+c)/3,v.tag>>16,mat,i,reflectance});
         }
         if(!faces.empty()) build(0,U32(faces.size()));
         for(unsigned i=0;i<samples;++i) {
@@ -121,13 +128,13 @@ public:
             directions[i]={std::sqrt(r)*std::cos(theta),std::sqrt(r)*std::sin(theta),std::sqrt(1-r)};
         }
     }
-    U32 occlusion(const Vertex& v) const {
+    U32 occlusion(const Vertex& v,V3* bounce=nullptr) const {
         U32 mat=v.tag&65535;
         if(nodes.empty() || mat==Glass || mat==Screen || mat==LapDisplay || mat==Mirror || mat==HeadLight || mat==RearLight ||
            mat==StopLight || mat==ReverseLight) return 0;
         if constexpr(track) {
             if(mat==Leaves || mat==Bough || mat==Flag || mat==Wire || mat==Water ||
-               mat==Trunk || mat==TrackClock || mat==PitNumber || mat==Lamp ||
+               mat==Trunk || mat==Luminaire || mat==MarshalBoard || mat==TrackClock || mat==PitNumber || mat==Lamp ||
                mat==Banner || mat==DistanceBoard || mat==Sign ||
                mat==Pasture || (v.rgb>>24)>200) return 0;
         }
@@ -149,7 +156,19 @@ public:
             Ray ray{v.position()+n*bias,dir,inv,node,mat,reach,cutoff};
             cast(0,ray);
             float attenuation=1-ray.closest/reach;
-            if constexpr(track) attenuation*=attenuation;
+            if constexpr(track) {
+                // Cosine-distributed rays already account for projected area.
+                // Weight a single diffuse exchange by distance and estimate
+                // incident colour in linear light. Runtime sky and sun energy
+                // remain separate so the result follows rain and sunset.
+                if(attenuation>0 && ray.hitColor) {
+                    U32 c=ray.hitColor;
+                    V3 albedo=V3{float((c>>16)&255),float((c>>8)&255),float(c&255)}/255.f;
+                    V3 linear=albedo*(albedo*(albedo*.305306f+.682171f)+.012523f);
+                    *bounce+=linear*(attenuation/samples);
+                }
+                attenuation*=attenuation;
+            }
             // Soften the nearest contacts between the overlapping fabric layers.
             else if(fine) attenuation*=.65f+.35f*saturate(ray.closest/.002f);
             total+=attenuation;
@@ -177,19 +196,23 @@ void bakeOcclusion(Mesh& mesh) {
     });
 }
 
-std::vector<std::uint8_t> bakeTrack(const Scenery& scene) {
+std::vector<simd_uchar4> bakeTrack(const Scenery& scene) {
     const auto& mesh=scene.mesh;
     Occluders<true> bvh(mesh,&scene);
     auto* light=&bvh;
-    std::vector<std::uint8_t> result(mesh.vertices.size());
+    std::vector<simd_uchar4> result(mesh.vertices.size());
     auto* out=result.data();
     auto* vertices=mesh.vertices.data();
     size_t count=mesh.vertices.size();
     // Neighbouring rays hit similar parts of the static BVH.
     constexpr size_t block=256;
     dispatch_apply((count+block-1)/block,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t tile){
-        for(size_t i=tile*block;i<std::min((tile+1)*block,count);++i)
-            out[i]=static_cast<std::uint8_t>(light->occlusion(vertices[i]));
+        for(size_t i=tile*block;i<std::min((tile+1)*block,count);++i) {
+            V3 bounce{};
+            auto shade=light->occlusion(vertices[i],&bounce);
+            auto channel=[](float x) {return static_cast<unsigned char>(.5f+255.f*std::sqrt(saturate(x)));};
+            out[i]={channel(bounce.x),channel(bounce.y),channel(bounce.z),static_cast<unsigned char>(shade)};
+        }
     });
     return result;
 }

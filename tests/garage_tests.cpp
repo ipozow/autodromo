@@ -11,6 +11,245 @@ namespace {
 using Action=GarageAction;
 using Result=Garage::Result;
 using Page=GaragePage;
+void showroomBench(const fs::path& assets,const fs::path& store) {
+    Options opts;
+    opts.resources=assets;opts.records=store;
+    Garage::prepare(opts);
+    Track track(opts.circuit,assets);
+    Garage garage(opts,track,false);
+    const auto& m=garage.view();
+    garage.key(Key::career);
+    garage.choose({Action::section,unsigned(HubTab::dealer)});
+    garage.choose({Action::item,unsigned(Car::cala)});
+    garage.choose({Action::item,4});
+    auto before=m.session.setup;
+    auto credits=m.driver.career.credits;
+    garage.key(Key::inspect);
+    CHECK(m.testing() && !m.measured() && garage.moving());
+    auto awaitTrial=[&] {
+        for(int i=0;i<1500 && !m.measured();++i) {
+            garage.animate();
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        CHECK(m.measured() && m.hub.trials[0]->result.complete && m.hub.trials[1]->result.complete);
+    };
+    // Change part and surface mid-run. A stale worker must never label
+    // its previous result as the requested specification.
+    garage.animate();
+    garage.key(Key::times,true);
+    garage.key(Key::down);
+    CHECK(m.hub.surface==Weather::rain && m.hub.previewPart()==brakeKit);
+    awaitTrial();
+    CHECK(m.hub.trials[1]->result.hotC<m.hub.trials[0]->result.hotC);
+    garage.key(Key::up);
+    CHECK(!m.measured());
+    awaitTrial();
+    CHECK(m.hub.trials[1]->result.launch.to100<m.hub.trials[0]->result.launch.to100);
+    CHECK(m.driver.career.credits==credits && m.session.setup==before && m.session.weather==Weather::dry);
+    garage.choose({Action::section,unsigned(HubTab::workshop)});
+    garage.key(Key::mode,true);
+    CHECK(m.testing() && m.hub.advanced);
+    garage.key(Key::right);
+    CHECK(m.rigFor(1).setup.tune.bias==1 && !m.measured());
+    awaitTrial();
+    GarageLayout layout(m,1200,660);
+    for(auto button:{Action::compare,Action::changeSurface,Action::tuning}) {
+        auto box=layout.box(button);
+        CHECK(box.w>100 && layout.at(box.x+.5f*box.w,box.y+.5f*box.h).action==button);
+    }
+    garage.key(Key::pause,true);
+    CHECK(!m.testing() && m.page==Page::hub);
+    garage.key(Key::times,true);
+    garage.key(Key::clutch);
+    garage.key(Key::clutch);
+    CHECK(!m.testing() && m.hub.tab==HubTab::cups);
+}
+void leagueEditor(const fs::path& assets,const fs::path& store) {
+    Options opts;
+    opts.resources=assets;opts.records=store;
+    Garage::prepare(opts);
+    Track track(opts.circuit,assets);
+    Garage garage(opts,track,false);
+    const auto& menu=garage.view();
+    CHECK(menu.hub.league.origin==online::localHost);
+    CHECK(!fs::exists(store/"league.sqlite3"));
+    garage.key(Key::career);
+    garage.key(Key::clutch);
+    CHECK(menu.hub.tab==HubTab::online && menu.hub.count()==8);
+    garage.choose({Action::item,4});
+    garage.key(Key::left);
+    CHECK(menu.hub.league.access.mode==online::Match::visit);
+    garage.key(Key::confirm);
+    CHECK(menu.page==Page::invitation && !menu.hub.league.busy);
+    garage.key(Key::up,true);
+    garage.key(Key::right,true);
+    garage.key(Key::confirm,true);
+    CHECK(menu.input=="0");
+    garage.key(Key::left,true);
+    garage.key(Key::confirm,true);
+    CHECK(menu.input.empty());
+    garage.text("not a number");
+    CHECK(menu.input.empty() && !menu.message.empty());
+    garage.text("0011-234");
+    garage.key(Key::confirm);
+    CHECK(menu.editing() && !menu.message.empty());
+    GarageLayout numeric(menu,1200,660);
+    auto keypad=numeric.box(Action::character,8);
+    auto digit=numeric.at(keypad.x+keypad.w*.5f,keypad.y+keypad.h*.5f);
+    CHECK(digit.action==Action::character && digit.index==8);
+    garage.choose(digit);
+    CHECK(menu.input=="00112349");
+    garage.key(Key::pause);
+    CHECK(menu.page==Page::hub && !menu.hub.league.busy);
+    garage.choose({Action::item,0});
+    for(unsigned i=0;i<3;++i) garage.key(Key::up);
+    CHECK(menu.hub.row==5);
+    garage.key(Key::confirm);
+    CHECK(menu.page==Page::server && menu.editing() && menu.replaceName);
+    garage.text("http://no-tls.invalid");
+    garage.key(Key::confirm);
+    CHECK(menu.editing() && !menu.message.empty() && !fs::exists(store/"league.sqlite3"));
+    garage.key(Key::pause);
+    CHECK(menu.page==Page::hub && menu.hub.league.origin==online::localHost);
+    garage.key(Key::confirm);
+    garage.text("Liga.Example:8443/");
+    garage.key(Key::confirm);
+    CHECK(menu.page==Page::hub && !menu.hub.league.busy && menu.hub.league.origin=="https://liga.example:8443");
+    CHECK(online::preferredServer(store,opts.driver)==menu.hub.league.origin);
+    Garage reopened(opts,track,false);
+    CHECK(reopened.view().hub.league.origin==menu.hub.league.origin);
+    garage.apply(opts);
+    CHECK(opts.server==menu.hub.league.origin && !opts.serverExplicit);
+    garage.choose({Action::drivers});
+    garage.choose({Action::add});
+    garage.text("Mar");
+    garage.key(Key::confirm);
+    CHECK(menu.driver.id!=opts.driver && menu.hub.league.origin==online::localHost);
+    garage.key(Key::career);
+    garage.choose({Action::section,unsigned(HubTab::online)});
+    garage.choose({Action::item,5});
+    garage.choose({Action::apply});
+    CHECK(menu.page==Page::server);
+    auto touch=[&](Action action,unsigned k=0){
+        GarageLayout layout(menu,1200,660);
+        auto box=layout.box(action,k);
+        auto hit=layout.at(box.x+box.w*.5f,box.y+box.h*.5f);
+        CHECK(hit.action==action && hit.index==k);
+        garage.choose(hit);
+    };
+    touch(Action::shift);
+    for(unsigned key:{10,38,11,29,7,9}) touch(Action::character,key);
+    CHECK(menu.input=="https://q.w:80");
+    touch(Action::accept);
+    CHECK(!menu.editing() && menu.hub.league.origin=="https://q.w:80" && !menu.hub.league.busy);
+    garage.key(Key::confirm);
+    touch(Action::space);
+    touch(Action::accept);
+    CHECK(menu.hub.league.origin==online::localHost);
+    CHECK(online::preferredServer(store,opts.driver)=="https://liga.example:8443");
+    opts.server="https://override.example";
+    opts.serverExplicit=true;
+    Garage session(opts,track,false);
+    CHECK(session.view().hub.league.origin==opts.server);
+    for(auto bad:{"https://a..b","https://.invalid","http://127.0.0.1.remote.example",
+            "https://user@race.example","https://-liga.example","https://race.example:",
+            "https://race.example?flag","https://league.example:65536"}) CHECK(!online::validOrigin(bad));
+    CHECK(online::parseOrigin("127.0.0.1:8765")==online::localHost);
+}
+void wheelMenu(const fs::path& assets,const fs::path& store) {
+    SteeringWheel wheel;
+    Options opts;
+    opts.resources=assets;opts.records=store;opts.rig=&wheel;
+    Garage::prepare(opts);
+    Track track(opts.circuit,assets);
+    Garage garage(opts,track,false);
+    garage.key(Key::settings);
+    CHECK(garage.view().page==Page::settings);
+    auto press=[&](Action action,unsigned index=0) {
+        GarageLayout layout(garage.view(),1280,720);
+        auto b=layout.box(action,index);
+        CHECK(b.w>=40 && b.h>=40);
+        auto hit=layout.at((b.x+.5f*b.w)*layout.scale,(b.y+.5f*b.h)*layout.scale);
+        CHECK(hit.action==action && hit.index==index);
+        garage.choose(hit);
+    };
+    press(Action::peripherals);
+    CHECK(garage.view().page==Page::peripherals && !wheel.enabled);
+    garage.key(Key::confirm);
+    CHECK(wheel.enabled && garage.moving());
+    press(Action::axisUp,SteeringWheel::returnForce);
+    CHECK(!wheel.feedback && wheel.note);
+    wheel.connected=true;
+    wheel.installed.fill(true);
+    wheel.poll({.steer=.55f});
+    auto profileAtStart=wheel.profile.pack();
+    press(Action::axisUp,SteeringWheel::returnForce);
+    CHECK(std::abs(wheel.feedback-.05f)<.0001f && !wheel.dirty);
+    for(int k=0;k<10;++k) garage.key(Key::right,true);
+    CHECK(std::abs(wheel.feedback-.30f)<.0001f);
+    for(int k=0;k<10;++k) press(Action::axisDown,SteeringWheel::returnForce);
+    CHECK(!wheel.feedback && wheel.profile.pack()==profileAtStart);
+    press(Action::axisUp,SteeringWheel::calibrate);
+    CHECK(!wheel.learning && wheel.note);
+    wheel.poll({.steer=.03f,.pedals={.01f,.02f,.03f}});
+    garage.key(Key::confirm);
+    CHECK(wheel.learning);
+    wheel.poll({.steer=-.72f,.pedals={.96f,.83f,.3f}});
+    auto factory=wheel.profile.pack();
+    garage.key(Key::confirm);
+    CHECK(wheel.note && wheel.learning && factory==wheel.profile.pack());
+    wheel.poll({.steer=.88f,.pedals={.04f,.07f,.94f}});
+    garage.key(Key::confirm);
+    CHECK(!wheel.learning && wheel.dirty);
+    auto center=wheel.poll({.steer=.03f,.pedals={.01f,.02f,.03f}});
+    CHECK(center.rack && !center.steer && !center.brake && !center.clutch && !center.throttle);
+    auto lock=wheel.poll({.steer=-.72f,.pedals={.96f,.83f,.94f}});
+    CHECK(lock.steer==-1 && lock.throttle==1 && lock.brake==1 && lock.clutch==1);
+    auto output=wheel.poll({.steer=.88f,.slot=4});
+    CHECK(output.steer==1 && output.slot==Controls::noPattern);
+    press(Action::axisUp,SteeringWheel::gearbox);
+    CHECK(!wheel.profile.pattern && wheel.note);
+    wheel.pattern=true;
+    garage.key(Key::confirm);
+    CHECK(wheel.poll({.slot=5}).slot==5);
+    press(Action::axisDown,SteeringWheel::lock);
+    CHECK(wheel.profile.travel==95);
+    press(Action::axisUp,SteeringWheel::deadZone);
+    CHECK(wheel.profile.deadZone==2);
+    float before=wheel.poll({.pedals={0,.45f,0}}).brake;
+    press(Action::axisUp,SteeringWheel::brakeCurve);
+    CHECK(wheel.poll({.pedals={0,.45f,0}}).brake<before);
+    WheelProfile profile;
+    auto saved=wheel.profile.pack();
+    CHECK(profile.load(saved) && profile.pack()==saved);
+    for(unsigned i=0;i<saved.size();++i) {
+        auto bad=saved;
+        bad[i]=std::numeric_limits<float>::quiet_NaN();
+        CHECK(!profile.load(bad) && profile.pack()==saved);
+    }
+    wheel.installed={false,false,false};
+    auto mixed=wheel.poll({.steer=.7f},{.throttle=.71f,.brake=.25f,.clutch=.83f});
+    CHECK(mixed.throttle==.71f && mixed.brake==.25f && mixed.clutch==.83f && mixed.steer>.5f);
+    auto invalid=wheel.poll({.steer=std::numeric_limits<float>::infinity()});
+    CHECK(!invalid.rack && !wheel.validSignal);
+    wheel.poll({});
+    press(Action::axisUp,SteeringWheel::returnForce);
+    press(Action::axisUp,SteeringWheel::restore);
+    CHECK(factory==wheel.profile.pack() && !wheel.feedback);
+    press(Action::axisUp,SteeringWheel::calibrate);
+    garage.key(Key::pause);
+    CHECK(!wheel.learning && garage.view().page==Page::settings);
+    garage.key(Key::mode,true);
+    CHECK(garage.view().page==Page::peripherals);
+    press(Action::done);
+    CHECK(garage.view().page==Page::settings);
+    wheel.adjust(SteeringWheel::returnForce,1);
+    CHECK(wheel.feedback>0);
+    wheel.unplug();
+    CHECK(wheel.enabled && !wheel.connected && !wheel.dirty && !wheel.feedback);
+    garage.key(Key::lookBack);
+    CHECK(garage.view().page==Page::peripherals);
+}
 void staleCards(const fs::path& assets,const fs::path& store) {
     RecordBook db(store);
     auto other=db.create("Eva");
@@ -78,6 +317,93 @@ void boxes(const GarageView& view) {
         }
     }
 }
+void handbook(const fs::path& assets,const fs::path& folder) {
+    Options opts;
+    opts.resources=assets;
+    opts.records=folder;
+    Garage::prepare(opts);
+    Track track(opts.circuit,assets);
+    Garage garage(opts,track,true);
+    auto& m=garage.view();
+    auto car=m.driver.car;
+    auto money=m.driver.career.credits;
+    auto check=[&] {
+        CHECK(m.canResume && !m.hub.league.busy && m.driver.car==car);
+        CHECK(m.driver.career.credits==money && m.session.event.kind==EventKind::free);
+    };
+    boxes(m);
+    garage.key(Key::hud);
+    CHECK(m.guide && *m.guide==HubTab::school);
+    boxes(m);
+    garage.key(Key::up);
+    CHECK(*m.guide==HubTab::online);
+    auto angle=m.orbit;
+    garage.rotate(.3f);
+    CHECK(garage.choose({Action::resume})==Result::stay);
+    CHECK(garage.choose({Action::start})==Result::stay);
+    CHECK(garage.choose({Action::apply})==Result::stay);
+    CHECK(m.orbit==angle && m.guide);
+    garage.key(Key::pause);
+    CHECK(m.page==Page::cars && !m.guide);
+    garage.key(Key::settings);
+    auto choice=m.choice;
+    garage.key(Key::times,true);
+    CHECK(m.guide);
+    garage.key(Key::right,true);
+    garage.key(Key::pause,true);
+    CHECK(m.page==Page::settings && m.choice==choice && !m.guide);
+    garage.key(Key::settings);
+    for(unsigned i=0;i<hubTitles.size();++i) {
+        garage.choose({Action::home});
+        garage.choose({Action::handbook});
+        CHECK(m.guide);
+        garage.choose({Action::chapter,i});
+        CHECK(m.guide==HubTab(i));
+        CHECK(garage.key(Key::confirm)==Result::stay);
+        CHECK(!m.guide && m.hub.tab==HubTab(i) && m.page==Page::hub);
+        garage.key(Key::hud);
+        CHECK(m.guide==m.hub.tab);
+        garage.choose({Action::back});
+        CHECK(!m.guide && m.page==Page::hub);
+        check();
+    }
+}
+void itinerary() {
+    GarageView m;
+    m.driver.id=1;
+    m.driver.car=Car::filo;
+    auto& s=m.hub.stable;
+    auto check=[&](HubTab tab,unsigned row,Car expected) {
+        auto action=m.nextObjective();
+        CHECK(action.tab==tab && action.row==row && action.car==expected);
+    };
+    CHECK(m.itinerary());
+    check(HubTab::school,0,Car::cala);
+    s.license=1;
+    check(HubTab::cups,0,Car::cala);
+    s.fleet[unsigned(Car::filo)].owned=true;
+    check(HubTab::cups,0,Car::filo);
+    s.championships[0].rounds=3;
+    check(HubTab::school,1,Car::bruma);
+    s.license=2;
+    check(HubTab::school,2,Car::arco);
+    s.license=3;
+    check(HubTab::cups,1,Car::filo);
+    s.championships[1].rounds=3;
+    CHECK(m.nextObjective().tab==HubTab::challenges && !m.nextObjective().row);
+    s.weeklyWon=true;
+    s.challenges=3;
+    check(HubTab::challenges,3,Car::filo);
+    s.challenges=15;
+    check(HubTab::school,0,Car::cala);
+    s.certificates={60,175,179};
+    check(HubTab::cups,1,Car::filo);
+    m.canResume=true;
+    CHECK(!m.itinerary());
+    m.canResume=false;
+    m.saving=true;
+    CHECK(!m.itinerary());
+}
 void test(const fs::path& assets,const fs::path& store) {
     Options settings;
     settings.resources=assets;
@@ -91,6 +417,11 @@ void test(const fs::path& assets,const fs::path& store) {
     Track track(settings.circuit,assets);
     Garage app(settings,track,false);
     auto& ui=app.view();
+    for(bool pad:{false,true}) {
+        CHECK(app.key(pad?Key::pause:Key::add,pad)==Result::stay);
+        CHECK(ui.page==Page::hub && ui.hub.tab==HubTab::school && !ui.hub.row && ui.session.event.kind==EventKind::free);
+        app.choose({Action::home});
+    }
     CHECK(ui.driver.name=="Piloto 1" && !ui.canResume && ui.driver.car==Car::bruma);
     CHECK(ui.maps[0].turns==8 && ui.maps[1].turns==23);
     CHECK(ui.maps[1].names[0]!=nullptr && ui.maps[0].length>1800);
@@ -109,6 +440,17 @@ void test(const fs::path& assets,const fs::path& store) {
     CHECK(ui.session.aids.traction && ui.session.aids.active());
     app.choose({Action::aid,2});
     app.choose({Action::aid,3});
+    auto sameSettings=ui.session;
+    app.key(Key::down,true);
+    app.key(Key::confirm,true);
+    CHECK(ui.choice==7 && !ui.teamRadio && ui.session==sameSettings);
+    Options muted;
+    app.apply(muted);
+    CHECK(!muted.view.teamRadio);
+    app.key(Key::down,true);
+    CHECK(ui.choice==8);
+    app.choose({Action::aid,4});
+    CHECK(ui.teamRadio);
     app.choose({Action::weather,2});
     CHECK(ui.key().weather==Weather::storm && ui.session.aids.stability && ui.session.aids.abs);
     app.key(Key::settings);
@@ -367,6 +709,11 @@ int main(int argc,char** argv) {
     CHECK(argc==2);
     auto temp=fs::temp_directory_path()/("ad-menu-"+std::to_string(getpid()));
     CHECK(fs::create_directory(temp));
+    itinerary();
+    handbook(argv[1],temp/"guide");
+    showroomBench(argv[1],temp/"bench");
+    leagueEditor(argv[1],temp/"league");
+    wheelMenu(argv[1],temp/"wheel");
     test(argv[1],temp/"Records");
     staleCards(argv[1],temp/"stale");
     fs::remove_all(temp);

@@ -27,15 +27,25 @@ At speed the first 125 ms of keyboard steering are gentle, then the available an
 - **T** opens graphs for speed, brake, throttle and lateral offset at 65 evenly spaced stations. White is your lap and cyan is the reference. Rightward displacement is positive. The plan view labeled **TRAZADAS** uses equal horizontal and vertical scales. The orange bar marks the apex. Each dot follows its recording's time from entry. The table compares entry, apex and exit speeds.
 - **F** returns to the sheet. **P** or **Esc** resumes driving. The simulation and lap clock stop during analysis. Replay has its own clock.
 
+## Repeating one corner
+
+Press **F** in a timed session, choose a completed turn and press **Enter**. **D** selects the largest comparable loss. Practice uses a complete local snapshot from the approach, including wheel motion, tyre heat, energy, suspension and speed. The original lap stays suspended. The coach can compare against your own passage, a local record, the previous lap, an instructor or a compatible downloaded rival. Another driver's recording is a reference path. It never supplies a vehicle state to the physics integrator.
+
+Match the indicated braking distance and offset. The first sustained brake input over the threshold marks your braking point. The result separates entry and exit deltas, compares apex and exit speed, and suggests one change. The suggestion is a testable adjustment based on the selected reference. It does not establish a unique cause for the loss.
+
+The Mac report aligns 65 first-passage samples at equal distances. White follows the practice attempt, cyan the target. The orange apex marker stays at the same station on the map and speed plot. The highlighted interval spans one quarter of the measured corner. Its number is the change in the time gap within that interval, which can differ from the whole-corner deficit. When every quarter is within 25 ms, the report shows **Ritmo estable**. The compact touch report gives the start and end distances.
+
+Press **R** to repeat the same approach, **G** to hide or show the reference, or **P** to return to the sheet. A crash, prolonged excursion, reversal or timeout ends the attempt. A practice attempt does not replace the original lap or earn credits. The [school](career.md#driving-school) supplies nine independent practice scenarios for a new profile.
+
 ## Example at The Dipper
 
 ![Second lap timing sheet identifying the largest loss in turn 14](tiempos-sector.png)
 
-The [scripted drive](testing.md#captures-and-preview) took 3:17.997 and 3:18.998. The timing sheet shows a loss of 1,001 ms, including 907 ms in sector one. It subtracts the rounded readings so the splits add up to the displayed total. Full-precision crossing times decide which lap to store as the record. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
+The [scripted drive](testing.md#captures-and-preview) took 3:17.992 and 3:18.983. The timing sheet shows a loss of 991 ms, including 903 ms in sector one. It subtracts the rounded readings so the splits add up to the displayed total. Full-precision crossing times decide which lap to store as the record. The largest isolated corner loss was turn 14. Choose **D** in the timing sheet, then **Space** and **T**.
 
 ![Track plan and speed comparison for turn 14](analisis-dipper.png)
 
-The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 60 ms by the exit. These add to 147 ms. The 96 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
+The red car entered at 61 km/h against 62 km/h for the ghost. It lost 87 ms to the apex and another 60 ms by the exit. These add to 147 ms. The 97 ms at the cursor refers to the specific replay instant shown. The graph compares speeds at equal track distance. To keep displayed totals consistent the second split is the difference between the rounded readings.
 
 ## Extended gamepad
 
@@ -60,3 +70,22 @@ Every completed valid timed lap saves in the background. **Tiempos** in the [gar
 If a second session sets a faster time while you drive, the next successful lap save checks that result and updates **Mejor personal**. An exact tie keeps the recording saved first. **Vuelta anterior** still follows your own last valid lap.
 
 Interactive sessions write to the system SQLite database in the app's Records directory. Each transaction commits the timing data and any new best recording together. The game validates old ADGH0003 ghosts before a one-time import to the first driver's Bruma S6. The [storage guide](garage.md#local-storage-and-migration) explains the paths, save messages and backup procedure.
+
+## Offline lap review
+
+Close the game after saving a valid personal best. Run [Telemetria.command](../tools/Telemetria.command) on the same Mac. It reads the selected profile in read-only mode. Choose a lap by number and open `Telemetria.html` in the new `Vuelta-` folder. Python 3.9+ and a browser with JavaScript are sufficient. The review works offline. The launcher keeps results under `build` in a source tree or alongside a standalone copy.
+
+- Drag on the graphs, click the car's recorded path or use the distance slider with the keyboard. The three traces show ground speed, brake and throttle. The first two are overlaid with a dashed trace when comparing two laps. The vertical dashed lines mark recorded sector crossings.
+- Select a braking zone to see the entry and release speeds. A zone starts at 15% brake. Applications separated by at most 6 m merge into one. Ignore zones shorter than 5 m. The comparison finds the nearest reference onset within 75 m. For the change in time it starts 10 m before the earlier onset and ends 45 m beyond the later release, clamped to the lap. The result can include another turn. Treat it as a place to investigate.
+- Save one review before trying to beat it. In the next report select **Comparar con CSV** and the earlier `vuelta.csv`. The signed gap uses time in the open report minus reference time at equal station. Positive means slower. Reversing does not erase a first crossing.
+- External references need an unquoted comma-separated header with `time_s,distance_m,speed_kmh,brake`, decimal points and a 0–1 brake signal. Use the same direction and course stationing. The viewer accepts up to 400,000 rows, 48 MiB, one second between samples and 0.25% length mismatch. It removes the reference time origin and scales station to the finish. Similar total distance alone does not guarantee alignment.
+
+The [exporter](../tools/telemetria.py) checks the recorded checksum, tape layout and time axis. The CSV preserves the 120 Hz samples and the interpolated finish. Local x and z are the ground plane. Rack angle and yaw rate use radians and radians per second. The chart resamples by station. These files include driving data. Neither contains the driver's name, credentials, wallet or file paths. They cannot be submitted as verified league results.
+
+```sh
+python3 tools/telemetria.py --list
+python3 tools/telemetria.py --lap 1 --out build/Vuelta-1
+python3 tests/test_telemetria.py build/compat/exchange_tests -v
+```
+
+Use `--database /path/to/Autodromo.sqlite3` for an offline copy of a version 11 record book. Only personal bests of the selected profile are listed. A new output directory is required to keep previous reports intact.

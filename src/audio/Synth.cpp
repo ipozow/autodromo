@@ -38,10 +38,13 @@ void approach(BrakeVoice& voice,const BrakeVoice& target,bool advancing) {
 // Validate one control snapshot per callback. Invalid inputs must never
 // poison an integrator or reach a delay-line index.
 void constrain(Sound& p) {
+    if(!std::isfinite(p.serviceDuration) || p.serviceDuration<1 || p.serviceDuration>120 ||
+       !(p.serviceTime>=0 && p.serviceTime<=p.serviceDuration)) p.serviceTime=-1;
     if(unsigned(p.car)>=cars.size()) p.car=Car::bruma;
     p.rpm=bounded(p.rpm,0,spec(p.car).electric()?20000:9000);
     p.speed=bounded(p.speed,-150,150);
     p.gain=bounded(p.gain,0,.95f);
+    if(!(p.ceremony>=0 && p.ceremony<=11.f)) p.ceremony=-1;
     p.rate=bounded(p.rate,.70f,1.5f);
     if(!p.rate) p.rate=1;
     p.throttle=bounded(p.throttle);p.slip=bounded(p.slip);
@@ -52,6 +55,7 @@ void constrain(Sound& p) {
     p.trackside=bounded(p.trackside);p.air=bounded(p.air);
     p.left=bounded(p.left,0,2);p.right=bounded(p.right,0,2);
     p.wet=bounded(p.wet);p.powerKW=bounded(p.powerKW,-1000,1000);
+    p.precipitation=p.precipitation<0?p.wet:bounded(p.precipitation);
     p.brake=bounded(p.brake);p.driveDamage=bounded(p.driveDamage);
     p.slipPan=bounded(p.slipPan,-1,1);
     p.windPan=bounded(p.windPan,-.5f,.5f);
@@ -340,11 +344,11 @@ float Synth::Contact::process(const Sound& p,unsigned side,float noise,float sho
     // Rain keeps striking a stationary roof. Tire spray needs both wheel
     // load and motion over a wet, paved surface.
     droplet*=.976f;
-    if(rain>1.f-.006f*p.wet) droplet+=.27f+.22f*shot;
+    if(rain>1.f-.006f*p.precipitation) droplet+=.27f+.22f*shot;
     mist+=.24f*(rain-mist);
     float drops=roof.filter(droplet*(1+noise),.104f,.33f)*(.75f+1.8f*p.cabin);
     float wash=splash.filter(tire.film*noise,.079f,.75f);
-    float water=.026f*p.wet*rain+(.092f*tire.spray+.047f*tire.film)*(rain-mist)+.48f*wash+drops;
+    float water=.026f*p.precipitation*rain+(.092f*tire.spray+.047f*tire.film)*(rain-mist)+.48f*wash+drops;
     return road+impact+1.9f*flap+ribs+water;
 }
 
@@ -602,6 +606,116 @@ Synth::Pair Synth::PassBy::run(const EngineVoice& target,float noise,unsigned id
     far=std::lerp(far,shadow,.027f*delay);
     return {signal.left*(signal.delay>0?far:filtered),signal.right*(signal.delay<0?far:filtered)};
 }
+// Air tools accelerate freely until the nut seats. The hammer then
+// ratchets against a resonant socket and the loaded suspension. Each side
+// has independent noise and a slightly different time and tool speed.
+float Synth::Bay::sample(float t,float duration,float spread) noexcept {
+    t-=.056f*spread;
+    auto gate=[&](float start,float end,float attack,float release) {
+        return unit((t-start)/attack)*unit((end-t)/release);
+    };
+    float noise=nextNoise(seed);
+    float lift=gate(.27f,1.38f,.073f,.19f)+gate(duration-2.05f,duration-1.05f,.042f,.33f);
+    float turn=gate(1.60f,2.59f,.095f,.123f)+gate(8.55f,9.56f,.064f,.108f);
+    float tight=unit((t-8.65f)*2.24f)+1.f-unit((t-1.59f)*2.26f);
+    float rate=turn*(1.f-.67f*tight);
+    phase+=step*(182.f+810.f*rate+39.f*spread);
+    if(phase>tau) phase-=tau;
+    hammer+=(25.f+spread*3.4f+15.f*rate)/sampleRate;
+    if(hammer>1) hammer-=1;
+    float knock=unit(1.f-hammer*18.f)*(1.f+.3f*noise);
+    float contact=gate(4.02f,4.19f,.015f,.12f)+gate(8.09f,8.25f,.012f,.135f);
+    float impulse=turn*knock*(.53f+.77f*tight);
+    float ring=socket.filter(impulse*noise,.317f,.123f);
+    float thud=body.filter(.9f*impulse+contact*noise,.027f,.21f);
+    float air=valve.filter(noise*(.18f*lift+.074f*turn),.49f,.42f);
+    return .097f*lift*noise+air+.61f*ring+.29f*thud+
+            turn*(.061f*std::sin(phase)+.017f*std::sin(phase*3.f)+.041f*noise);
+}
+// Sparse sharp claps on top of the distant audience. Resonators model
+// palm, finger and mouth cavities. All agitation is stochastic and local
+// to this effect. No files, locks or allocations on the render thread.
+float Synth::Audience::sample(float t,unsigned side) noexcept {
+    float x=nextNoise(seed),y=nextNoise(seed),scatter=nextNoise(seed);
+    float cheer=unit((t-2.71f)*1.46f)*unit((8.24f-t)*.37f);
+    float wave=.58f+.42f*cheer+.13f*std::sin(t*4.6f+side*1.54f);
+    float attack=unit(t*5.f)*unit((10.77f-t)*1.82f);
+    if(scatter>1.f-(.0023f+.0021f*cheer)) {
+        claps=std::min(1.7f,claps+.28f+.79f*y*y);
+        slow=.51f+.11f*x;
+    }
+    claps*=.9966f;
+    // Nearby spectators clap at independent rates. Keep the sharp
+    // initial pressure transient separate from the room decay.
+    for(unsigned i=0;i<next.size();++i) {
+        if(next[i]) {--next[i];continue;}
+        float jitter=nextNoise(seed);
+        next[i]=unsigned((.186f+.032f*i+.045f*jitter-.037f*cheer)*sampleRate);
+        if(t>.002f && jitter>-.87f) {
+            strike=std::min(1.54f,strike+.56f+.67f*jitter*jitter);
+            claps+=.47f*strike;
+        }
+    }
+    strike*=.9906f;
+    float hands=palm.filter(x*claps,.134f+.078f*slow,.19f)*.83f+
+                snap.filter(y*claps,.46f+.24f*slow,.42f)*.71f+
+                cup.filter((x+.71f*y)*strike,.101f+.044f*slow,.083f)*1.96f+.33f*x*strike;
+    flutter=.998f*flutter+.002f*scatter;
+    breath=.9993f*breath+.0007f*x;
+    float noise=.68f*x+.32f*y;
+    float human=call.filter(noise,.067f+.076f*breath+.004f*cheer,.17f)*.86f+
+                voices.filter(noise,.105f+.01f*cheer+.038f*flutter,.106f)*1.31f+
+                chant.filter(y,.173f+.009f*cheer,.14f)*.47f;
+    // A short release of compressed air at the two confetti launches.
+    float jet=0;
+    for(float start:{3.31f,5.89f}) {
+        float elapsed=t-start-.027f*side;
+        if(elapsed>0 && elapsed<.6f)
+            jet+=unit(elapsed*350.f)/(1.f+elapsed*elapsed*130.f);
+    }
+    foil=.999f*foil+.001f*jet;
+    float blast=air.filter(x,.41f,.48f)*(.071f+.65f*foil)+
+                thump.filter(scatter*jet,.0164f,.14f)*3.5f;
+    // Two distant whistles with independent onset and pitch drift.
+    float callTime=t-(side?6.26f:3.48f);
+    float whistle=0;
+    if(callTime>=0 && callTime<.79f) {
+        float position=unit(callTime*2.2f);
+        phase+=step*(1650.f+side*370.f+375.f*std::sin(position*2.41f)+560.f*flutter);
+        if(phase>tau) phase-=tau;
+        whistle=std::sin(phase)*.036f*unit(callTime*11.f)*unit((.79f-callTime)*4.2f);
+    }
+    return attack*(wave*(.737f*hands+human*(.72f+.57f*cheer))+blast+whistle);
+}
+
+// Helmet receiver, independent of the camera's Doppler shift and engine
+// clock. Short, spatial chirps distinguish traffic from the start lights.
+// A separate random stream keeps engine and tyre noise bit-identical.
+Synth::Pair Synth::Receiver::run() noexcept {
+    float t=float(cursor++)/sampleRate;
+    bool single=note.call==Call::brake || note.positive();
+    float second=note.urgent()?.138f:.098f;
+    float span=note.call==Call::brake?.094f:note.positive()?.115f:note.urgent()?.112f:.071f;
+    float stop=span+(single?0:second);
+    if(t>=stop+.02f) {
+        note.call=Call::none;
+        return {};
+    }
+    bool tail=!single && t>=second;
+    float age=tail?t-second:t;
+    float f=note.side()?1180:note.positive()?860:note.urgent()?1370:single?1480:970;
+    float slope=note.side()?-2150:note.positive()?3340:note.urgent()?-3860:single?4700:2430;
+    float phase=tau*age*(f+.5f*slope*age);
+    float open=unit(age*240)*unit((span-age)*62);
+    float carrier=.116f*open*(std::sin(phase)+.12f*std::sin(2*phase));
+    float air=nextNoise(seed);
+    band+=.34f*(air-band);
+    float gate=unit(t*500)*unit(1-t*58)+unit((t-stop)*330)*unit(1-(t-stop)*50);
+    float signal=carrier+band*(.065f*gate+.009f*open);
+    int pan=note.pan();
+    return {signal*(1-.72f*pan),signal*(1+.72f*pan)};
+}
+
 void Synth::render(float* left, float* right, unsigned count, Sound target) noexcept {
     if(!count) return;
     // Keep an idle garage inexpensive. After the fade reaches silence the
@@ -612,6 +726,10 @@ void Synth::render(float* left, float* right, unsigned count, Sound target) noex
         last_={};
         smooth_.gain=0;
         smooth_.brakeTime=-1;
+        serviceClock_=salute_=-1;
+        smooth_.ceremony=-1;
+        crowdMix_=0;
+        receiver_.note.call=Call::none;
         motionHold_=0;
         if(!target.startCue) cueStep_=0;
         echoes_.clear();
@@ -629,6 +747,7 @@ void Synth::render(float* left, float* right, unsigned count, Sound target) noex
     }
     const float rate=target.rate;
     auto& p = smooth_;
+    if(p.precipitation<0) p.precipitation=p.wet;
     if(!started_ || target.car!=p.car) {
         if(started_) {
             held_=last_;
@@ -683,7 +802,27 @@ void Synth::render(float* left, float* right, unsigned count, Sound target) noex
         cueStep_=target.startCue;
         cueSample_=0;
     }
+    if(target.gain>0 && target.radio.serial && target.radio.call!=Call::none &&
+       target.radio.serial!=receiver_.note.serial) {
+        receiver_.note=target.radio;
+        receiver_.cursor=0;
+        receiver_.band=0;
+    }
     const float cueLength=cueStep_==4?.255f:.109f;
+    if(target.serviceTime<0) serviceClock_=-1;
+    else if(std::abs(target.serviceTime-serviceClock_)>.15) {
+        serviceClock_=target.serviceTime;
+        tools_[0]={};
+        tools_[1]={};
+        tools_[1].seed=0x7f14138bu;
+    }
+    if(target.gain && target.ceremony>=0 && std::abs(salute_-target.ceremony)>.15) {
+        salute_=target.ceremony;
+        stands_={};
+        stands_[0].seed=0xab6c4951u;
+        stands_[1].seed=0x57fa3c8du;
+    }
+    p.ceremony=target.ceremony;
     for (unsigned i=0;i<count;++i) {
         // Dezipper control changes, even if the render loop is late.
         p.rpm += .0016f*(target.rpm-p.rpm);
@@ -706,6 +845,7 @@ void Synth::render(float* left, float* right, unsigned count, Sound target) noex
         p.right+=.0015f*(target.right-p.right);
         p.air+=.0015f*(target.air-p.air);
         p.wet+=.00065f*(target.wet-p.wet);
+        p.precipitation+=.00065f*(target.precipitation-p.precipitation);
         p.powerKW+=.0018f*(target.powerKW-p.powerKW);
         p.brake+=.0014f*(target.brake-p.brake);
         p.driveDamage+=.002f*(target.driveDamage-p.driveDamage);
@@ -758,8 +898,33 @@ void Synth::render(float* left, float* right, unsigned count, Sound target) noex
             rivals.left+=inside*(l+.27f*r);
             rivals.right+=inside*(r+.27f*l);
         }
+        if(serviceClock_>=0 && motionHold_) {
+            float t=float(serviceClock_);
+            serviceClock_+=1./sampleRate;
+            float a=tools_[0].sample(t,target.serviceDuration,0);
+            float b=tools_[1].sample(t,target.serviceDuration,1);
+            rivals.left+=a+.24f*b;
+            rivals.right+=b+.24f*a;
+        }
+        if(receiver_.note.call!=Call::none) {
+            auto signal=receiver_.run();
+            rivals.left+=signal.left;
+            rivals.right+=signal.right;
+        }
         left[i]=p.gain*std::tanh(.91f*(std::lerp(prior_.left,next_.left,fraction_)+rivals.left));
         right[i]=p.gain*std::tanh(.91f*(std::lerp(prior_.right,next_.right,fraction_)+rivals.right));
+        if(salute_>=0) {
+            // Separate the applause from the drivetrain. Two independent
+            // banks of hand impacts feed a diffuse stereo crowd.
+            bool live=p.ceremony>=0;
+            crowdMix_=std::clamp(crowdMix_+(live?1.f:-1.f)/960.f,0.f,1.f);
+            float t=float(salute_);
+            float a=stands_[0].sample(t,0),b=stands_[1].sample(t,1);
+            left[i]=std::lerp(left[i],p.gain*std::tanh(a+.265f*b),crowdMix_);
+            right[i]=std::lerp(right[i],p.gain*std::tanh(b+.265f*a),crowdMix_);
+            salute_+=1./sampleRate;
+            if(!live && !crowdMix_) salute_=-1;
+        }
         if(transition_<1) {
             transition_+=1.f/128;
             left[i]=std::lerp(held_.left,left[i],transition_);

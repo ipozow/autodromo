@@ -6,6 +6,9 @@ On a fresh installation the first driver is **Piloto 1**. The starting combinati
 
 ## Choosing a car
 
+The opening garage remembers profiles. **N** suggests the [next objective](career.md#a-first-season) and **Y** opens **Carrera**. The Cala R4 is included for each driver. Other models can be driven on loan in free sessions or bought with credits. Performance figures on the active car card account for fitted power upgrades in practice and racing. Time trials return to stock performance.
+
+
 Drag across the car to inspect it. Use the arrows to change models. The [vehicle specifications](../src/sim/Cars.hpp) drive the power, torque and mass shown on the left. The three combustion cars use a six-speed transaxle. The [Arco E](dynamics.md#arco-e) drives through a single reduction and recovers energy under braking. All four cars use rear-wheel drive and share suspension hard points and tire radius.
 
 | Model | Engine | Peak power | Peak torque | Mass | 0–100 km/h | Braking distance | Bahía Clara | Mount Panorama | Spa-Francorchamps |
@@ -19,7 +22,7 @@ These are **in-simulation measurements** from the 0.6 development build on dry a
 
 ## Garage controls
 
-The interface uses Spanish labels. Click or tap the corresponding action, or use these controls on Mac.
+The interface uses Spanish labels. Click or tap the corresponding action, or use these controls on Mac. **Guía del piloto** shows three steps, the controls in use and a shortcut to each of the nine career sections. Open it from the garage or use H on a career page to focus on that topic. Entering the section never confirms a purchase, starts a session or contacts a server.
 
 | Action | Keyboard | Extended gamepad |
 | --- | --- | --- |
@@ -28,12 +31,14 @@ The interface uses Spanish labels. Click or tap the corresponding action, or use
 | Circuit / lighting | Tab / K | LB / RB |
 | Open the session selector | L | Y |
 | Weather and assists from the garage | O | Menu |
+| Pilot guide | H or the top-right guide button | X in Ajustes |
+| Select guide topic / open section / close guide | Arrows / Enter / Esc | D-pad / A / B |
 | Move, select or toggle in Ajustes | Arrows, Enter | D-pad, A |
 | Rewards for the active driver | J | LB in Pilotos |
 | Previous / next rewards page | Left / right | D-pad left / right |
 | Select time trial, race or practice | Left / right, Enter | D-pad left / right, A |
 | Choose laps / difficulty in race setup | Up / down | LB / RB |
-| Switch between one-make and mixed in race setup | G | X |
+| Cycle one-make, mixed and power class in race setup | G | X |
 | Ghost reference | G | X |
 | Start the selected run | Enter | A |
 | Return one screen or resume the original run | Esc | B |
@@ -49,7 +54,7 @@ On Mac, type a name and press Enter. A name accepts up to 16 characters, includi
 
 ## Weather and rewards
 
-Open **Ajustes** before starting a run. Choose a weather card, then toggle any combination of **Trazada y velocidad**, **Control de tracción**, **Control de estabilidad** and **Frenos ABS**. The footer shows the class for the next event. Resuming an active drive preserves that event's existing conditions. See [weather and driving aids](conditions.md).
+Open **Ajustes** before starting a run. Choose a weather card, then toggle any combination of **Trazada y velocidad**, **Control de tracción**, **Control de estabilidad** and **Frenos ABS**. **V** opens [wheel settings](weekend.md#wheel-and-pedals) on Mac. **Radio de boxes** can be toggled independently from the aids. The footer shows the class for the next event. Resuming an active drive preserves that event's existing conditions. See [weather and driving aids](conditions.md).
 
 Open **Premios** to check the current driver's balance, reputation, progress to the next rank and recent results. Use the arrows to page through older payments. The [reward guide](career.md) explains how position, race length, difficulty and clean driving affect each entry. A result belongs to the driver who started the event, even if a write finishes after switching profiles.
 
@@ -61,9 +66,9 @@ Open **Premios** to check the current driver's balance, reputation, progress to 
 
 ## Local storage and migration
 
-On macOS, the game uses `~/Library/Application Support/Autodromo/Records/Autodromo.sqlite3`. On iPhone, the database is inside the app's Application Support directory under `Records`. The game has no account service or cross-device sync. Profiles share a device and anyone with access to the app can view or rename them. Use a nickname. To back up a Mac installation, quit the game normally and copy the entire Records directory.
+On macOS, the game uses `~/Library/Application Support/Autodromo/Records/Autodromo.sqlite3`. On iPhone, the database is inside the app's Application Support directory under `Records`. Local profiles have no cross-device sync. League access is optional and has [its own storage](league.md#connect-a-pilot). Profiles share a device and anyone with access to the app can view or rename them. Use a nickname. To back up a Mac installation, quit the game normally and copy the entire Records directory.
 
-Version 0.6 upgrades SQLite schemas 1 through 4 to schema 5 in a single transaction. Existing dry laps from before weather and assists belong to the manual class. Profile IDs, active selections, lap IDs, sector and corner times and best recordings are retained. An integrity failure rolls back the migration. Older builds cannot read schema 5. Keep a separate copy of the original Records directory before upgrading if you intend to downgrade. See the [migration and compatibility notes](career.md#storage-and-compatibility).
+Version 0.7 upgrades SQLite schemas 1 through 10 to schema 11 in a single transaction. Existing dry laps from before weather and assists belong to the manual class. Profile IDs, active selections, lap IDs, sector and corner times and best recordings are retained. An integrity failure rolls back the migration. Older builds cannot read schema 11. Keep a separate copy of the original Records directory before upgrading if you intend to downgrade. See the [migration and compatibility notes](career.md#storage-and-compatibility).
 
 On first launch with older files, each validated `mount-panorama.ghost` or `bahia-clara.ghost` becomes a lap and best recording for the first driver with the Bruma S6. Source files stay intact. Older versions only retained each circuit's best, so earlier, slower laps cannot be reconstructed. Reopening the game skips already imported circuits.
 

@@ -1,16 +1,16 @@
 # Racing against the computer on macOS
 
-You start fourth in a field of six. Three red lights come on at one-second intervals. You can hold the throttle while the grid is locked. Green releases the cars and starts the clock. The first lap includes the standing start. Subsequent laps run from line to line.
+With qualifying disabled you start fourth in a field of six. For a flying lap, field by performance, local flags, mandatory service and podium coverage see [a race weekend](weekend.md). Three red lights come on at one-second intervals. You can hold the throttle while the grid is locked. Green releases the cars and starts the clock. The first lap includes the standing start. Subsequent laps run from line to line.
 
 ## Choose the field
 
 1. In **Garaje**, select a driver and car. Open **Circuito** to compare Mount Panorama, Bahía Clara and [Spa-Francorchamps](spa.md). Select a map with the mouse or use the arrows and Enter.
 2. Open **Sesión** and select **Carrera**. A fresh profile starts in **Contrarreloj**. The first race defaults to three laps, **Sport** and **Monomarca**.
-3. Choose 1, 3 or 5 laps and **Inicial**, **Sport** or **Experto**. **Monomarca** gives all six drivers your car model. **Mixta** includes all four models at their own power levels. You and one rival drive your model. Two drivers use the next model in the rotation and one drives each remaining model. The rotation runs Cala R4 → Bruma S6 → Filo V8 → Arco E → Cala R4.
+3. Choose 1, 3 or 5 laps and **Inicial**, **Sport** or **Experto**. **Monomarca** gives all six drivers your car model. **Mixta** includes all four models at their own power levels. You and one rival drive your model. Two drivers use the next model in the rotation and one drives each remaining model. The rotation runs Cala R4 → Bruma S6 → Filo V8 → Arco E → Cala R4. **Por clase** chooses entrants by their installed power per tonne.
 4. Press **Aceptar**, then open **Ajustes** to choose **Seco**, **Lluvia** or **Tormenta**. **Trazada y velocidad** draws a guide. **Control de tracción**, **Control de estabilidad** and **Frenos ABS** can intervene in the car. All four switches start off. New drivers start in dry weather.
 5. Return to the garage and choose **A parrilla**. The selected profile remembers its committed car, circuit, weather and aids. If you visit the garage during a race, **Continuar** returns the original driver to the original session. Previewing another setup does not change the race in progress.
 
-![Race options in an earlier garage build](race-menu.png)
+![Race options in the garage](race-menu.png)
 
 | In the garage | Keyboard | Gamepad |
 | --- | --- | --- |

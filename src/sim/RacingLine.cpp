@@ -130,7 +130,7 @@ void RacingLine::plan(std::vector<Pace>& result,Car model,const DriverSkill& ski
     auto gripAt=[&](float speed) {
         return Vehicle::weatherGrip(weather,Surface::asphalt,speed);
     };
-    const float drag=.6125f*car.dragArea/car.mass,down=.6125f*car.downArea/car.mass*capacity.downforce;
+    const float drag=.6125f*car.dragArea/car.mass*capacity.drag,down=.6125f*car.downArea/car.mass*capacity.downforce;
     int size=int(path_.size());
     result.resize(size);
     for(bool traffic:{false,true}) {

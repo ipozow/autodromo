@@ -1,5 +1,6 @@
 // Shared cabin and running gear, and the original Bruma S6 body. Dimensions in metres.
 #include "Bodywork.hpp"
+#include "Undertray.hpp"
 #include "world/Mesh.hpp"
 #include "BakeOcclusion.hpp"
 #include "sim/Vehicle.hpp"
@@ -643,6 +644,7 @@ int main(int argc, char** argv) {
             }
             buildSkin(model,design);
         }
+        addUndertray(model,design);
         wipers(model,design);
         wheels(model,design);
         model.mesh.cabinFirst=U32(model.mesh.indices.size());

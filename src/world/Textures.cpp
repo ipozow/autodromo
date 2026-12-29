@@ -1,4 +1,5 @@
 #include "Textures.hpp"
+#include "Pavement.hpp"
 #include "core/Jobs.hpp"
 #include <ImageIO/ImageIO.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -7,15 +8,6 @@
 
 namespace autodromo {
 namespace {
-// The HDR dome has no transparency. Its unused half-float channel stores
-// lattice values for the moving storm layer. The origin lies at the centre
-// of the texture so negative projected coordinates wrap continuously.
-_Float16 cloudDensity(int i,int j) {
-    V3 a=simd_fract(V3{.1031f*i,.1030f*j,.0973f*i});
-    a+=simd_dot(a,a.yzx+33.33f);
-    float value=(a.x+a.y)*a.z;
-    return static_cast<_Float16>(value-std::floor(value));
-}
 template<class Pixel>
 std::vector<Pixel> pixels(const std::filesystem::path& file,unsigned w,unsigned h,bool hdr=false) {
     auto url=CFURLCreateFromFileSystemRepresentation(nullptr,reinterpret_cast<const UInt8*>(file.c_str()),file.native().size(),false);
@@ -57,6 +49,7 @@ RoadTextures RoadTextures::load(const std::filesystem::path& directory) {
     for(unsigned i=0;i<out.channels.size();++i) out.channels[i]=jobs[i].get();
     auto rough=jobs.back().get();
     for(std::size_t i=0;i<rough.size();++i) out.channels[1][i].w=rough[i].x;
+    pavement::prepare(out);
     return out;
 }
 
@@ -64,6 +57,8 @@ Atmosphere skyFor(const std::filesystem::path& root,Light light) {
     switch(light) {
         case Light::afternoon:return loadDaylight(root/"qwantani_late_afternoon_puresky_2k.hdr",-58.f);
         case Light::sunset:return loadDaylight(root/"lonely_road_afternoon_puresky_2k.hdr",-73.f);
+        case Light::night:
+        case Light::cycle:
         case Light::day:return loadDaylight(root/"kloofendal_38d_partly_cloudy_puresky_2k.hdr");
     }
     throw std::runtime_error("Iluminación desconocida");
@@ -144,8 +139,7 @@ Atmosphere loadDaylight(const std::filesystem::path& file,float azimuth) {
             V3 air=simd_mix(row(y0),row(y1),fy-y0);
             V3 c=xyz(env[i])*scale*V3{.79f,.86f,.97f}+.24f*air+haze;
             c=simd_clamp(c,V3{0,0,0},V3{12,12,12});
-            a.sky[i]=simd_half4{static_cast<_Float16>(c.x),static_cast<_Float16>(c.y),static_cast<_Float16>(c.z),
-                                 cloudDensity(int(x)-int(width/2),int(y)-int(height/4))};
+            a.sky[i]=simd_half4{static_cast<_Float16>(c.x),static_cast<_Float16>(c.y),static_cast<_Float16>(c.z),1};
             sum+=c;
         }
         skyIrradiance+=sum*(mu*std::sin(zenith)*pi*tau/(width*height));

@@ -1,5 +1,6 @@
 #pragma once
 #include "sim/Cars.hpp"
+#include "sim/Radio.hpp"
 #include <atomic>
 #include <array>
 #include <cstdint>
@@ -34,6 +35,7 @@ struct Sound {
     Car car{Car::bruma};
     std::array<EngineVoice,trafficVoices> traffic{};
     unsigned startCue{};
+    RadioNote radio{};
     int gear{1};
     float wet{},powerKW{},brake{},driveDamage{},slipPan{},windPan{};
     std::array<TireVoice,2> tires{};
@@ -42,6 +44,9 @@ struct Sound {
     float impulse{},shear{},nose{}; // normal severity, tangential motion, rear (-1) to nose (+1)
     float reverseView{}; // camera ahead of the car facing the driver
     float brakeTime{}; // simulation or replay seconds at the source
+    float precipitation{-1}; // negative reuses the road film for fixed weather
+    float serviceTime{-1},serviceDuration{};
+    float ceremony{-1};
     std::array<float,2> windshield{}; // left and right incident spray
 };
 
@@ -66,6 +71,12 @@ public:
     void render(float* left,float* right,unsigned count,Sound target) noexcept;
 private:
     struct Pair {float left{},right{};};
+    struct Receiver {
+        RadioNote note{};
+        unsigned cursor{},seed{0xcf2d416bu};
+        float band{};
+        Pair run() noexcept;
+    } receiver_;
     struct Pipe {
         std::array<float,512> delay{};
         unsigned cursor{};
@@ -107,6 +118,13 @@ private:
     };
     std::array<Glass,2> glass_{};
     std::uint32_t spraySeed_{0xc3a68827u};
+    struct Bay {
+        Resonance socket,body,valve;
+        std::uint32_t seed{0x80f328d7u};
+        float phase{},hammer{};
+        float sample(float t,float duration,float spread) noexcept;
+    } tools_[2];
+    double serviceClock_{-1};
     struct Motor {
         Pipe exhaustL,exhaustR,intake;
         std::array<Bank,2> banks{};
@@ -148,6 +166,17 @@ private:
     std::array<PassBy,trafficVoices> nearby_{};
     unsigned cueStep_{},cueSample_{};
     unsigned motionHold_{sampleRate/8};
+    struct Audience {
+        Resonance palm,snap,call,voices,chant,air,thump,cup;
+        std::array<unsigned,6> next{};
+        float strike{};
+        float claps{},slow{},flutter{},breath{},foil{},phase{};
+        std::uint32_t seed{};
+        float sample(float t,unsigned side) noexcept;
+    };
+    std::array<Audience,2> stands_{};
+    double salute_{-1};
+    float crowdMix_{};
     Pair prior_,next_,held_,last_;
     float fraction_{1},far_{},transition_{1};
     Pair combustion(const Sound& p,float n,float n2,float& internal) noexcept;

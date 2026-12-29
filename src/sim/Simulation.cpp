@@ -5,8 +5,9 @@
 namespace autodromo {
 Simulation::Simulation(const Track& track,bool scripted,float startDistance,bool paused,
                        bool timed,std::filesystem::path records,unsigned lap,double at,bool follow,Car model,DriverID driver,
-                       SessionConfig config,std::shared_ptr<DrivingKeyboard> keyboard)
-  :session_(track,startDistance,timed,scripted?std::filesystem::path{}:std::move(records),model,driver,config),
+                       SessionConfig config,std::shared_ptr<DrivingKeyboard> keyboard,
+                       const SharedLap* opponent)
+  :session_(track,startDistance,timed,scripted?std::filesystem::path{}:std::move(records),model,driver,config,opponent),
    keyboard_(std::move(keyboard)),scripted_(scripted),paused_(paused) {
     if(scripted && (lap || at>0 || follow)) {
         session_.seek(lap,at,follow);
@@ -17,6 +18,7 @@ Simulation::Simulation(const Track& track,bool scripted,float startDistance,bool
     raceBefore_=raceAfter_=session_.field();
     retired_=session_.retired();
     trail_=session_.wake();
+    rubber_=session_.rubber.snapshot();
     if(session_.race) session_.race->readTrails(traffic_);
     boundary_=Timer::now();
     worker_=std::thread(&Simulation::run,this);
@@ -54,6 +56,18 @@ void Simulation::controls(Controls state,bool paused,bool reset,GhostMode mode) 
     if(paused_ && stepping_) cv_.wait(lock,[&]{return !stepping_ || stop_;});
     if(paused_ && after_.mode!=mode_) before_=after_=session_.trial.read(mode_);
 }
+double Simulation::tapeDuration() {
+    std::lock_guard lock(mutex_);
+    return paused_ && !stepping_?session_.tape.duration():0.;
+}
+void Simulation::jump(Playback& replay,bool next) {
+    std::lock_guard lock(mutex_);
+    if(paused_ && !stepping_ && !reset_) session_.tape.jump(replay,next);
+}
+bool Simulation::broadcast(const Track& track,const Playback& replay,VideoFrame& target) {
+    std::lock_guard lock(mutex_);
+    return paused_ && !stepping_ && !reset_ && session_.tape.read(track,replay,target);
+}
 void Simulation::flushRecords() {
     std::unique_lock lock(mutex_);
     if(!paused_ || stepping_) return;
@@ -80,7 +94,12 @@ Snapshot Simulation::read(bool completed,RivalTrails* traffic) {
     }
     auto pose=raceAfter_.complete() || raceAfter_.pending()?current_:interpolate(previous_,current_,blend);
     auto timing=completed && paused_ && !stepping_?session_.trial.read(mode_,true):blendTrial(before_,after_,blend);
-    return {pose,leadIn_+ticks_*FixedClock::period,std::exchange(work_,0.),std::exchange(steps_,0),ticks_,discarded_,timing,trail_,interpolateRace(raceBefore_,raceAfter_,blend),retired_};
+    return {pose,leadIn_+ticks_*FixedClock::period,std::exchange(work_,0.),std::exchange(steps_,0),ticks_,discarded_,timing,trail_,interpolateRace(raceBefore_,raceAfter_,blend),retired_,rubber_};
+}
+std::optional<DrillPlan> Simulation::rehearse(bool completed,unsigned turn) {
+    std::lock_guard lock(mutex_);
+    if(!paused_ || stepping_ || reset_) return {};
+    return session_.trial.rehearse(mode_,completed,turn);
 }
 std::optional<TurnReplay> Simulation::review(bool completed,unsigned turn,double position,bool telemetry) {
     std::lock_guard lock(mutex_);
@@ -111,6 +130,9 @@ void Simulation::retryAward(std::unique_lock<std::mutex>& lock) {
 }
 void Simulation::run() {
     pthread_setname_np("Autodromo • 240 Hz");
+    // The render callback samples this worker. A delayed update costs
+    // input latency even when the renderer itself meets its deadline.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
     auto last=Timer::now();
     FixedClock clock;
     SteeringInput steering;
@@ -158,6 +180,7 @@ void Simulation::run() {
             b=session_.trial.read(mode);
             if(session_.race) {racersA=racersB;racersB=session_.field();}
         });
+        auto marks=session_.rubber.snapshot();
         auto cpu=std::chrono::duration<double,std::milli>(Timer::now()-now).count();
         last=now;
         lock.lock();
@@ -175,6 +198,7 @@ void Simulation::run() {
                 session_.race->readTrails(traffic_);
             }
             trail_=session_.wake();
+            rubber_=std::move(marks);
             boundary_=now-std::chrono::duration_cast<Timer::duration>(
                 std::chrono::duration<double>(clock.blend()*FixedClock::period));
             ticks_=clock.ticks();

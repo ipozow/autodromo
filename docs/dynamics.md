@@ -5,10 +5,59 @@ or an AI driver supplies steering and pedals. The simulation owns wheel angular
 momentum, contact loads, body motion, battery charge and damage. The renderer
 interpolates the last two poses.
 
-The cars and their curves are original game designs. The tests below establish
-repeatability and qualitative behavior in the simulation. We have no measured
-tire data, crash reconstruction, real vehicle telemetry or manufacturer
-calibration for these cars.
+The four cars are original game designs. The tests establish repeatability
+and qualitative behaviour. The [steering reference](telemetry-reference.md)
+uses measured data from another vehicle and separates the calibration run
+from the comparison runs. There is no manufacturer calibration for these
+cars or validated crash reconstruction. Historical comparisons below
+describe the configurations and software builds used at the time.
+
+## Tyre life, setup and fuel
+
+[Setup.hpp](../src/sim/Setup.hpp) defines per-car equipment, the initial fill,
+cold gauge pressures, tyre compounds, brake distribution, damping rates,
+anti-roll distribution, differential locking, final drive, springs and
+aerodynamic load. See the [workshop guide](weekend.md#set-up-the-car)
+for units, ranges and controls. A timed session selects the stock chassis
+and powertrain with the driver's choice of shift controls.
+
+Each tyre has separate tread and carcass temperatures. The slower carcass
+temperature governs pressure, using absolute temperature and a nominal
+constant volume at 22 °C. Punctures vent towards zero gauge pressure.
+Sliding and a fraction of rolling work drive the wear estimate. Hot tread,
+underinflation, water film and compound alter its rate. The initial 22%
+of life has no wear-related grip reduction. After that the loss grows
+quadratically to 26% at full wear. The pressure penalty is bounded
+separately. These are game tuning parameters. A pit visit replaces the
+tyres. Recovery preserves the used set.
+
+Combustion cars integrate a rate in litres per hour from delivered work,
+throttle and engine speed. The changing mass feeds suspension load,
+inertia and impact response. The electric model keeps its separate
+energy and regenerative braking path. Fuel depletion cuts drive. The
+manual clutch decouples torque continuously, including during a gear
+change. The interlocks and the feedback model are tested independently
+of hardware.
+
+## Chassis contact and rollovers
+
+[Collision.hpp](../src/sim/Collision.hpp) constructs an oriented box
+from the road slope, body attitude and heave. Pair separation uses six
+face axes and up to nine edge cross-products. Height separation can
+reject a pair whose footprints overlap. When both suspensions support
+the cars, the resolution favours a lateral separation. The impulse at
+the point of contact couples translation and angular response through
+[ContactDynamics.hpp](../src/sim/ContactDynamics.hpp).
+
+A terminal lateral impact exceeding a lateral velocity change of
+19.5 m/s can trip a car into free motion. The transition carries over
+the centre of mass, orientation and velocity. [Collision.cpp](../src/sim/Collision.cpp)
+advances a unit quaternion, gravity, drag and angular damping at 240 Hz.
+Body corners support the chassis against the road and barriers, even on
+its roof. Other vehicles still collide with it. The ordinary tyre
+integrator is suspended during the tumble. A terminal impact still ends
+the run. The trip rule, hull and dissipation are approximations. A
+moderate crest continues to use the road-relative suspension.
 
 ## Contact over slopes and banking
 

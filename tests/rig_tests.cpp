@@ -147,6 +147,19 @@ void tyreContact(const Mesh& m) {
         ++lining;
     }
     CHECK(lining>500);
+    unsigned bolts=0;
+    for(auto& v:m.vertices) if(v.undertray()) {
+        unsigned mat=v.tag&65535;
+        CHECK(mat==Carbon || mat==Rim || mat==Matte || mat==Polished);
+        V4 impactLoad{1,.75f,.1f,0};
+        auto move=[&](V4 wheels) {
+            return impact::shellPoint(v.position(),mat,V2{v.u,v.v},impactLoad,wheels,40);
+        };
+        CHECK(simd_distance(move(V4{}),move(V4{1,1,1,1}))<.00001f);
+        if(v.z>-.9f && v.z<1.25f) CHECK(simd_distance(move(V4{}),v.position())==0);
+        bolts+=mat==Polished;
+    }
+    CHECK(bolts>100);
     // The return moves with the wheel at the trailing lip. At that same
     // station the safety cell stays on its original mount.
     V3 lip{-.742f,.18f,-.906f};

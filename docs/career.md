@@ -1,6 +1,62 @@
 # Driver records and reputation on macOS
 
-Each local driver has a credit balance, a reputation score, a rank, and counts of wins, podiums, finished races and rewarded time-trial laps. Wins count toward podiums. Renaming a driver keeps all of these totals. Credits are a score at this stage. They do not buy upgrades. Reputation changes the driver's rank without changing the car, opponents or available circuits.
+Each local driver has a credit balance, a reputation score, a rank, and counts of wins, podiums, finished races and rewarded time-trial laps. Wins count toward podiums. Renaming a driver keeps all of these totals. Credits pay for cars and equipment. Reputation advances the local rank. Driving licences unlock competitions and team contracts. The [league](league.md) maintains its own Elo and sportsmanship scores.
+
+## A first season
+
+From **Garaje** use **N** for the next available objective when no session is suspended. **Y** opens **Carrera** directly. Choose a section with **Q / E**, move with the arrows and press **Enter** to confirm. On the controller press **B** at the opening garage for the suggested event, then use the shoulder buttons and **A**. Check the selected car before starting an event.
+
+### Driving school
+
+**Escuela** has three full-lap tests. Pass them in order. The event supplies the car and weather. A valid bronze lap awards the licence. The one-time bonus comes in addition to ordinary lap earnings. Improving a medal updates the record. The game compares rounded milliseconds.
+
+| Licence | Test | Bronze | Silver | Gold | First pass |
+| --- | --- | ---: | ---: | ---: | ---: |
+| C | Cala R4 at Bahía Clara, dry | 1:40.000 | 1:24.000 | 1:08.000 | 700 CR |
+| B | Bruma S6 at Spa, dry | 3:58.000 | 3:39.000 | 3:20.000 | 1,100 CR |
+| A | Arco E at Mount Panorama, rain | 3:58.000 | 3:31.500 | 3:05.000 | 1,800 CR |
+
+**L** or gamepad **Y** in school opens short exercises. Each course offers braking, line and exit speed. Compare your brake point with the orange bars, aim at the apex ring or accelerate towards the exit gate. A valid attempt must meet both the accuracy and elapsed time target.
+
+| Target | Bronze | Silver | Gold |
+| --- | ---: | ---: | ---: |
+| Brake point error | 14 m | 7 m | 3 m |
+| Apex offset error | 2.50 m | 1.30 m | 0.55 m |
+| Exit speed deficit | 20% | 10% | 3% |
+| Time relative to the instructor | 135% | 118% | 107% |
+
+Press **R** to retry or **P** to return to school. Practice medals are saved independently of licences, lap records and rewards. The [corner coach](time-trial.md#repeating-one-corner) also works with ordinary timed runs.
+
+### Spend credits
+
+The Cala R4 belongs to each new driver. Bruma S6 costs 1,600 CR, Arco E costs 3,200 CR and Filo V8 costs 4,700 CR. Free sessions can use a loan car. The championship entry requires ownership. The three kits for an owned car cost 650 CR for power, 480 CR for brakes and 400 CR for tyres. **Tienda** lets you install and remove a purchased kit without a second charge.
+
+Open [Taller](weekend.md#set-up-the-car) for the transmission, suspension, tyres, differential and aero. **Pintura** changes body colour, design, number, finish, accent, wheels and calipers. Each driver's purchases, installed parts and saved settings are separate. An equipment purchase debits the balance in one database transaction. It leaves the original award ledger intact.
+
+### Championships
+
+Enter **Copas** with a licensed driver and an owned car. Qualify separately for each race. The grid uses power per tonne, including fitted power upgrades. The stewards are active. Multi-lap rounds require a stop. See [race control](weekend.md#race-control).
+
+| Championship | Entry | Round 1 | Round 2 | Round 3 |
+| --- | --- | --- | --- | --- |
+| Copa del Pacífico | C | Bahía Clara, dry, 1 lap | Bahía Clara, rain, 3 laps | Mount Panorama, dry, 3 laps |
+| Campeonato Internacional | A and a completed regional season | Spa, dry, 3 laps | Mount Panorama, variable from rain, 3 laps | Spa, variable from dry, 5 laps |
+
+The finishing order earns 25, 18, 15, 12, 10 and 8 points. Equal scores use wins, then seconds through sixths, then the most recent differing result. Each entrant keeps its identity across grid changes. Only the next meeting advances the table. Repeating a finished round cannot score it twice.
+
+At the end of the regional season the champion earns an extra 1,500 CR, the other two podium drivers 750 CR and other places 300 CR. The international series doubles these bonuses. Open **Posiciones** with **L** or gamepad **Y** to see the scorecards. Starting a new season preserves completed seasons.
+
+### Contracts and challenges
+
+**Equipos** offers three-race contracts. Each classified local race with **Comisarios** consumes one start. Missing the objective still counts. Finish the active contract before signing the next one.
+
+| Team | Sponsor | Licence | Goal per start | Bonus |
+| --- | --- | --- | --- | ---: |
+| Bahía Racing | Surco | C | Clean finish | 250 CR |
+| Altura Sport | Cumbre | B | Podium | 500 CR |
+| Vector GP | Atria | A | Clean win | 1,100 CR |
+
+**Retos** has four permanent time challenges and one weekly event. Each Monday at 00:00 UTC the [36-week calendar](../src/sim/Campaign.hpp) moves to the next combination of car, track and weather. A weekly pass earns 1,400 CR once per week. The event is local and works offline. To compete on a shared table, publish a valid lap to the [league](league.md#timed-laps-and-ghosts).
 
 ## Earning rewards
 
@@ -87,7 +143,7 @@ Two runs can start before either sets a record. Each valid lap earns its own rew
 
 ## Storage and compatibility
 
-Quit the game and copy `~/Library/Application Support/Autodromo/Records` before downgrading or moving data. Schema 5 upgrades versions 1 through 4 in one SQLite transaction. The writer rechecks the schema after acquiring the write lock, so a second launch can use the first launch's migration. A failed foreign-key check rolls the migration back. Older builds cannot read the new schema.
+Quit the game and copy `~/Library/Application Support/Autodromo/Records` before downgrading or moving data. Schema 11 upgrades versions 1 through 10 in a single SQLite transaction. Versions 6 through 11 introduce the workshop, objectives, contracts and standings, compound choice, liveries, replayable controls, secondary setup and the Turismo compound. Older laps without controls remain local. A separate league database holds connection identities and downloaded ghosts. The writer rechecks the schema after acquiring the write lock, so a second launch can use the first launch's migration. A failed foreign-key check rolls the migration back. Older builds cannot read the new schema.
 
 Versions 1 and 2 retain driver IDs and names, the active profile, car and circuit choices, lap IDs, splits, dates, and original ghost payloads and checksums. Their records belong to the dry manual class. Drivers start with all aids off. Neither migration nor legacy file import awards credits. Format 3 recordings expand in memory with undamaged panels and tires, a full battery and no electrical draw. Format 4 records damage, battery charge, power and active controller interventions alongside the existing 120 Hz samples.
 
@@ -104,9 +160,9 @@ New format 5 samples use spare bits in two existing integer-valued floats for [b
 | Torque cut | Bit 0 | Bits 1–5, 6–10, 11–16 and 17–22 hold friction torque in 100 N·m steps. The rear wheels have extra range for the handbrake. |
 | Assists | Bits 0–2 for traction control, stability control and ABS | Bits 3–22 hold four five-bit pressure reductions in steps of 1/31. A nonzero intervention uses at least one step. |
 
-The loader rejects partial markers, out-of-range values and a disagreement between measured pressure reduction and the ABS flag. Untagged development recordings still play with the previous estimates. Formats 3 and 4 keep their original flag limits. Earlier development builds may reject tagged samples. The SQLite schema and sample size are unchanged. Replay can miss short pulses between samples or small torques that round to zero. None of this playback data affects driving, lap classification or rewards.
+The loader rejects partial markers, out-of-range values and a disagreement between measured pressure reduction and the ABS flag. Untagged development recordings still play with the previous estimates. Formats 3 and 4 keep their original flag limits. Earlier development builds may reject tagged samples. The extra flag bits fit the existing sample size. Replay can miss short pulses between samples or small torques that round to zero. None of this playback data affects driving, lap classification or rewards.
 
-Completed events receive a nonzero ID. A unique ledger entry records each reward and serves as the source for career totals. A time-trial transaction saves laps, associated awards and any new best ghost together. The writer keeps the original driver ID even if the player switches profiles while the save is pending. A live event without a positive crossing date rolls back the batch. The normal save path ignores unscored laps without event IDs. Only the explicit legacy import can add such a lap.
+Completed events receive a nonzero ID. A unique ledger entry records each reward. Available credit is the sum of awards less purchases. A time-trial transaction saves laps, associated awards and any new best ghost together. The writer keeps the original driver ID even if the player switches profiles while the save is pending. A live event without a positive crossing date rolls back the batch. The normal save path ignores unscored laps without event IDs. Only the explicit legacy import can add such a lap.
 
 Race classification saves the ledger entry and its race details in a single transaction. A second submission of the same event cannot pay twice or replace the original race details, even from a different connection or profile. Reads and replays never award points.
 
@@ -122,7 +178,7 @@ After the transaction commits, the garage reads the balance and any open rewards
 
 Time-trial saves use a separate background writer. Normal session shutdown waits for a pending write and drains any subsequent laps, retaining their original event IDs. Each paid time trial and its result commit together.
 
-The ledger lives in the local SQLite database. There is no remote account, synchronization or protection against manually editing local files. A persistent storage error, a lock that outlasts the last retry, or a forced quit before commit can lose a pending result. The on-screen reward follows a successful write.
+The ledger lives in the local SQLite database. Connecting a league neither uploads nor synchronizes these local awards. Local files can be edited outside the game. A persistent storage error, a lock that outlasts the last retry, or a forced quit before commit can lose a pending result. The on-screen reward follows a successful write.
 
 ## Verification
 

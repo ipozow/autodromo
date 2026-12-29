@@ -1,4 +1,5 @@
 #pragma once
+#include "Campaign.hpp"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -7,6 +8,15 @@ namespace autodromo {
 struct Reward {
     unsigned credits{},reputation{};
     bool operator==(const Reward&) const = default;
+};
+
+// The receipt is a snapshot made inside the award transaction. Another
+// session can advance the same championship while results are on screen.
+struct SportingReceipt {
+    unsigned team{},remaining{},sponsorBonus{};
+    unsigned season{},points{},total{},rank{},seriesBonus{};
+    unsigned bonus() const {return sponsorBonus+seriesBonus;}
+    bool active() const {return team || season;}
 };
 
 struct Career {
@@ -44,6 +54,9 @@ struct RaceFinish {
     unsigned position{},laps{},level{};
     double seconds{}; // zero for a retirement
     bool clean{};
+    Event campaign{};
+    std::array<unsigned,6> order{};
+    bool sporting{};
 };
 constexpr Reward lapReward() {return {40,2};}
 inline Reward raceReward(const RaceFinish& finish) {

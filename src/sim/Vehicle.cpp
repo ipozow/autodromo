@@ -1,10 +1,13 @@
 #include "Vehicle.hpp"
+#include "ContactDynamics.hpp"
 #include "Tire.hpp"
 #include "RoadFilm.h"
+#include "WaterLine.hpp"
 #include "RideSurface.hpp"
 #include <algorithm>
 #include <cmath>
 #include <type_traits>
+#include <stdexcept>
 
 namespace autodromo {
 namespace {
@@ -18,11 +21,11 @@ float smooth(float t) {
     return t*t*(3-2*t);
 }
 void sweepTread(Wheel& w,float oldOmega,float vx,float vy,float radius,
-                float normal,bool paved,Weather weather) {
+                float normal,bool paved,float wet) {
     float tread=.5f*(w.speed+oldOmega)*radius;
     float travel=treadExposure(vx,vy,tread,w.load/normal,dt);
-    w.pickup=paved?remainingPickup(w.pickup,weather,travel):
-             collectPickup(w.pickup,travel,w.surface==Surface::grass,wetness(weather));
+    w.pickup=paved?remainingPickup(w.pickup,wet,travel):
+             collectPickup(w.pickup,travel,w.surface==Surface::grass,wet);
 }
 float wheelSteer(const Pose& p,int i) {
     if(i>=2) return 0;
@@ -58,7 +61,12 @@ Pose interpolate(const Pose& a, const Pose& b, float f) {
     p.roll = std::lerp(a.roll,b.roll,f);
     p.pitch = std::lerp(a.pitch,b.pitch,f);
     p.heave = std::lerp(a.heave,b.heave,f);
+    if(a.tumble.active && b.tumble.active)
+        p.tumble.orientation=simd_slerp(a.tumble.orientation,b.tumble.orientation,f);
     p.steer = std::lerp(a.steer,b.steer,f);
+    p.fuelL=std::lerp(a.fuelL,b.fuelL,f);
+    p.clutch=std::lerp(a.clutch,b.clutch,f);
+    p.dirt=std::lerp(a.dirt,b.dirt,f);
     p.battery = std::lerp(a.battery,b.battery,f);
     p.powerKW = std::lerp(a.powerKW,b.powerKW,f);
     // Only interpolate the age of the same impact. A fresh contact has
@@ -74,6 +82,10 @@ Pose interpolate(const Pose& a, const Pose& b, float f) {
         p.wheels[i].brakeC=std::lerp(a.wheels[i].brakeC,b.wheels[i].brakeC,f);
         p.wheels[i].deflation=std::lerp(a.wheels[i].deflation,b.wheels[i].deflation,f);
         p.wheels[i].pickup=std::lerp(a.wheels[i].pickup,b.wheels[i].pickup,f);
+        p.wheels[i].wear=std::lerp(a.wheels[i].wear,b.wheels[i].wear,f);
+        p.wheels[i].kPa=std::lerp(a.wheels[i].kPa,b.wheels[i].kPa,f);
+        p.wheels[i].swept=std::lerp(a.wheels[i].swept,b.wheels[i].swept,f);
+        p.wheels[i].friction=std::lerp(a.wheels[i].friction,b.wheels[i].friction,f);
         // Hold the discrete ABS observation with absActive and wheel speed.
         // Blend effort only across continuous pad contact, so a switch to
         // pure regeneration cannot leave a caliper active for an extra key.
@@ -83,13 +95,12 @@ Pose interpolate(const Pose& a, const Pose& b, float f) {
     }
     return p;
 }
-float Vehicle::weatherGrip(Weather weather,Surface surface,float metresPerSecond) {
-    if(weather==Weather::dry) return 1;
+float Vehicle::weatherGrip(float wet,Surface surface,float metresPerSecond) {
+    if(!wet) return 1;
     const float speed=std::abs(metresPerSecond);
     // Film builds progressively faster than the tread can evacuate water.
     // Painted kerbs and a saturated grass verge lose adhesion sooner.
     const float film=smooth((speed-8.f)/44.f);
-    const float wet=wetness(weather);
     if(surface==Surface::grass) return 1-wet*(.40f+.10f*film);
     if(surface==Surface::gravel) return 1-wet*(.14f+.08f*film);
     const float paint=surface==Surface::kerb?.17f:surface==Surface::runoff?.08f:0.f;
@@ -120,8 +131,27 @@ void Vehicle::groundFrame() {
     p_.roadRoll=std::atan(simd_dot(gradient,rightOf(f)));
 }
 void Vehicle::reset(float s, float offset) {
+    place(s,offset,spec(model_).electric()?0:setup_.fuel);
+}
+
+void Vehicle::balanceFuel() {
+    ride_.balance(fuelDelta());
+    p_.pitch=ride_.pitch;
+    p_.heave=ride_.heave;
+    for(int i=0;i<4;++i) {
+        auto& w=p_.wheels[i];
+        w.lift=ride_.hubs[i].height;
+        w.load=Suspension::staticLoad(i,model_)*(runningMass()/spec(model_).mass);
+        w.compression=ride_.travel(i);
+    }
+}
+
+void Vehicle::place(float s,float offset,double litres) {
     Station st = track_.at(s);
     p_ = {};
+    previousShift_=0;
+    fuelL_=litres;
+    p_.fuelL=float(fuelL_);
     if(spec(model_).electric()) p_.rpm=0;
     chargeKWh_=spec(model_).batteryKWh;
     carcassC_.fill(p_.wheels[0].tireC);
@@ -135,21 +165,61 @@ void Vehicle::reset(float s, float offset) {
     groundFrame();
     ride_={};
     ride_.model=model_;
+    ride_.configure(setup_);
     const auto ref=rideSurface(track_,contact_,p_.position);
     for(int i=0;i<4;++i) {
         auto delta=wheelOffset(i);
         auto here=p_.position+delta.y*st.forward+delta.x*rightOf(st.forward);
         auto patch=track_.project(here,contact_.segment);
+        p_.wheels[i].kPa=float(setup_.cold(i));
         p_.wheels[i].surface=patch.surface;
         p_.wheels[i].lift=ride_.hubs[i].height=rideInput(track_,patch,here,p_.position,ref);
-        p_.wheels[i].load=Suspension::staticLoad(i,model_);
         ride_.heave+=ride_.hubs[i].height*.25f;
     }
-    p_.heave=ride_.heave;
-    for(int i=0;i<4;++i) p_.wheels[i].compression=ride_.travel(i);
+    balanceFuel();
     last_ = p_;
     shiftTime_ = 0;
     driveLimiter_=1;
+}
+
+void Vehicle::setSetup(Setup setup) {
+    if(!setup.valid()) throw std::invalid_argument("Reglaje fuera de rango");
+    if(spec(model_).electric()) setup.transmission=Transmission::automatic;
+    setup_=setup;
+    ride_.configure(setup_);
+}
+
+bool Vehicle::refuel() {
+    if(p_.groundSpeed()>.35f || p_.damage.wrecked()) return false;
+    const auto& engine=spec(model_);
+    if(engine.electric()) {
+        chargeKWh_=engine.batteryKWh;
+        p_.battery=1;
+    } else {
+        fuelL_=48;
+        p_.fuelL=48;
+    }
+    balanceFuel();
+    last_=p_;
+    return true;
+}
+
+bool Vehicle::service(Compound next) {
+    if(next>Compound::automatic || !refuel()) return false;
+    if(next!=Compound::automatic) setup_.compound=next;
+    p_.damage.tires={};
+    for(int i=0;i<4;++i) {
+        auto& w=p_.wheels[i];
+        ride_.hubs[i].height+=Damage::flatRadiusLoss*w.deflation;
+        w.lift=ride_.hubs[i].height;
+        w.deflation=w.pickup=w.wear=0;
+        w.kPa=float(setup_.cold(i));
+        w.tireC=carcassC_[i]=22;
+        treadWater_[i]=0;
+        w.compression=ride_.travel(i);
+    }
+    last_=p_;
+    return true;
 }
 
 void Vehicle::recover(float s,float offset) {
@@ -157,20 +227,25 @@ void Vehicle::recover(float s,float offset) {
     const auto wheels=p_.wheels;
     const auto carcass=carcassC_;
     const float peak=p_.strike.peakDeltaV;
+    const float dirt=p_.dirt;
     const double remaining=chargeKWh_;
-    reset(s,offset);
+    place(s,offset,fuelL_);
     p_.strike.peakDeltaV=peak;
     p_.damage=damage;
+    p_.dirt=dirt;
     carcassC_=carcass;
     for(int i=0;i<4;++i) {
         p_.wheels[i].steer=wheelSteer(p_,i);
         p_.wheels[i].tireC=wheels[i].tireC;
         p_.wheels[i].brakeC=wheels[i].brakeC;
         p_.wheels[i].pickup=wheels[i].pickup;
+        p_.wheels[i].wear=wheels[i].wear;
+        p_.wheels[i].kPa=wheels[i].kPa;
     }
     if(damage.wrecked()) {p_.rpm=0;p_.torqueCut=true;}
     for(int i=0;i<4;++i) if(damage.punctured(i)) {
         p_.wheels[i].deflation=1;
+        p_.wheels[i].kPa=0;
         ride_.hubs[i].height-=Damage::flatRadiusLoss;
         p_.wheels[i].lift=ride_.hubs[i].height;
         ride_.heave-=Damage::flatRadiusLoss*.25f;
@@ -225,6 +300,30 @@ void Vehicle::strike(float deltaV,V2 directionToContact,V2 arm) {
         d.tires[i]=saturate(d.tires[i]+proximity*square(impulse/8.6f));
     }
     for(int i=0;i<2;++i) p_.wheels[i].steer=wheelSteer(p_,i);
+    // Tripping on a wheel below the centre of mass converts part of
+    // the dissipated lateral work into lift and rotation. A frontal
+    // crash without a lateral impulse stays on its wheels.
+    float lateral=std::abs(ny)*deltaV;
+    if(d.wrecked() && lateral>19.5f && !p_.tumble.active) {
+        auto& t=p_.tumble;
+        // Transfer the current centre of mass and road-frame momentum
+        // before the free solver takes over. The ground reference on a
+        // bank is not directly below the CG in world coordinates.
+        collision::Hull chassis(p_);
+        collision::ContactBody previous(chassis,chassis.origin,p_,ride_,runningMass(),yawInertia());
+        t.orientation=collision::orientation(p_);
+        t.active=true;
+        p_.position=horizontal(chassis.origin);
+        contact_=track_.project(p_.position,contact_.segment);
+        groundFrame();
+        p_.heave=chassis.origin.y-collision::cg-p_.height;
+        p_.speed=simd_dot(horizontal(previous.velocity),fwd);
+        p_.lateral=simd_dot(horizontal(previous.velocity),right);
+        t.vertical=previous.velocity.y+std::min(5.1f,.23f*lateral);
+        float rate=std::copysign(std::min(9.7f,.36f*lateral),ny);
+        t.omega=previous.forward*rate+previous.side*std::clamp(nx*deltaV*.07f,-2.f,2.f)
+               +collision::ContactBody::yaw*p_.yawRate;
+    }
     if(d.wrecked()) {
         p_.throttle=p_.rpm=p_.powerKW=0;
         p_.torqueCut=true;
@@ -261,7 +360,8 @@ struct Vehicle::Axle {
 
 Vehicle::Axle Vehicle::actuate(Controls in) {
     auto& p = p_;
-    const auto& car=spec(model_);
+    auto car=spec(model_);
+    car.finalDrive=setup_.tune.finalDrive(car);
     const float gravityLoad=car.weight();
     const auto& damage=p.damage;
     const bool electric=car.electric();
@@ -269,19 +369,42 @@ Vehicle::Axle Vehicle::actuate(Controls in) {
     float u = p.speed, v = p.lateral, r = p.yawRate;
     const float speed = std::abs(u);
     const float motion=p.groundSpeed();
+    const bool autoShift=in.pitAssist || setup_.transmission==Transmission::automatic;
+    const bool pattern=!electric && !autoShift && in.slot>=-1;
+    const bool manualClutch=setup_.transmission==Transmission::clutch && !in.pitAssist;
+    p.clutch=manualClutch?saturate(in.clutch):0.f;
+    shiftTime_=std::max(0.f,shiftTime_-dt);
+    if(pattern && !wrecked && in.slot!=p.gear) {
+        // Moving the stick into neutral opens the driveline immediately.
+        // Wait for the clutch before engaging a gear. The interlock rejects
+        // a direction change in motion or a downshift beyond the rev limit.
+        if(!in.slot) p.gear=0;
+        else if((!manualClutch || p.clutch>=.72f) && shiftTime_==0) {
+            bool directionOK=motion<=.35f || (in.slot>0 && u>=0);
+            bool ratioOK=in.slot<=car.topGear() &&
+                engineRPM(u,std::max(in.slot,0),car)<car.redline-120;
+            p.gear=directionOK && ratioOK?in.slot:0;
+            if(p.gear) shiftTime_=car.shiftSeconds;
+        }
+    } else if(!pattern && !p.gear) {
+        // Releasing a shifter in neutral must leave the paddle/keyboard
+        // controls usable without selecting reverse while the car moves.
+        p.gear=u<-.35f?-1:1;
+    }
     // A broadside slide can carry the car through zero forward speed.
     // Brake first and only change drive direction once it actually stops.
     bool changing=in.reverse?p.gear>0:(in.throttle>0 && p.gear<0);
-    bool opposing=(changing && motion>.35f) || (in.reverse && u>.35f) ||
+    bool opposing=pattern ? (p.gear*u<-.35f && in.throttle>0) :
+                  (changing && motion>.35f) || (in.reverse && u>.35f) ||
                   (!in.reverse && in.throttle>0 && u<-.35f);
-    if (!wrecked && motion <= .35f) {
+    if (!pattern && !wrecked && motion <= .35f) {
         if (in.reverse) p.gear = -1;
         else if (p.gear<0 && in.throttle>0) p.gear = 1;
     }
     p.brake = damp(p.brake,opposing?1.f:saturate(in.brake),26,dt);
-    float throttle = (opposing || in.brake>.01f || in.handbrake || wrecked) ? 0 : saturate(in.reverse ? 1 : in.throttle);
+    float throttle = (opposing || in.brake>.01f || in.handbrake || wrecked) ? 0 : saturate(!pattern && !in.rack && in.reverse ? 1 : in.throttle);
     p.throttle = damp(p.throttle,throttle,electric?(throttle>p.throttle?14:32):(throttle>p.throttle?9:23),dt);
-    float requested = steeringLock(p,in.steer)*std::clamp(in.steer,-1.f,1.f);
+    float requested = (in.rack?.552f:steeringLock(p,in.steer))*std::clamp(in.steer,-1.f,1.f);
     bool unwinding = std::abs(requested)<std::abs(p.steer) || requested*p.steer<0;
     if(in.centering>0 && requested==0)
         p.steer *= 1.f-saturate(in.centering);
@@ -293,17 +416,26 @@ Vehicle::Axle Vehicle::actuate(Controls in) {
             rate+=12*counterTravel(p);
             if(!unwinding) rate=std::min(rate,2.6f/std::max(.01f,std::abs(requested-p.steer)));
         }
-        p.steer=damp(p.steer,requested,rate,dt);
+        // A physical rim has its own travel time and steering ratio.
+        // Do not impose the slow gamepad filter on a measured rack.
+        p.steer=damp(p.steer,requested,in.rack?76.f:rate,dt);
     }
 
-    shiftTime_ = std::max(0.f,shiftTime_-dt);
     int gear = std::max(p.gear,0);
     const float axleSpeed=.5f*(p.wheels[2].speed+p.wheels[3].speed);
     const float drivenSpeed=axleSpeed*radius;
-    float wheelRPM = electric?std::abs(axleSpeed)*car.finalDrive*60.f/tau:engineRPM(drivenSpeed,gear,car);
-    if (!electric && !wrecked && gear > 0 && shiftTime_ == 0) {
+    float wheelRPM = electric?std::abs(axleSpeed)*car.finalDrive*60.f/tau:p.gear?engineRPM(drivenSpeed,gear,car):0.f;
+    const int request=std::clamp(in.shift,-1,1);
+    const bool pressed=request && request!=previousShift_;
+    previousShift_=request;
+    if (!pattern && !electric && !wrecked && gear > 0 && shiftTime_ == 0) {
         int next = gear;
-        if (wheelRPM > car.shiftRPM && gear<car.topGear() && p.brake<.08f && engineRPM(u,gear,car)>car.shiftRPM-1080) ++next;
+        if(!autoShift) {
+            if(pressed && (setup_.transmission!=Transmission::clutch || p.clutch>=.72f)) {
+                int candidate=std::clamp(gear+request,1,car.topGear());
+                if(candidate>gear || engineRPM(drivenSpeed,candidate,car)<car.redline-120) next=candidate;
+            }
+        } else if (wheelRPM > car.shiftRPM && gear<car.topGear() && p.brake<.08f && engineRPM(u,gear,car)>car.shiftRPM-1080) ++next;
         else if (gear>1 && engineRPM(u,gear,car)<car.shiftRPM-4180 && engineRPM(u,gear-1,car)<car.shiftRPM-630) --next;
         if (next != gear) {
             p.gear = gear = next;
@@ -312,19 +444,23 @@ Vehicle::Axle Vehicle::actuate(Controls in) {
         }
     }
     float rpm = std::max(wheelRPM, 940 + p.throttle*2050);
-    if(wrecked) p.rpm=0;
+    if(p.clutch>0 || !p.gear)
+        rpm=std::lerp(rpm,940.f+p.throttle*(car.redline-940.f),p.gear?p.clutch:1.f);
+    const bool empty=!electric && fuelL_<=0;
+    if(wrecked || empty) p.rpm=0;
     else if(electric) p.rpm=wheelRPM;
     else p.rpm = damp(p.rpm,std::min(rpm,car.redline+100),shiftTime_>0?21:13,dt);
     // Rear axle torque with a progressive slip limiter and viscous coupling.
     float drive=car.torque(p.rpm)*p.throttle*car.gearRatio(gear)*car.finalDrive*(electric?.968f:.92f);
     if(electric) drive*=saturate(p.battery/lowCharge)*saturate((car.redline-wheelRPM)/550.f);
+    drive*=p.gear?setup_.torque()*(1-p.clutch):0.f;
     float spin = std::max(0.f,(drivenSpeed-u)*std::copysign(1.f,drive)/std::max(speed,3.f));
     // A finite control bandwidth avoids alternating traction cuts at launch.
     driveLimiter_=damp(driveLimiter_,1.f/(1.f+130.f*square(std::max(0.f,spin-.085f))),52.f,dt);
     drive*=driveLimiter_*(1-damage.drive);
-    const float coupling=std::clamp(7.5f*(p.wheels[2].speed-p.wheels[3].speed),-125.f,125.f);
+    const float coupling=std::clamp(7.5f*(p.wheels[2].speed-p.wheels[3].speed),-125.f,125.f)*setup_.lockRate(p.throttle);
     constexpr float reverseLimit=13.f;
-    p.torqueCut=wrecked || (electric && chargeKWh_<=0) || shiftTime_ > .03f ||
+    p.torqueCut=wrecked || empty || (electric && chargeKWh_<=0) || shiftTime_ > .03f ||
                 wheelRPM > car.redline || (gear==0 && speed>reverseLimit);
     if(p.torqueCut) drive=0;
     // Taper reverse torque over the final 1 m/s. A hard cutoff alone
@@ -346,7 +482,7 @@ Vehicle::Axle Vehicle::actuate(Controls in) {
     float yawBrake=0;
     if(aids_.stability && !in.handbrake && !wrecked && u>8 && (r*rear-v)*r>0) {
         float rearSlip=std::atan2(std::abs(r*rear-v),u);
-        float limit=9.80665f*car.grip*Track::grip(contact_.surface)*weatherGrip(weather_,contact_.surface,motion)/u;
+        float limit=9.80665f*car.grip*Track::grip(contact_.surface)*weatherGrip(water_,contact_.surface,motion)/u;
         float desired=std::clamp(u*std::tan(p.steer)/base,-limit,limit);
         float excess=(r-desired*.90f)*std::copysign(1.f,r);
         float intervention=smooth((rearSlip-degrees(3.5f))/degrees(4.f))*smooth(excess/.30f);
@@ -375,7 +511,7 @@ void Vehicle::integrateBattery(const Axle& axle) {
     const auto& car=spec(model_);
     const float before=.5f*(last_.wheels[2].speed+last_.wheels[3].speed);
     const float after=.5f*(p_.wheels[2].speed+p_.wheels[3].speed);
-    p_.rpm=std::min(20000.f,std::abs(after)*car.finalDrive*60.f/tau);
+    p_.rpm=std::min(20000.f,std::abs(after)*setup_.tune.finalDrive(car)*60.f/tau);
     // A single motor sees one net torque and the differential carrier
     // speed. Overlapping pedal transients cannot both draw and regenerate.
     const double shaftPower=(axle.drive-2*axle.regenTorque)*.5*(before+after);
@@ -388,22 +524,29 @@ void Vehicle::integrateBattery(const Axle& axle) {
     p_.battery=float(chargeKWh_/car.batteryKWh);
 }
 
-void Vehicle::step(Controls in,AeroWake wake) {
+void Vehicle::step(Controls in,AeroWake wake,const WaterLine* waterLine) {
     last_=p_;
+    if(p_.tumble.active) {
+        for(auto& w:p_.wheels) w.swept=0;
+        return integrateTumble();
+    }
     auto& p=p_;
     const auto& car=spec(model_);
     auto axle=actuate(in);
     const auto& damage=p.damage;
-    const float gravityLoad=car.weight();
+    const float vehicleMass=runningMass();
+    const float gravityLoad=vehicleMass*9.80665f;
     const float u=p.speed,v=p.lateral,r=p.yawRate;
     const float speed=std::abs(u),motion=p.groundSpeed();
     V2 fwd=direction(p.heading),right=rightOf(fwd);
-    const float frontFactor=damage.frontDownforceFactor();
-    const float aeroFactor=frontFactor+damage.rearDownforceFactor();
-    const float downforce=.5f*1.225f*car.downArea*u*u*(1-wake.downforceLoss)*aeroFactor;
-    const float rolling=(.014f+.005f*wetness(weather_))*gravityLoad +
-                        (car.electric()?0.f:(1-p.throttle)*(.32f*speed*speed+9*speed));
-    const float brakeForce=p.brake*gravityLoad*car.brakeForce;
+    const float trim=setup_.tune.aeroShift();
+    const float frontFactor=damage.frontDownforceFactor(trim);
+    const float aeroFactor=frontFactor+damage.rearDownforceFactor(trim);
+    const float downforce=.5f*1.225f*car.downArea*u*u*(1-wake.downforceLoss)*aeroFactor*setup_.downforce();
+    const float rolling=(.014f+.005f*water_)*gravityLoad +
+                        (car.electric() || !p.gear?0.f:(1-p.throttle)*(1-p.clutch)*(.32f*speed*speed+9*speed));
+    // Brake hydraulics and rotor heat capacity are independent of fuel.
+    const float brakeForce=p.brake*car.weight()*car.brakeForce;
     float fx = 0, fy = 0, mz = 0, scrub = 0;
     std::array<float,4> loads;
     std::array<WheelHeat,4> heat;
@@ -427,10 +570,17 @@ void Vehicle::step(Controls in,AeroWake wake) {
         float collapse=Damage::flatRadiusLoss*w.deflation;
         float rollingRadius=radius-collapse;
         w.load = ride_.load(i,surface-collapse);
-        float wetGrip=weatherGrip(weather_,w.surface,motion);
+        float swept=waterLine && w.surface==Surface::asphalt && water_>0 && w.load>0?
+                    waterLine->at(patch.road.distance,patch.offset):0.f;
+        if constexpr(!preview) w.swept=swept;
+        // The rubber has displaced free water. The aggregate itself
+        // remains wet, and the tread still runs at its wet temperature.
+        float wetGrip=weatherGrip(water_*(1.f-.22f*swept),w.surface,motion);
         float mu = Track::grip(w.surface)*wetGrip*damage.tireGripFactor(i,w.deflation);
-        mu*=WheelHeat::grip(w.tireC);
-        if(w.surface==Surface::asphalt || w.surface==Surface::kerb) mu*=car.grip;
+        w.kPa=TireLife::pressure(float(setup_.cold(i)),carcassC_[i],w.deflation);
+        mu*=WheelHeat::grip(w.tireC)*TireLife::grip(w.wear,w.kPa)*setup_.grip();
+        if(w.surface==Surface::asphalt || w.surface==Surface::kerb)
+            mu*=car.grip*Tread::friction(setup_.compound,water_,w.tireC);
 
         // Wheel-centre velocities and approximate Ackermann steering.
         const float angle=wheelSteer(p,i);
@@ -443,27 +593,28 @@ void Vehicle::step(Controls in,AeroWake wake) {
         bool paved=w.surface!=Surface::grass && w.surface!=Surface::gravel;
         // Use the material present when this part of the tread arrives.
         // Loose ground already has its own friction and rolling resistance.
-        if(w.pickup>0 && paved) [[unlikely]] mu*=pickupGrip(w.pickup,weather_);
+        if(w.pickup>0 && paved) [[unlikely]] mu*=pickupGrip(w.pickup,water_);
         // The shader samples this same field in world space. Build and
         // drain a short-lived film at each patch to smooth puddle edges.
         // Lift depends on ground speed squared, even with a locked wheel.
-        if(weather_!=Weather::dry && paved && w.load>0) {
-            const float depth=ponding(here,wetness(weather_));
+        if(water_>0 && paved && w.load>0) {
+            const float depth=ponding(here,water_)*roadFilm::standing(swept);
             film=damp(film,depth,depth>film?60.f:40.f,dt);
             const float ground2=square(wheelU)+square(wheelV);
             const float lift=smooth((ground2-square(8.f))/(square(50.f)-square(8.f)));
             mu*=1-.14f*film*lift;
         } else film=0;
-        auto patchGrip=cornering(slipAngle,w.slipRatio,ahead,paved);
+        auto patchGrip=cornering(slipAngle,w.slipRatio,ahead,paved,paved?setup_.compound:Compound::road);
         const float staticLoad=Suspension::staticLoad(i,model_);
         float capacity=w.load*mu*loadFactor(w.load,staticLoad)*patchGrip.grip;
+        if constexpr(!preview) w.friction=w.load>0?capacity/w.load:0;
         // Relaxation length for side force, with a bounded response at walking speed.
         float response = std::max(speed,9.f)/.28f;
         w.sideForce=w.load>0?damp(w.sideForce,capacity*patchGrip.lateral,response,dt):0;
         bool rearLock=in.handbrake && !ahead;
         float sideDemand=std::min(rearLock?capacity:.97f*capacity,std::abs(w.sideForce));
         float maxLong=std::sqrt(std::max(0.f,square(capacity)-square(sideDemand)));
-        const float pedalBrake=(ahead?.31f:.19f)*brakeForce;
+        const float pedalBrake=setup_.tune.brakeShare(ahead)*brakeForce;
         float requestedBrake=pedalBrake;
         // Brake just the outside front to oppose excessive rotation. There is
         // no injected yaw torque and no change to steering or available grip.
@@ -474,12 +625,16 @@ void Vehicle::step(Controls in,AeroWake wake) {
         if(!ahead) requestedBrake=std::max(requestedBrake,axle.regenLift);
         // Base brake proportioning retains a dry-road pressure ceiling. It
         // cannot anticipate a wet patch. ABS uses the last measured slip to
-        // cycle each caliper independently, with a faster release than fill.
+        // cycle each caliper independently. Modulate gently just past
+        // 10% slip. Vent at full rate before reaching the paved peak of
+        // 14.5%. A small dead band prevents release / fill chatter.
         float service=std::min(requestedBrake,.92f*maxLong/wetGrip);
         if(aids_.abs && !rearLock && service>1 && std::abs(longitudinal)>2) {
             float lock=-w.slipRatio*std::copysign(1.f,longitudinal);
-            if(lock>.10f) pressure=std::max(0.f,pressure-24.f*dt);
-            else if(lock<.075f) pressure=std::min(1.f,pressure+5.f*dt);
+            if(lock>.100f) {
+                float vent=2.f+22.f*saturate((lock-.100f)/.029f);
+                pressure=std::max(0.f,pressure-vent*dt);
+            } else if(lock<.095f) pressure=std::min(1.f,pressure+8.f*dt);
             service*=pressure;
             if constexpr(!preview) p.absActive|=pressure<.99f;
         } else pressure=1;
@@ -492,7 +647,7 @@ void Vehicle::step(Controls in,AeroWake wake) {
         // Thermal fade only limits friction braking. The generator and
         // rolling resistance remain independent of pad temperature.
         float regenerative=ahead?0.f:regenOffer/rollingRadius;
-        service-=WheelHeat::fade(w.brakeC)*std::max(0.f,service-regenerative);
+        service-=WheelHeat::fade(w.brakeC)*((setup_.upgrades&brakeKit)?.48f:1.f)*std::max(0.f,service-regenerative);
         float resistance=service+rolling*(w.load/gravityLoad)+.14f*w.deflation*w.load;
         if(rearLock) resistance+=.55f*gravityLoad;
         if(patch.surface==Surface::gravel) resistance+=.075f*w.load;
@@ -548,7 +703,7 @@ void Vehicle::step(Controls in,AeroWake wake) {
         float rollingW=(.014f+.14f*w.deflation)*w.load*std::abs(treadSpeed);
         heat[i]={brakeNm,slidingW,rollingW};
         if((!paved || w.pickup>0) && w.load>0) [[unlikely]]
-            sweepTread(w,last_.wheels[i].speed,longitudinal,lateral,rollingRadius,staticLoad,paved,weather_);
+            sweepTread(w,last_.wheels[i].speed,longitudinal,lateral,rollingRadius,staticLoad,paved,water_);
         float x = c*longForce - s*sideForce, y = s*longForce + c*sideForce;
         fx += x;
         fy += y;
@@ -573,6 +728,13 @@ void Vehicle::step(Controls in,AeroWake wake) {
     for(int i=0;i<4;++i)
         contactForce(i,p.wheels[i],treadWater_[i],brakePressure_[i],axle.regenTorque,std::false_type{});
     if(car.electric() && !damage.wrecked()) integrateBattery(axle);
+    if(!car.electric()) {
+        float omega=.25f*(p.wheels[2].speed+p.wheels[3].speed+last_.wheels[2].speed+last_.wheels[3].speed);
+        p.litresPerHour=float(fuelRate(car,axle.drive*omega/.92f,p.throttle,p.rpm));
+        fuelL_=std::max(0.,fuelL_-p.litresPerHour*dt/3600.);
+        p.fuelL=float(fuelL_);
+    }
+    ride_.payload=fuelDelta();
     ride_.step(loads,fx,fy,downforce,normalCorrection,frontFactor/aeroFactor);
     p.roll=ride_.roll;
     p.pitch=ride_.pitch;
@@ -583,12 +745,17 @@ void Vehicle::step(Controls in,AeroWake wake) {
         auto& w=p.wheels[i];
         float spin=.5f*(w.speed+last_.wheels[i].speed);
         heat[i].integrate(w.tireC,carcassC_[i],w.brakeC,car.mass,i<2,spin,
-                          i<2?0.f:axle.regenTorque,motion,wetness(weather_),w.load>0,dt);
+                          i<2?0.f:axle.regenTorque,motion,water_,w.load>0,dt,(setup_.upgrades&brakeKit)!=0);
+        w.wear=saturate(w.wear+dt*TireLife::abrasion(heat[i].slidingW,heat[i].rollingW,
+                                                     w.tireC,w.kPa,water_)*Tread::wearRate(setup_.compound,water_));
         // The shared motor torque is only final after both rears have
         // been solved. Match the friction term used by the thermal model.
         p.brakes[i]=BrakeContact::measure(brakePressure_[i],heat[i].brakeNm-(i<2?0.f:axle.regenTorque));
     }
-    fx-=.5f*1.225f*(car.dragArea+damage.extraDragArea())*u*speed*(1-wake.dragLoss);
+    const float loose=.25f*(p.wheels[0].pickup+p.wheels[1].pickup+p.wheels[2].pickup+p.wheels[3].pickup);
+    const float wet=water_;
+    p.dirt=saturate(p.dirt+dt*motion*((.0032f+.0022f*wet)*loose*(1-p.dirt)-.00013f*wet*p.dirt));
+    fx-=.5f*1.225f*(car.dragArea*setup_.drag()+damage.extraDragArea())*u*speed*(1-wake.dragLoss);
     fx+=simd_dot(gradeForce,fwd);
     fy+=simd_dot(gradeForce,right);
     p.slip = damp(p.slip, scrub*saturate(motion*.15f), 18, dt);
@@ -597,10 +764,10 @@ void Vehicle::step(Controls in,AeroWake wake) {
     // Apply the impulse once in the old body frame. Rotate its result
     // into the new frame exactly. A first-order yaw cross term injects
     // kinetic energy at large yaw rates, most noticeably during a spin.
-    p.yawRate += (mz/car.yawInertia-.19f*r)*dt;
+    p.yawRate += (mz/yawInertia()-.19f*r)*dt;
     float rotation=.5f*(p.yawRate+r)*dt;
     float c=std::cos(rotation), s=std::sin(rotation);
-    float along=u+fx/car.mass*dt, across=v+fy/car.mass*dt;
+    float along=u+fx/vehicleMass*dt, across=v+fy/vehicleMass*dt;
     p.speed = c*along+s*across;
     p.lateral = c*across-s*along;
     // A car sliding sideways still has momentum even as its longitudinal
@@ -628,7 +795,6 @@ void Vehicle::step(Controls in,AeroWake wake) {
 
 void Vehicle::resolveWall(ContactPass pass) {
     auto& p=p_;
-    const auto& car=spec(model_);
     const V2 fwd=direction(p.heading),right=rightOf(fwd);
     // Reject cars away from the barrier before visiting nearby wall spans.
     // The visible wall joins adjacent cross-sections at their own offsets.
@@ -696,122 +862,42 @@ void Vehicle::resolveWall(ContactPass pass) {
             contact_=track_.project(p.position,contact_.segment);
             return;
         }
-        V2 velocity = p.speed*fwd + p.lateral*right;
-        // Blend the support point into the middle of the contacting face
-        // as the chassis becomes parallel to the wall. Use contact velocity,
-        // including rotation, and the effective mass along each impulse.
-        const auto support=[](float projection) {return std::clamp(projection/.27f,-1.f,1.f);};
-        const V2 arm=fwd*halfLength*support(simd_dot(fwd,normal))+
-                     right*halfWidth*support(simd_dot(right,normal));
-        auto effectiveMass=[&](V2 axis) {
-            return 1.f/(1.f/car.mass+square(simd_dot(rightOf(arm),axis))/car.yawInertia);
-        };
-        auto apply=[&](V2 impulse) {
-            velocity-=impulse/car.mass;
-            p.yawRate-=simd_dot(rightOf(arm),impulse)/car.yawInertia;
-        };
-        float out = std::max(0.f,simd_dot(velocity+rightOf(arm)*p.yawRate,normal));
-        if(out>.65f && out/12.f>p.impact) {
-            p.impact=saturate(out/12.f);
+        // Blend into the middle of the contacting face on a parallel
+        // scrape. Use the wall span normal in world space and a beam
+        // height measured from the local road plane.
+        auto support=[](float k) {return std::clamp(k/.27f,-1.f,1.f);};
+        float along=halfLength*support(simd_dot(fwd,normal));
+        float lateralArm=halfWidth*support(simd_dot(right,normal));
+        contact_=track_.project(p.position,contact_.segment);
+        groundFrame();
+        collision::Hull hull(p);
+        auto arm=lateralArm*hull.axis[0]-.083f*hull.axis[1]-along*hull.axis[2];
+        collision::ContactBody body(hull,hull.origin+arm,p,ride_,runningMass(),yawInertia());
+        auto impact=collision::wall(body,xz(normal));
+        if(impact.closing>.65f && impact.closing/12.f>p.impact) {
+            p.impact=saturate(impact.closing/12.f);
             p.impactPan=std::clamp(simd_dot(right,normal),-1.f,1.f);
         }
-        constexpr float rebound=.10f;
-        float impulse=(1+rebound)*out*effectiveMass(normal);
-        apply(normal*impulse);
-        const V2 tangent=rightOf(normal);
-        float slide=simd_dot(velocity+rightOf(arm)*p.yawRate,tangent);
-        float scrape=std::clamp(slide*effectiveMass(tangent),-.32f*impulse,.32f*impulse);
-        // A scrape also turns the chassis. Limit the tangential impulse
-        // if that rotation would close the same contact all over again.
-        float closing=-scrape*simd_dot(rightOf(arm),normal)*simd_dot(rightOf(arm),tangent)/car.yawInertia;
-        if(closing>rebound*out) scrape*=rebound*out/closing;
-        apply(tangent*scrape);
-        if(std::abs(p.yawRate)>6.f) {
-            // Restore non-penetration when the yaw limiter absorbs spin.
-            p.yawRate=std::copysign(6.f,p.yawRate);
-            float blocked=std::max(0.f,simd_dot(velocity+rightOf(arm)*p.yawRate,normal));
-            velocity-=normal*blocked;
-            impulse+=blocked*car.mass;
-        }
-        strike(impulse/car.mass,normal,arm);
-        p.speed = simd_dot(fwd,velocity);
-        p.lateral = simd_dot(right,velocity);
-        contact_ = track_.project(p.position,contact_.segment);
-    }
-}
-
-bool Vehicle::resolveContact(Vehicle& b,ContactPass pass) {
-    const V2 separation=b.p_.position-p_.position;
-    if(simd_length_squared(separation)>25.f || std::abs(p_.height-b.p_.height)>2.1f) return false;
-    const auto f=direction(p_.heading),r=rightOf(f),g=direction(b.p_.heading),h=rightOf(g);
-    auto extent=[](V2 n,V2 forward,V2 right) {
-        return halfLength*std::abs(simd_dot(n,forward))+halfWidth*std::abs(simd_dot(n,right));
-    };
-    V2 normal{};
-    float depth=6;
-    for(auto axis:{f,r,g,h}) {
-        float d=simd_dot(separation,axis);
-        float overlap=extent(axis,f,r)+extent(axis,g,h)-std::abs(d);
-        if(overlap<=0) return false;
-        if(overlap<depth) { depth=overlap; normal=d>=0?axis:-axis; }
-    }
-    const auto& aSpec=spec(model_);
-    const auto& bSpec=spec(b.model_);
-    float invA=1.f/aSpec.mass,invB=1.f/bSpec.mass;
-    float turnA=1.f/aSpec.yawInertia,turnB=1.f/bSpec.yawInertia;
-    V2 tangent=rightOf(normal);
-    float lateral=simd_dot(separation,tangent),ta=extent(tangent,f,r),tb=extent(tangent,g,h);
-    float overlapCenter=.5f*(std::max(-ta,lateral-tb)+std::min(ta,lateral+tb));
-    auto armA=normal*(extent(normal,f,r)-.5f*depth)+tangent*overlapCenter;
-    auto armB=armA-separation;
-    V2 va=f*p_.speed+r*p_.lateral,vb=g*b.p_.speed+h*b.p_.lateral;
-    V2 relative=vb+rightOf(armB)*b.p_.yawRate-va-rightOf(armA)*p_.yawRate;
-    float closing=-simd_dot(relative,normal);
-    if(pass==ContactPass::impact && closing>0) {
-        auto cross=[](V2 a,V2 v){return simd_dot(rightOf(a),v);};
-        auto inverseMass=[&](V2 axis){
-            return invA+invB+square(cross(armA,axis))*turnA+square(cross(armB,axis))*turnB;
-        };
-        float j=1.08f*closing/inverseMass(normal);
-        float jt=std::clamp(-simd_dot(relative,tangent)/inverseMass(tangent),-.28f*j,.28f*j);
-        V2 impulse=normal*j+tangent*jt;
-        va-=impulse*invA;vb+=impulse*invB;
-        p_.speed=simd_dot(va,f);p_.lateral=simd_dot(va,r);
-        b.p_.speed=simd_dot(vb,g);b.p_.lateral=simd_dot(vb,h);
-        p_.yawRate=std::clamp(p_.yawRate-cross(armA,impulse)*turnA,-5.f,5.f);
-        b.p_.yawRate=std::clamp(b.p_.yawRate+cross(armB,impulse)*turnB,-5.f,5.f);
-        strike(j*invA,normal,armA);
-        b.strike(j*invB,-normal,armB);
-        if(closing>.5f) {
-            float hit=saturate(closing/11);
-            if(hit>p_.impact){p_.impact=hit;p_.impactPan=simd_dot(normal,r);}
-            if(hit>b.p_.impact){b.p_.impact=hit;b.p_.impactPan=-simd_dot(normal,h);}
+        if(impact.closing>0) {
+            body.apply(-impact.impulse,p,ride_,6.f);
+            // Restore non-penetration if travel stops or a yaw limiter
+            // absorbed part of the contact's angular response.
+            collision::ContactBody result(hull,hull.origin+arm,p,ride_,runningMass(),yawInertia());
+            auto n=xz(normal);
+            float blocked=std::max(0.f,simd_dot(result.atPoint(),n));
+            float a=simd_dot(n,body.forward),b=simd_dot(n,body.side);
+            // The bumper may rebound while the footprint is still sliding
+            // into a vertical barrier. Constrain both, including on banks.
+            V2 swept=fwd*p.speed+right*p.lateral+rightOf(horizontal(arm))*p.yawRate;
+            float footprint=simd_dot(swept,normal);
+            float horizontalRate=simd_dot(a*fwd+b*right,normal);
+            float correction=std::max(blocked/std::max(.5f,a*a+b*b),
+                                      footprint/std::max(.5f,horizontalRate));
+            p.speed-=a*correction;
+            p.lateral-=b*correction;
+            strike(impact.normal/runningMass()+correction,normal,horizontal(arm));
         }
     }
-    V2 correction=normal*((depth+.001f)/(invA+invB));
-    p_.position-=correction*invA;
-    b.p_.position+=correction*invB;
-    contact_=track_.project(p_.position,contact_.segment);
-    b.contact_=b.track_.project(b.p_.position,b.contact_.segment);
-    // The race resolves cars after each has cleared its own wall.
-    // Transfer the blocked part of this correction to the free chassis
-    // so a squeeze cannot leave either object through the barrier.
-    const V2 freeA=p_.position,freeB=b.p_.position;
-    resolveWall(pass);
-    b.resolveWall(pass);
-    float blockedA=simd_dot(p_.position-freeA,normal);
-    float blockedB=simd_dot(freeB-b.p_.position,normal);
-    if(blockedA>0) {
-        b.p_.position+=normal*blockedA;
-        b.contact_=b.track_.project(b.p_.position,b.contact_.segment);
-    }
-    if(blockedB>0) {
-        p_.position-=normal*blockedB;
-        contact_=track_.project(p_.position,contact_.segment);
-    }
-    groundFrame();
-    b.groundFrame();
-    return true;
 }
 
 Controls Vehicle::benchmarkInput(float pace,float line) const {
@@ -829,7 +915,7 @@ Controls Vehicle::benchmarkInput(float pace,float line) const {
             std::sqrt(5.4f/std::max(k,.0001f) + 9.f*std::max(0,i-14));
         targetSpeed = std::min(targetSpeed,allowed);
     }
-    targetSpeed*=pace*std::sqrt(weatherGrip(weather_,Surface::asphalt,std::max(u,targetSpeed)));
+    targetSpeed*=pace*std::sqrt(weatherGrip(water_,Surface::asphalt,std::max(u,targetSpeed)));
     V2 rel = track_.at(dist+7+u*.63f).at(line)-p_.position;
     float k = 2*simd_dot(rel,rightOf(direction(p_.heading)))/std::max(1.f,simd_length_squared(rel));
     float yawError = k*u-p_.yawRate;

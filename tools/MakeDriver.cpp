@@ -459,35 +459,98 @@ void racer(Builder& m) {
     }
 }
 void crashHelmet(Builder& m) {
-    const auto white=SurfaceStyle{Seat,0xD3D7DE,Helmet},red=SurfaceStyle{Seat,0xDB4114,Helmet};
-    const auto rubber=SurfaceStyle{Carbon,0x161B22,Helmet},smoke=SurfaceStyle{Rim,0x172734,Helmet};
-    auto p=pilot::helmet;
-    cushion(m,p,X*.131f,Y*.146f,Z*.152f,white,.85f,40);
-    auto shell=[&](float a,float h,float r) {
-        float c=std::sqrt(std::max(0.f,1.f-h*h));
-        return p+V3{std::sin(a)*.131f*c,h*.146f,-std::cos(a)*.161f*c}*r;
+    constexpr SurfaceStyle enamel{HelmetShell,0xE7E9F0,Helmet},smoke{Visor,0x263C52,Helmet},
+        gasket{Rubber,0x10141B,Helmet},alloy{Polished,0x87959B,Helmet},
+        carbon{Carbon,0x1A202A,Helmet},satin{Anodized,0xB6C4D1,Helmet};
+    const auto p=pilot::helmet;
+    // The guard projects below the visor. The occipital part retreats
+    // at the same height to leave room for the collar and the headrest.
+    auto shell=[&](float a,float h,float lift) {
+        float sn=std::sin(a),cs=std::cos(a);
+        float jaw=lobe(h+.60f,.31f);
+        float r=std::pow(std::max(0.f,1-h*h),.413f);
+        float width=.134f-.012f*jaw+.004f*lobe(h-.38f,.29f);
+        float depth=.156f+.006f*cs+.026f*jaw*cs;
+        V3 outward{sn*r,h,-cs*r};
+        return p+V3{width*sn*r,.145f*h,-cs*depth*r-.018f*jaw}+outward*lift;
     };
-    auto band=[&](float begin,float end,float level,float height,float r,SurfaceStyle mat) {
-        m.patch(46,9,[&](float u,float v){
-            float a=std::lerp(end,begin,u);
-            return shell(a,level+height*v+.051f*std::cos(a)-.074f*square(std::sin(a)),r);
-        },V3{0,0,0},mat);
-    };
-    band(-pi,pi,.486f,.127f,1.096f,red);
-    band(-pi,pi,.42f,.043f,1.105f,rubber);
-    band(-pi,pi,-.684f,.096f,1.103f,rubber);
-    band(-pi,pi,-.543f,.061f,1.096f,red);
-    band(-1.5f,1.5f,-.303f,.574f,1.107f,rubber);
-    band(-1.456f,1.456f,-.25f,.47f,1.124f,smoke);
-    band(-1.45f,1.45f,.144f,.08f,1.133f,red);
-    for(float side:{-1.f,1.f}) {
-        auto o=p+X*side*.137f;
-        m.tube(o,o+X*side*.013f,.024f,rubber,18);
-        m.tube(o+X*side*.012f,o+X*side*.017f,.011f,white,16);
+    auto start=m.mesh.vertices.size();
+    m.patch(68,30,[&](float u,float v) {
+        return shell(pi-tau*u,std::sin(std::lerp(-1.21f,pi*.5f,v)),0);
+    },V3{},enamel);
+    for(auto j=start;j<m.mesh.vertices.size();++j) {
+        auto& v=m.mesh.vertices[j];
+        v.u=pi-tau*v.u;
+        v.v=(v.y-p.y)/.145f;
+        if(v.v>.999f) {v.nx=0;v.ny=1;v.nz=0;}
     }
-    cushion(m,p-Y*.067f-Z*.117f,X*.091f,Y*.043f,Z*.051f,white,.74f);
-    cushion(m,p-Y*.073f-Z*.164f,X*.046f,Y*.013f,Z*.007f,rubber,.7f);
+    auto trim=[&](float h,float height,float lift,SurfaceStyle mat) {
+        m.patch(60,3,[&](float u,float v){return shell(pi-tau*u,h+height*v,lift);},V3{},mat);
+    };
+    trim(-.929f,.112f,.0023f,gasket);
+    trim(-.824f,.029f,.0029f,carbon);
+    // Raised, curved polycarbonate. Taper both edges around the pivot.
+    auto shield=[&](float a,float v,float margin,float lift) {
+        float q=std::abs(a);
+        float corner=saturate((q-1.03f)/.45f);
+        float top=.343f-.079f*square(std::sin(a))-.117f*corner*corner;
+        float base=-.177f-.105f*square(std::sin(a))+.191f*corner*corner;
+        return shell(a,std::lerp(base-margin,top+margin,v),lift+.006f*std::cos(a)*std::sin(v*pi));
+    };
+    auto lens=[&](float arc,float margin,float depth,SurfaceStyle mat) {
+        m.patch(54,10,[&](float u,float v){
+            return shield((1.f-2.f*u)*arc,v,margin,depth);
+        },V3{},mat);
+    };
+    lens(1.53f,.039f,.0038f,gasket);
+    lens(1.49f,0,.0063f,smoke);
+    // The extrusion of the clear panel is visible at both seals.
+    for(float rim:{0.f,1.f}) {
+        m.patch(54,1,[&](float u,float v){
+            return shield((1.f-2.f*u)*1.49f,rim,.016f*v,.0063f-.0025f*v);
+        },Y*(2*rim-1),carbon);
+    }
+    for(float side:{-1.f,1.f}) {
+        V3 pivot=p+V3{side*.131f,.002f,-.008f};
+        auto disc=[&](float from,float to,float radius,SurfaceStyle material,int sides=16){
+            m.tube(pivot+X*side*from,pivot+X*side*to,radius,material,sides);
+        };
+        disc(0,.011f,.022f,gasket,22);
+        disc(.010f,.013f,.016f,satin,20);
+        disc(.012f,.014f,.0115f,carbon,20);
+        disc(.013f,.016f,.0057f,alloy,8);
+        disc(.015f,.0165f,.003f,gasket,6);
+        auto tab=shield(side*.85f,.29f,0,.007f);
+        V3 normal{side*.70f,0,-.71f};
+        m.tube(tab,tab+normal*.004f,.004f,alloy);
+        m.tube(tab+normal*.004f,tab+normal*.005f,.0057f,carbon);
+        // Staggered vents on either side of the chin bar.
+        for(int row=0;row<3;++row) {
+            m.patch(7,2,[&](float u,float v) {
+                float a=side*(.055f+u*(.233f-.036f*row));
+                return shell(a,-.405f-.085f*row+.038f*v-.041f*u,.0019f);
+            },-Z,gasket);
+        }
+        m.patch(11,3,[&](float u,float v) {
+            return shell(side*(.50f+.49f*u),-.492f-.064f*u+.062f*v,.0021f);
+        },-Z,carbon);
+        // The upper extractors stand proud of the crown. Their front
+        // edges are recessed into a black opening below the fairing.
+        auto intake=[&](float u,float v,float extra) {
+            auto a=side*(.436f+.27f*(u-.5f)+.32f*v);
+            float h=.621f+.296f*v;
+            return shell(a,h,.0013f+extra*(1.f-.8f*v)*std::sin(pi*u));
+        };
+        m.patch(10,8,[&](float u,float v){return intake(u,v,.0095f);},Y,carbon);
+        m.patch(10,2,[&](float u,float v){return intake(u,0,v*.0095f);},-Z,gasket);
+        // Attachment for the head-and-neck restraint.
+        auto bolt=shell(side*2.36f,-.459f,.0025f);
+        auto axis=V3{.68f*side,-.34f,.65f};
+        m.tube(bolt-axis*.003f,bolt+axis*.005f,.011f,satin);
+        m.tube(bolt+axis*.004f,bolt+axis*.006f,.0063f,carbon);
+    }
 }
+
 }
 
 void makeDriver(Builder& m) {

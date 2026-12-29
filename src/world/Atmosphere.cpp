@@ -91,4 +91,82 @@ Noise buildNoise() {
     });
     return map;
 }
+// The periodic density field is shared by the main view, mirrors and
+// irradiance probe. Five octaves cost one trilinear fetch at runtime.
+const std::vector<std::uint8_t>& cloudField() {
+    static const auto field=[] {
+        constexpr unsigned size=cloudSize;
+        std::vector<std::uint8_t> data(size*size*size);
+        auto cell=[&](unsigned x,unsigned y,unsigned z,unsigned mask) {
+            unsigned h=0x4e65ebc1u+(x&mask)*423329u+(y&mask)*143119u+(z&mask)*8054591u;
+            h^=h>>16;
+            h*=0x39ac52e3u;
+            h^=h>>16;
+            return float(h&65535u)/65535;
+        };
+        // Rounded convection cells erode the edges of a broad humidity
+        // field. Repeat the positions of the nuclei across the texture
+        // boundary, measuring distance before wrapping the lookup.
+        struct Nuclei {
+            unsigned n;
+            std::vector<V3> points;
+            float density(V3 uv) const {
+                V3 p=uv*float(n);
+                V3 q=simd_fract(p);
+                V3 low=p-q;
+                auto key=[&](float j,int delta){return unsigned(int(j)+delta)&(n-1);};
+                float d=1.f;
+                for(int z=-1;z<=1;++z) for(int y=-1;y<=1;++y) {
+                    unsigned start=(key(low.z,z)*n+key(low.y,y))*n;
+                    for(int x=-1;x<=1;++x) {
+                        V3 center=points[start+key(low.x,x)]+V3{float(x),float(y),float(z)};
+                        d=std::min(d,simd_distance_squared(center,q));
+                    }
+                }
+                return std::sqrt(d);
+            }
+        };
+        auto nuclei=[&](unsigned side,unsigned seed) {
+            Nuclei cells{side,{}};
+            cells.points.reserve(side*side*side);
+            for(unsigned i=0;i<side*side*side;++i) {
+                auto channel=[&](unsigned k){return .064f+.872f*cell(i,seed,k,0xffff);};
+                cells.points.push_back(V3{channel(0),channel(1),channel(2)});
+            }
+            return cells;
+        };
+        const auto coarse=nuclei(8,1923),fine=nuclei(16,5227);
+        auto* out=data.data();
+        dispatch_apply(size,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t z) {
+            for(unsigned y=0;y<size;++y) for(unsigned x=0;x<size;++x) {
+                V3 uv=V3{float(x),float(y),float(z)}/float(size);
+                float sum=0;
+                float weight=.45f;
+                for(unsigned count=4;count<=64;count*=2) {
+                    V3 p=uv*float(count);
+                    unsigned a=unsigned(p.x),b=unsigned(p.y),c=unsigned(p.z);
+                    V3 v=simd_fract(p);
+                    v=v*v*(3.f-2.f*v);
+                    auto layer=[&](unsigned k) {
+                        auto row=[&](unsigned j) {
+                            float t=cell(a,j,k,count-1);
+                            return t+(cell(a+1,j,k,count-1)-t)*v.x;
+                        };
+                        float s=row(b);
+                        return s+(row(b+1)-s)*v.y;
+                    };
+                    float s=layer(c);
+                    sum+=weight*(s+(layer(c+1)-s)*v.z);
+                    weight*=.56f;
+                }
+                float rolls=.51f-coarse.density(uv);
+                float fray=.51f-fine.density(uv);
+                float value=.49f+1.28f*(sum-.485f)+.51f*rolls+.22f*fray;
+                out[(z*size+y)*size+x]=std::uint8_t(saturate(value)*255.f+.5f);
+            }
+        });
+        return data;
+    }();
+    return field;
+}
 }

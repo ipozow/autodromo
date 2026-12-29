@@ -1,13 +1,254 @@
 #include "Check.hpp"
 #include "render/View.hpp"
+#include "render/Timeline.hpp"
+#include "render/Painter.hpp"
+#include "render/Headlight.h"
 #include "render/CornerPlan.hpp"
 #include "render/DriverRig.hpp"
+#include "render/PitRig.hpp"
+#include "render/PodiumRig.hpp"
+#include "render/Shutter.hpp"
+#include "render/Optics.h"
 #include "render/Windscreen.hpp"
 #include "sim/LapRun.hpp"
 #include "../shaders/Damage.h"
 #include <cstdio>
 #include <string_view>
 using namespace autodromo;
+static void iris(const Track& track) {
+    Request shot;
+    Vehicle car(track);
+    shot.camera=Camera::trackside;
+    shot.tv.active=true;
+    shot.width=1600; shot.height=900;
+    shot.tv.fov=25;
+    shot.race.phase=RacePhase::racing;
+    shot.race.participants=2;
+    for(float station=0;station<track.length();station+=108) {
+        auto road=track.at(station);
+        car.reset(station,road.boundary(1.f)-1.1f);
+        shot.pose=car.state();
+        shot.tv.eye=xz(shot.pose.position+road.forward*10,shot.pose.height+2.1f);
+        shot.race.opponents[0]=shot.pose;
+        shot.race.opponents[0].position-=road.forward*6;
+        for(unsigned preset=0;preset<5;++preset) {
+            Photo lens;
+            lens.active=true;
+            lens.reset(preset);
+            lens.advance(shot.width,shot.height,0,.01f);
+            lens.compose(shot,track);
+            CHECK(shot.paused && shot.tv.still && !shot.motion && lens.ready);
+            CHECK(lens.metres>=2.97f && lens.plane>.5f && lens.sample==1);
+            auto floor=track.project(horizontal(shot.tv.eye));
+            CHECK(shot.tv.eye.y>=floor.height()+.2f);
+            CHECK(simd_distance(shot.tv.eye,xz(shot.race.opponents[0].position,shot.pose.height+.61f))>1.1f);
+            V3 optical=shot.tv.eye+unit(shot.tv.aim-shot.tv.eye)*lens.plane;
+            V4 sum{};
+            lens.value[Photo::shutter]=7;
+            double elapsed=0;
+            for(unsigned k=1;k<=Photo::samples;++k) {
+                FrameData f{};
+                lens.sample=k;
+                double time=lens.cursor(7.,10.);
+                CHECK(std::abs(time-7.)<1./60.);
+                CHECK((k==1)==(time==7.));
+                CHECK(lens.cursor(0.,10.)>=0. && lens.cursor(10.,10.)<=10.);
+                elapsed+=time-7.;
+                lens.project(f,shot.tv.eye,shot.tv.aim,0);
+                V4 point=f.vp*vec4(optical,1.f);
+                CHECK(std::abs(point.w-lens.plane)<.003f);
+                float dx=(point.x/point.w-.02f*lens.value[Photo::horizontalShift])*.5f*shot.width;
+                float dy=(point.y/point.w-.02f*lens.value[Photo::verticalShift])*.5f*shot.height;
+                CHECK(std::abs(dx)<.8f && std::abs(dy)<.8f);
+                sum+=vec4(xyz(f.eyeTime)-shot.tv.eye,0);
+            }
+            CHECK(simd_length(sum)<.001f && std::abs(elapsed)<.0000001);
+            lens.value[Photo::shutter]=0;
+            CHECK(lens.cursor(7.,10.)==7.);
+            VideoFrame still;
+            still.player=shot.pose;
+            CHECK(lens.sameTake(still));
+            still.player.position.x+=17;
+            CHECK(!lens.sameTake(still));
+            lens.adjust(Photo::aperture,-1000);
+            CHECK(lens.value[Photo::aperture]==1.2f && !lens.sample);
+            lens.select(-1);
+            CHECK(lens.selected==Photo::shutter);
+            lens.adjust(Photo::orbit,1090);
+            CHECK(std::abs(lens.value[Photo::orbit])<=180.f);
+        }
+    }
+}
+static void broadcastFocus(const Track& track) {
+    CHECK(mirrorEighths(1920,1080)==6 && mirrorEighths(3840,2160)==8);
+    CHECK(mirrorEighths(320,200)==4 && mirrorEighths(1366,768)==4);
+    for(unsigned k=4;k<=8;++k) {
+        CHECK((mirrorWidth*k/8)*mirrorHeight==(mirrorHeight*k/8)*mirrorWidth);
+        CHECK((doorWidth*k/8)*doorHeight==(doorHeight*k/8)*doorWidth);
+    }
+    Vehicle car(track);
+    car.reset(72);
+    Request r{};
+    r.width=1920; r.height=1080;
+    r.pose=car.state();
+    r.race.phase=RacePhase::racing;
+    r.race.participants=2;
+    auto& subject=r.race.opponents[0];
+    subject=r.pose;
+    V2 front=direction(subject.heading);
+    subject.position+=front*8;
+    r.camera=Camera::trackside;
+    r.tv.active=true;
+    r.tv.subject=1;
+    r.tv.lens=Lens::trackside;
+    r.tv.aim=xz(subject.position,subject.height+subject.heave+.632f);
+    r.tv.eye=r.tv.aim+xz(front*14,1.4f);
+    r.tv.fov=13;
+    auto make=[&]() {return makeFrame(r,Atmosphere{.sun=unit(V3{0,1,1})},{},1728,972,track);};
+    auto f=make();
+    auto circle=[&](V3 point) {
+        V4 clip=f.vp*vec4(point,1);
+        return defocus(clip.z/clip.w,f.contactLens,f.focusLens);
+    };
+    CHECK(f.focusLens.z>0 && f.focusLens.w>7 && f.focusLens.w<8);
+    CHECK(circle(r.tv.aim)==0);
+    CHECK(circle(r.tv.aim+xz(front*2))==0);
+    CHECK(circle(r.tv.aim-xz(front*2))==0);
+    CHECK(circle(r.tv.aim+xz(front*8))>3);
+    CHECK(circle(r.tv.aim-xz(front*8))<-.6f);
+    CHECK(defocus(0,f.contactLens,f.focusLens)<-2.f);
+    r.tv.moment=Moment::pass;
+    CHECK(std::abs(make().focusLens.z*1.54f-f.focusLens.z)<.01f);
+    r.tv.lens=Lens::helicopter;
+    CHECK(!make().focusLens.z);
+    r.tv.lens=Lens::rail;
+    r.contacts=false;
+    CHECK(!make().focusLens.z);
+    r.contacts=true;
+    r.tv.active=false;
+    r.camera=Camera::chase;
+    CHECK(!make().focusLens.z);
+}
+static void lowBeam(const Track& track) {
+    Vehicle lead(track);
+    lead.reset(31);
+    Request r{};
+    r.pose=lead.state();
+    r.width=1920; r.height=1080;
+    r.selectedLight=Light::night;
+    r.race.phase=RacePhase::racing;
+    r.race.participants=2;
+    auto& a=r.pose;
+    auto& b=r.race.opponents[0];
+    a.roadPitch=a.pitch=0;
+    b=a;
+    V2 f=direction(a.heading),right=rightOf(f);
+    b.position+=f*13;
+    auto make=[&]() {return makeFrame(r,Atmosphere{.sun=unit(V3{1,1,0})},{},1920,1080,track);};
+    auto frame=make();
+    CHECK(frame.beams[0].mask==2 && !frame.beams[1].mask);
+    auto& lamp=frame.beams[0];
+    constexpr unsigned road=RivalCapacity+1;
+    CHECK(beamVisibility(lamp,road,0,20,-.58f)<.15f); // in shadow
+    CHECK(beamVisibility(lamp,road,0,6,-.58f)>.99f); // in front
+    CHECK(beamVisibility(lamp,road,6,20,-.58f)>.99f); // to the side
+    CHECK(beamVisibility(lamp,road,0,20,3)>.99f); // above
+    CHECK(beamVisibility(lamp,1,0,20,-.58f)>.99f); // receiver itself
+    float half=beamVisibility(lamp,road,2.05f,20,-.58f);
+    CHECK(half>.26f && half<.82f);
+    FrameData rival;
+    placeRival(rival,frame,b,1,Car::bruma);
+    CHECK(rival.beams[0].source==1 && rival.beams[1].mask==2);
+    b.position+=right*4;
+    auto moved=make();
+    CHECK(beamVisibility(moved.beams[0],road,0,20,-.58f)>.99f);
+    b.position=a.position-f*9;
+    auto rear=make();
+    CHECK(!rear.beams[0].mask && rear.beams[1].mask==1);
+    b.damage.front=1;
+    CHECK(!make().beams[1].mask);
+    r.selectedLight=Light::day;
+    b.position=a.position+f*9;
+    CHECK(!make().beams[0].mask);
+}
+static void rollingShutter(const Track& track) {
+    Vehicle car(track);
+    car.reset(62.f);
+    Request r{};
+    r.pose=car.state();
+    r.width=1920; r.height=1080;
+    r.camera=Camera::quarter;
+    r.pose.speed=55;
+    r.pose.wheels[1].speed=155;
+    r.pose.wheels[3].speed=-105;
+    r.pose.wheels[1].steer=.134f;
+    auto make=[&]() {return makeFrame(r,Atmosphere{.sun=unit(V3{0,1,1})},{},1728,972,track);};
+    auto f=make();
+    WheelExposure exposure{};
+    projectWheels(exposure,f,r.pose,1);
+    CHECK(f.tireSet.w==6 && exposure.items[4].step.w==0);
+    CHECK(exposure.items[5].step.w>0 && exposure.items[7].step.w>0);
+    for(unsigned i:{1u,3u}) {
+        auto arc=exposure.items[4+i];
+        auto axle=Vehicle::wheelOffset(i);
+        auto matrix=f.vp*f.model[HubFrontLeft+i];
+        for(int j=0;j<40;++j) {
+            float angle=j*tau/40;
+            V2 disk{.322f*std::cos(angle),.322f*std::sin(angle)};
+            V4 projected=matrix*V4{axle.x+(i<2?.143f:.155f),Vehicle::radius+disk.x,-axle.y+disk.y,1};
+            V2 pixel=(projected.xy/projected.w*V2{.5f,-.5f}+.5f)*f.sizes.xy;
+            V2 calculated=arc.centerY.xy+(arc.centerY.zw*disk.x+arc.zDepth.xy*disk.y)/
+                          (1.f+simd_dot(arc.zDepth.zw,disk));
+            CHECK(simd_distance(pixel,calculated)<.001f);
+        }
+    }
+    r.tv.active=true; r.tv.speed=.25f;
+    CHECK(std::abs(make().shutterSeconds*4-f.shutterSeconds)<1e-8f);
+    r.paused=true;
+    CHECK(make().shutterSeconds==0);
+    r.contacts=false;
+    CHECK(make().contactLens.w==0);
+}
+static void crashLens(const Track& track,const Atmosphere& sun) {
+    LapRun crash(track,-43,false,{},Car::filo);
+    Request r;
+    r.width=1920;r.height=1080;
+    r.car=Car::filo;
+    r.camera=Camera::cabin;
+    r.session.weather=Weather::storm;
+    V3 prior{};
+    unsigned samples=0;
+    float reach=0,peak=0;
+    for(unsigned tick=0;tick<18*FixedClock::hz && !crash.retired();++tick) {
+        crash.step({1});
+        if(tick%4 || !crash.car.state().tumble.active) continue;
+        r.pose=crash.car.state();
+        CHECK(r.activeCamera()==Camera::chase && !rearOverlay(r));
+        auto frame=makeFrame(r,sun,V3{},1920,1080,track,crash.car.contact().segment);
+        CHECK(!frame.inCabin && !doorMirror(frame,true));
+        auto eye=xyz(frame.eyeTime);
+        if(samples++) peak=std::max(peak,simd_distance(eye,prior));
+        prior=eye;
+        auto local=track.project(horizontal(eye));
+        CHECK(local.height()+1.12f<eye.y && std::abs(local.offset)<local.road.boundary(local.offset));
+        for(float x:{-1.f,1.f}) for(float y:{0.f,1.34f}) for(float z:{-2.25f,2.25f}) {
+            V4 clip=frame.vp*(frame.model[Body]*V4{x,y,z,1.f});
+            CHECK(clip.w>1);
+            reach=std::max(reach,std::max(std::abs(clip.x),std::abs(clip.y))/clip.w);
+        }
+        for(auto camera:{Camera::chase,Camera::front,Camera::nose,Camera::quarter}) {
+            auto switched=r;
+            switched.camera=camera;
+            auto alt=makeFrame(switched,sun,V3{},1920,1080,track,crash.car.contact().segment);
+            CHECK(simd_equal(alt.eyeTime,frame.eyeTime));
+        }
+    }
+    std::printf("Rollover | %u frames | hull reaches %.1f%% of crop | peak translation %.3f m\n",
+                samples,100*reach,peak);
+    CHECK(samples>=298 && reach<.99f && peak<1.2f);
+    r.pose={};
+    CHECK(r.activeCamera()==Camera::cabin);
+}
 static void closeLight(const Track& track) {
     Request req;
     req.camera=Camera::cabin;
@@ -81,6 +322,18 @@ static void driverMotion(const Track& track,const Atmosphere& sun) {
     Vehicle car(track);
     CHECK(simd_length(pilot::headTravel(0,0))==0);
     CHECK(pilot::headTravel(-.01f,0).z<0 && pilot::headTravel(0,.02f).x<0);
+    for(float side:{-1.f,1.f}) for(float speed:{0.f,8.f,70.f}) {
+        auto forward=[&](float angle,float yaw) {
+            auto pose=pilot::headPose(angle*side,yaw*side,.36f,-.22f,speed);
+            V3 facing=-xyz(pose.columns[2]);
+            CHECK(facing.z<-.89f && std::abs(facing.y)<.12f);
+            CHECK(simd_distance(xyz(pose*vec4(pilot::helmet,1)),pilot::helmet)<.0101f);
+            return facing.x*side;
+        };
+        if(speed>0) CHECK(forward(.17f,0)>.06f);
+        else CHECK(std::abs(forward(.17f,0))<.01f);
+        CHECK(forward(.50f,27.f)>.39f);
+    }
     auto axis=[](const FrameData& f){return unit(xyz(simd_transpose(f.vp).columns[3]));};
     for(float station=0;station<track.length();station+=217.f) {
         car.reset(station);
@@ -461,7 +714,145 @@ static void checkReplays(const char* assets,const Atmosphere& sun) {
     std::printf("%u inset poses | max extent %.4f | narrowest side %.2f px\n",count,extent,smallest);
     CHECK(count && extent<.97f && smallest>30.f);
 }
+static void podiumAnimation() {
+    Request req;
+    req.race.order={3,2,0,1,5,4};
+    req.race.phase=RacePhase::classified;
+    req.race.position=3;
+    req.width=1920;
+    req.height=1080;
+    req.session.paint.number=28;
+    CHECK(req.onPodium());
+    req.race.position=4;
+    CHECK(!req.onPodium());
+    req.race.position=3;
+    req.race.entries[0].retired=true;
+    CHECK(!req.onPodium());
+    req.race.entries[0].retired=false;
+    req.race.phase=RacePhase::racing;
+    CHECK(!req.onPodium());
+    req.race.phase=RacePhase::classified;
+    podium::actor().validate();
+    podium::stage().validate();
+    for(int tick=1;tick<=int(Request::ceremonyLength*120);++tick) {
+        req.ceremony=tick/120.f;
+        auto f=podium::scene(req);
+        CHECK(f.colour[2].w==28 && f.colour[0].w==entrants[3].number);
+        CHECK(req.showroom() && !req.service());
+        for(int rank=0;rank<3;++rank) {
+            auto& b=f.joint[rank];
+            auto center=podium::apply(b[Cup],V3{});
+            auto chin=podium::apply(b[Lid],V3{0,1.646f,.014f});
+            CHECK(simd_distance(center,chin)>.282f);
+            for(int i=0;i<2;++i) {
+                auto start=podium::apply(b[Jacket],podium::shoulder(i?1.f:-1.f));
+                auto elbow=podium::apply(b[LeftBicep+i],podium::ey*podium::upper);
+                auto wrist=podium::apply(b[LeftSleeve+i],podium::ey*podium::lower);
+                CHECK(simd_distance(start,xyz(b[LeftBicep+i].columns[3]))<.0001f);
+                CHECK(simd_distance(elbow,xyz(b[LeftSleeve+i].columns[3]))<.0001f);
+                CHECK(simd_distance(wrist,xyz(b[LeftFist+i].columns[3]))<.0001f);
+                CHECK(std::abs(simd_distance(wrist,center)-podium::grip)<.0001f);
+            }
+            if(req.ceremony>5.65f || !rank) {
+                auto p=f.vp*vec4(center,1);
+                CHECK(p.w>0 && std::abs(p.x)<p.w && std::abs(p.y)<p.w);
+            }
+        }
+    }
+}
+static void pitCrew() {
+    FrameData f{};
+    float gap=0;
+    for(int step=0;step<=12*FixedClock::hz;++step) {
+        float t=float(step)/FixedClock::hz;
+        pit::Change phase(t,12);
+        phase.rig(f);
+        CHECK(phase.rim.y>=Vehicle::radius-.0001f && phase.rim.x>=Vehicle::halfAxle);
+        CHECK(phase.loose.y>=Vehicle::radius-.0001f);
+        CHECK(simd_distance(phase.rim,phase.loose)>.69f);
+        if(t<3.f || t>8.2f) CHECK(phase.rim.x==Vehicle::halfAxle);
+        auto& pose=f.shutterOpen;
+        for(unsigned i=0;i<2;++i) {
+            float side=i?1.f:-1.f;
+            V3 shoulder=pit::point(pose[pit::body],pit::shoulder(side));
+            V3 elbow=pit::point(pose[pit::armLeft+i],pit::Y*pit::upperLength);
+            V3 wrist=pit::point(pose[pit::sleeveLeft+i],pit::Y*pit::foreLength);
+            CHECK(simd_distance(shoulder,pit::point(pose[pit::armLeft+i],V3{}))<.0001f);
+            CHECK(simd_distance(elbow,pit::point(pose[pit::sleeveLeft+i],V3{}))<.0001f);
+            CHECK(simd_distance(wrist,pit::point(pose[pit::gloveLeft+i],V3{}))<.0001f);
+            if((t>3.05f && t<5.18f) || (t>6.27f && t<8.05f)) {
+                V3 target=phase.rim+V3{.19f,.048f,.283f*side};
+                gap=std::max(gap,simd_distance(wrist,target));
+            }
+            if((t>1.62f && t<2.55f) || (t>8.57f && t<9.52f)) {
+                V3 target=pit::point(pose[pit::wrench],V3{.244f,.03f*side,.054f*side});
+                gap=std::max(gap,simd_distance(wrist,target));
+            }
+        }
+    }
+    std::printf("Pit crew | maximum hand contact gap %.2f mm\n",gap*1000);
+    CHECK(gap<.001f);
+}
+static void editClock() {
+    for(double duration:{.08,1.,16.,45.,601.33,1800.}) {
+        for(unsigned rate=0;rate<Playback::rates.size();++rate) {
+            Playback source{.active=true,.cursor=duration,.duration=duration,.subject=5,.rate=rate};
+            MovieEdit editor;
+            editor.begin(source,2,true);
+            CHECK(editor.take.subject==0 && editor.take.still && editor.out==duration);
+            CHECK(editor.in==std::max(0.,duration-16.));
+            editor.mark(-100);
+            editor.selected=MovieEdit::end;
+            editor.mark(3000);
+            CHECK(editor.in==0 && editor.out==duration && editor.frames()>=1);
+            CHECK(std::abs(double(editor.frames())/60.-duration/source.speed())<.00834);
+            CHECK(editor.frame(0).cursor==0 && !editor.frame(0).still);
+            CHECK(editor.frame(editor.frames()-1).cursor<duration);
+            editor.mark(-200);
+            CHECK(editor.out==std::min(duration,.1));
+            editor.selected=MovieEdit::start;
+            editor.mark(duration);
+            CHECK(editor.in==0);
+            editor.take.cursor=0;
+            editor.take.still=false;
+            for(unsigned i=0;i<61;++i) editor.advance(1./60.,0);
+            CHECK(editor.take.still && editor.take.cursor==editor.out);
+        }
+    }
+}
+static void competitionPaint() {
+    Pose p{};
+    p.dirt=.35f;
+    Livery personal{.color=4,.design=6,.number=42,.finish=4,.accent=1,.rims=5,.calipers=2};
+    FrameData f{};
+    for(unsigned i=1;i<fieldSize;++i) {
+        paintCar(f,p,0,personal,false,2);
+        CHECK(f.livery.w==0 && f.customPaint.w==42 && f.sponsor.w==2);
+        CHECK(f.paintShop.x==4 && f.paintShop.z==float(paints[5].rgb) && f.patina.x==6);
+        // Swap to the TV subject, then back to an unmodified road car.
+        paintCar(f,p,i);
+        CHECK(f.patina.x==float(i) && f.patina.w==0 && f.patina.z==p.dirt);
+        CHECK(f.livery.w==float(entrants[i].number) && !f.customPaint.w);
+        CHECK(f.sponsor.w==float(1+(i-1)%3) && f.paintShop.z && f.paintShop.w);
+        paintCar(f,p,0);
+        CHECK(!f.livery.w && !f.patina.x && !f.customPaint.w && !f.sponsor.w);
+        CHECK(!f.paintShop.x && !f.paintShop.z && !f.paintShop.w);
+    }
+}
 int main(int argc,char** argv) {
+    competitionPaint();
+    editClock();
+    {
+        std::string_view label="Bahía °É–🔥";
+        for(unsigned char c:std::string_view("Bah")) CHECK(hud::next(label)==c);
+        CHECK(hud::next(label)==0xed && hud::next(label)=='a' && hud::next(label)==' ');
+        CHECK(hud::next(label)==0xb0 && hud::next(label)==0xc9 && hud::next(label)=='-');
+        CHECK(hud::next(label)=='?' && label.empty());
+        label="\xc3\xff" "Z";
+        CHECK(hud::next(label)=='?' && hud::next(label)=='?' && hud::next(label)=='Z');
+    }
+    pitCrew();
+    podiumAnimation();
     CHECK(argc==2 || argc==3);
     Atmosphere sun{.sun=unit(V3{1,1,0})};
     if(argc==3) {
@@ -474,6 +865,11 @@ int main(int argc,char** argv) {
     unsigned tests=0;
     for(auto id:circuits) {
         Track track(id,argv[1]);
+        lowBeam(track);
+        broadcastFocus(track);
+        iris(track);
+        rollingShutter(track);
+        if(track.spa()) crashLens(track,sun);
         closeLight(track);
         driverMotion(track,sun);
         tyreSupport(track);
@@ -505,6 +901,9 @@ int main(int argc,char** argv) {
                         minimum=std::min(minimum,hit.road.boundary(hit.offset)-std::abs(hit.offset));
                         CHECK(eye.y>hit.height()+1.12f);
                         V4 center=frame.vp*(frame.vehicle+V4{0,.6f,0,0});
+                        auto depth=frame.contactLens;
+                        float metres=depth.y/(center.z/center.w+depth.x);
+                        CHECK(std::abs(metres-center.w)<.001f && depth.z>540 && depth.w==1);
                         CHECK(center.w>1 && std::abs(center.x)<center.w && std::abs(center.y)<center.w);
                         ++tests;
                     }

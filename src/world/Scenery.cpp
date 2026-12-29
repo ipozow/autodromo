@@ -1,5 +1,6 @@
 #include "BathurstLand.hpp"
 #include "Foliage.hpp"
+#include "sim/PitLane.hpp"
 #include <array>
 
 namespace autodromo {
@@ -36,7 +37,9 @@ void circuit(SectorBuilder& m,const Track& track) {
             band(s*Track::halfWidth,s*Track::kerbPeak,0,Track::kerbHeight,curb);
             band(s*Track::kerbPeak,s*edge,Track::kerbHeight,0,curb);
             band(s*edge,s*Track::shoulder,0,0,{Runoff,0x22857E});
-            band(s*Track::shoulder,s*Track::gravelEnd,0,-Track::gravelFall,{Gravel,0xB59B7C});
+            bool lane=s>0 && PitLane::apron(std::remainder(sa,track.length()));
+            band(s*Track::shoulder,s*Track::gravelEnd,0,-Track::gravelFall,
+                 lane?SurfaceStyle{Runoff,0x4D5A64}:SurfaceStyle{Gravel,0xB59B7C});
             // A physical wall and a regular concrete base at the collision boundary.
             bool pit = sa<115.f || sa>track.length()-125.f;
             bool wall = pit || (sa>640.f && sa<740.f) || (sa>1040.f && sa<1140.f);
@@ -97,21 +100,52 @@ void circuit(SectorBuilder& m,const Track& track) {
 
 void pit(SectorBuilder& m) {
     // Glazed timing hall and open garage bays on the landward side.
-    m.box(V3{25.f,2.1f,0},V3{18.f,4.3f,147.f},dark);
-    for(int j=-10;j<=10;++j) {
-        float z=j*6.8f;
-        m.box(V3{15.84f,1.77f,z},V3{.48f,3.72f,.28f},concrete);
-        m.box(V3{16.f,2.08f,z+3.35f},V3{.1f,3.29f,6.23f},j%3?steel:dark);
-        for(int i=0;i<8;++i)
-            m.box(V3{15.921f,.55f+i*.38f,z+3.35f},V3{.05f,.028f,6.22f},dark);
-        m.box(V3{15.71f,3.96f,z+3.3f},V3{.28f,.28f,6.52f},j%3==0?red:teal);
+    // Six team colours, an open bay for the car, and a shuttered workshop.
+    // Depth behind the pit apron matters at low incidence and in the mirrors.
+    constexpr U32 teams[]={0x007A7B,0xCE2B22,0x235F9C,0xF28B24,0x543974,0x213544};
+    constexpr SurfaceStyle core{Matte,0x171F28},strip{Luminaire,0xFFF4DF};
+    m.box(V3{28.85f,2.1f,0},V3{10.3f,4.3f,147.f},dark);
+    m.box(V3{18.22f,-.075f,0},V3{11.88f,.144f,147.f},concrete);
+    m.box(V3{13.36f,.004f,0},V3{.13f,.01f,147.f},white);
+    for(int k=0;k<22;++k) {
+        float z=(k-10.5f)*6.6f;
+        SurfaceStyle team{Matte,teams[(k/2)%6]};
+        auto block=[&](float x,float y,float offset,float w,float h,float d,SurfaceStyle style) {
+            m.box(V3{x,y,z+offset},V3{w,h,d},style);
+        };
+        block(19.81f,1.94f,-3.28f,8.24f,4.05f,.267f,concrete);
+        block(15.68f,1.84f,-3.28f,.27f,3.79f,.41f,core);
+        block(15.56f,1.84f,-3.28f,.08f,3.79f,.18f,team);
+        block(15.97f,3.78f,0,1.25f,.668f,6.61f,team);
+        block(15.31f,3.498f,0,.091f,.11f,6.62f,core);
+        block(15.32f,3.68f,0,.089f,.072f,6.62f,strip);
+        block(15.01f,3.231f,-2.61f,1.53f,.873f,.15f,core);
+        float number=22-k;
+        V3 a{15.01f,3.231f,z-2.526f},right{.699f,0,0},dy=up*.385f;
+        m.quad(a-right-dy,a+right-dy,a+right+dy,a-right+dy,{PitNumber,0x112638},
+               south,{number+.002f,0},{number+.998f,1});
+        if(k%3==1) {
+            block(16.14f,1.77f,0,.32f,3.63f,6.3f,dark);
+            for(int i=0;i<10;++i)
+                block(15.94f,.195f+i*.344f,0,.091f,.306f,6.21f,{Rail,0x67737B});
+        } else {
+            m.finish(0,535);
+            teamBay(m,V3{15.865f,0,z},V3{-1,0,0},6.196f,3.47f,unsigned(k));
+            m.fixture(V3{16.61f,3.081f,z},V3{-.68f,-1,0},V3{4.15f,3.62f,2.84f},10,2.5f);
+        }
+        if(k%4==3) m.finish(0,535);
     }
+    m.box(V3{19.81f,1.94f,72.6f},V3{8.24f,4.05f,.267f},concrete);
+    m.finish(0,535);
     m.box(V3{22,4.24f,0},V3{15,.49f,148},canopy);
     m.box(V3{22.8f,6.19f,0},V3{13.76f,3.6f,142},window);
     for(int i=-35;i<=35;++i) {
         m.beam(V3{15.91f,4.5f,i*2.f},V3{15.28f,7.98f,i*2.f},.103f,.078f,steel);
+        m.box(V3{14.68f,4.94f,i*2.f},V3{.042f,.978f,.069f},steel);
         if(i%5==0) m.beam(V3{15.84f,4.4f,i*2.f},V3{13.67f,8.31f,i*2.f},.16f,.15f,canopy);
     }
+    for(float h:{4.62f,5.16f,5.43f}) m.box(V3{14.68f,h,0},V3{.071f,.057f,140.14f},steel);
+    m.box(V3{15.61f,6.59f,0},V3{.11f,.093f,141.76f},dark);
     m.box(V3{22,8.13f,0},V3{17.8f,.36f,149.f},canopy);
     m.box(V3{13.08f,8.07f,0},V3{.11f,.085f,149.f},red);
     for(int i=-8;i<=8;++i) {
@@ -127,6 +161,17 @@ void pit(SectorBuilder& m) {
         m.box(V3{22.f,y+3.06f,-39.f},V3{11.54f+extent,.39f,17.6f+extent},canopy);
         for(int k=-3;k<=3;++k) m.box(V3{16.92f-.5f*extent,y+1.38f,-39.f+k*2.24f},V3{.23f,2.88f,.15f},steel);
     }
+    // Trackside timing board and antenna gantry.
+    m.box(V3{15.27f,13.52f,-39.f},V3{.79f,2.418f,14.22f},dark);
+    m.quad(V3{14.862f,14.493f,-45.88f},V3{14.862f,14.493f,-32.12f},
+           V3{14.862f,12.54f,-32.12f},V3{14.862f,12.54f,-45.88f},{TrackClock,0x14202F},{-1,0,0});
+    for(int i=0;i<7;++i) {
+        float y=21.63f+i*1.02f;
+        for(float side:{-1.f,1.f})
+            m.beam(V3{22.f,y,-39.f+.52f*side},V3{22.f,y+1.02f,-39.f-.52f*side},.058f,.058f,steel);
+    }
+    for(float z:{-39.52f,-38.48f}) m.tube(V3{22,21,z},V3{22,29,z},.049f,steel,6);
+    m.tube(V3{22,29.46f,-39},V3{22,29.69f,-39},.13f,{Luminaire,0xFF4536},8);
     m.tube(V3{22,21,-39},V3{22,29.5f,-39},.076f,steel,8);
     m.finish();
     // Truss with an original wordmark, drawn from a generated glyph atlas by the banner shader.
@@ -166,13 +211,15 @@ void markers(SectorBuilder& m,const Track& track) {
         }
         m.finish();
     }
-    for(float s=0;s<track.length();s+=138.f) {
-        auto a=track.at(s+36);
+    for(int i=0;i<42;++i) {
+        auto a=track.at(i*(track.length()/42.f)+36);
         V3 p=xz(a.at(13.83f)), n=xz(rightOf(a.forward));
         m.tube(p-up*.27f,p+up*10.8f,.091f,steel,9);
         m.beam(p+up*10.2f,p+up*11.57f-n*4.26f,.194f,.126f,dark);
         m.beam(p+up*9.13f,p+up*11.1f-n*2.7f,.118f,.106f,steel);
-        m.orientedBox(p+up*11.57f-n*3.94f,n*.748f,up*.124f,xz(a.forward)*.421f,dark);
+        auto head=p+up*11.57f-n*3.94f;
+        m.orientedBox(head,n*.748f,up*.124f,xz(a.forward)*.421f,dark);
+        m.projector(head-up*.155f,-n,xz(a.forward),i>=3 && i<=22);
         m.finish();
     }
 }
@@ -203,6 +250,203 @@ float profile(float t,int seed) {
     float u=t-cell;
     return std::lerp(value(cell),value(cell+1),u*(1.f+.55f*(1.f-u)*(2.f*u-1.f)));
 }
+// Each band has a different relief scale and a common shoreline. Fold the
+// scree fans down the slopes instead of adding horizontal sine waves to
+// all four silhouettes. Harbour buildings use this exact surface as well.
+V3 baySlope(int j,float u,float v) {
+    float a=std::lerp(-1.57f,3.94f,u);
+    float coast=saturate(19.f*std::min(u,1.f-u));
+    // Broad drainage basins support several smaller spurs. Carry the
+    // profile downhill with different erosion on each face. Limiting the
+    // amplitude of short wavelengths prevents a row of identical spires.
+    float ridge=u+.0052f*profile(19*u+.7f*v,97+j)+.0039f*profile(6*u+v,41+j);
+    float valley=profile(6.23f*ridge,4+j);
+    float massif=profile(15.1f*ridge,j+31);
+    float spur=profile(38.f*ridge+.22f*v,j+27);
+    float fold=profile(82.f*ridge+.308f*v,j+82);
+    float fan=std::abs(profile(171.f*ridge+.59f*v,j+66));
+    float talus=profile(328.f*ridge+v,13+j)+.48f*profile(582.f*ridge,53+j);
+    float saddle=.23f*valley+.162f*massif+.085f*spur;
+    float rib=fold*.039f+(.54f-fan)*.064f+.014f*talus;
+    float base=std::array{64.f,135.f,208.f,304.f}[j];
+    float reach=.51f+.49f*saturate(1+.83f*std::sin(a));
+    float peak=1.f-std::abs(profile(ridge*9.5f+v*.21f,14+j));
+    float edge=.084f*(peak-.52f)+rib*(.32f+.68f*v);
+    float tall=base*coast*reach*(1.f+saddle+edge);
+    float radius=739.f+365.f*j;
+    float r=radius*(.653f+.396f*v-.072f*saddle+.016f*spur+.006f*fold);
+    float x=180.f+r*std::sin(a),z=-r*std::cos(a);
+    float waves=noiseHeight(x*.67f,z*.63f)+.44f*noiseHeight(x*1.53f,z*1.47f);
+    float shoal=saturate((v-.03f)*2.f);
+    float ledge=std::sin(v*pi)*base*(.146f*spur+.098f*fold-.047f*fan);
+    float height=-18.f+v*(.58f+.42f*v)*tall+coast*shoal*(4.8f*waves+2.5f*fold+ledge);
+    return V3{x,height,z};
+}
+
+// The entire town is viewed across the bay. At this distance a second crossed
+// card produces a bright, identical triangle in the sun. Model the lit rim
+// and shadowed underside of each crown, with interpolated outward normals.
+void hillsideGrove(SectorBuilder& m,V3 foot,Random& rng) {
+    V3 facing=unit(V3{180,0,0}-xz(foot.xz));
+    V3 across=simd_cross(up,facing);
+    float kind=rng();
+    bool narrow=kind<.29f,stonePine=kind>.79f;
+    float height=(narrow?8.8f:stonePine?5.2f:2.93f)*(1+rng()*.82f);
+    float width=(narrow?.107f:stonePine?.63f:.80f)*height*(.78f+rng()*.33f);
+    V3 wind=across*width*(rng()-.62f)*.48f;
+    auto base=foot-up*1.46f, peak=foot+up*height+wind;
+    auto crown=foot+up*height*(narrow?.32f:stonePine?.79f:.48f);
+    if(stonePine) {
+        m.quad(base-across*.28f,base+across*.28f,crown+across*.18f,crown-across*.18f,
+               {Matte,0x4E3829},facing);
+        base=crown-up*.29f*height;
+    }
+    constexpr U32 olive[]{0x627040u,0x46543Bu,0x3F4D26u,0x556739u};
+    constexpr U32 pine[]{0x223927u,0x32492Bu,0x283D30u,0x203B31u};
+    auto color=SurfaceStyle{Matte,(narrow || stonePine?pine:olive)[unsigned(rng()*4)]};
+    auto top=m.vertex(peak,unit(facing+up*.95f),color);
+    auto bottom=m.vertex(base,unit(facing-up*.82f),{Matte,0x202D26});
+    // The reverse half of the canopy can never be observed from the circuit.
+    // Stagger both shoulders to break the horizon even in silhouette.
+    U32 edge=0,shoulder=0;
+    for(int j=0;j<5;++j) {
+        float a=(j-2)*.89f;
+        V3 side=facing*std::cos(a)+across*std::sin(a);
+        V3 p=crown+side*width*(.84f+.29f*rng())+up*height*(rng()-.5f)*.17f;
+        auto v=m.vertex(p,unit(.84f*side+up*(.09f+.43f*rng())+.22f*facing),color);
+        V3 cap=.27f*crown+.73f*peak+side*width*(narrow?.48f:.60f+.24f*rng());
+        auto c=m.vertex(cap+up*(.106f*height*(rng()-.5f)),unit(.60f*side+.76f*up+.17f*facing),color);
+        if(j) {
+            m.tri(shoulder,c,top);
+            m.tri(edge,v,c);
+            m.tri(edge,c,shoulder);
+            m.tri(bottom,v,edge);
+        }
+        shoulder=c;
+        edge=v;
+    }
+}
+
+// A clock tower and terraced galleries give the harbour a landmark on both
+// approaches. All trim has physical depth, down to the cornice shadow.
+void bellTower(SectorBuilder& m,V3 base,V3 x,V3 z) {
+    constexpr SurfaceStyle ivory{Matte,0xD6C3A2},lightStone{Matte,0xECE4CB};
+    constexpr SurfaceStyle shade{Matte,0x40382C},copper{Matte,0x426964};
+    auto section=[&](float y,float w,float h,SurfaceStyle style) {
+        m.orientedBox(base+up*y,x*w,up*h,z*w,style);
+    };
+    section(7,4.57f,12,ivory);
+    section(15.6f,4.86f,.37f,lightStone);
+    section(19,4.91f,.37f,lightStone);
+    section(21.8f,3.94f,2.49f,shade);
+    for(float sign:{-1.f,1.f}) for(float side:{-1.f,1.f})
+        m.orientedBox(base+21.83f*up+3.86f*(x*sign+z*side),x*.61f,up*2.48f,z*.61f,lightStone);
+    section(24.61f,4.86f,.48f,ivory);
+    auto face=base+up*11.12f+z*4.61f;
+    m.tube(face,face+z*.29f,3.16f,shade,18);
+    m.tube(face+z*.30f,face+z*.40f,2.69f,{Luminaire,0x835E35},18);
+    m.beam(face+z*.52f-x*1.44f+up*.86f,face+z*.52f,.41f,.17f,shade,z);
+    m.beam(face+z*.52f,face+z*.52f+x*1.21f+up*1.81f,.38f,.17f,shade,z);
+    auto roof=base+up*25;
+    for(V3 axis:{z,x,-z,-x}) {
+        V3 edge=simd_cross(up,axis);
+        V3 lower=roof+axis*4.93f,top=roof+axis*1.35f+up*6;
+        m.quad(lower-4.93f*edge,lower+4.93f*edge,top+1.35f*edge,top-1.35f*edge,copper,axis+.6f*up);
+    }
+    m.tube(roof+up*5.9f,roof+up*7.5f,1.27f,lightStone,8);
+    m.tube(roof+up*7.5f,roof+up*8.4f,1.57f,copper,8);
+    m.tube(roof+up*8.37f,roof+up*11.2f,.17f,{Matte,0x695739},5);
+}
+
+void harbourTown(SectorBuilder& m) {
+    Random gardens{0x71977a12},facades{0x9bcb3a61};
+    Random random{0x5196a88e};
+    constexpr U32 paint[]{0xF2D5A9,0xC0CFCB,0xDFE0D1,0xCC9371,0xD5B987,0xF1ECE4};
+    constexpr U32 tile[]{0x95402C,0x6A4140,0x76382C,0xB86543,0x3D5459};
+    for(int c=0;c<9;++c) {
+        float side=c*.0198f+.047f;
+        for(unsigned level=0;level<4;++level) for(int k=0;k<5;++k) {
+            auto u=side+(.00345f*k-.0068f)+.0008f*random();
+            auto v=.36f+.119f*level+.053f*random();
+            auto foot=baySlope(0,u,v);
+            if(foot.y<-.7f || foot.y>44.f || foot.x>-67.f) continue;
+            V3 radial=unit(V3{180,0,0}-xz(foot.xz));
+            V3 tangent=simd_cross(up,radial);
+            if(c==4 && level==2 && k==2) {
+                bellTower(m,foot,tangent,radial);
+                continue;
+            }
+            bool hotel=(c==2 || c==5 || c==6) && level<=1 && k%2==1;
+            bool terrace=!hotel && facades()<.39f;
+            float floors=hotel?4+int(random()*5):1+int(random()*3);
+            float height=3.2f*floors;
+            float w=hotel?9.f:3.2f+random()*2.7f,d=hotel?6.3f:3.62f;
+            auto roof=foot+height*up;
+            m.orientedBox(foot+(.5f*height-4)*up,tangent*w,up*(.5f*height+4),radial*d,
+                          {Matte,paint[int(random()*6)]});
+            auto color=SurfaceStyle{Matte,tile[int(random()*5)]};
+            if(terrace) {
+                m.orientedBox(roof,tangent*(w+.19f),up*.34f,radial*(d+.23f),{Matte,0xEEDCB4});
+                if(facades()<.72f) m.orientedBox(roof+up*1.22f+tangent*(w*.26f),
+                    tangent*(w*.44f),up*1.06f,radial*2.36f,color);
+            } else if(!hotel) {
+                if(facades()<.41f)
+                    m.orientedBox(roof+up*1.58f+tangent*(w*.48f),tangent*.75f,up*1.48f,radial*.59f,
+                                  {Matte,0xE2D1B2});
+                for(float sign:{-1.f,1.f}) {
+                    auto hip=roof+up*1.85f,edge=roof+radial*sign*(d+.45f);
+                    auto a=tangent*(w+.36f);
+                    m.quad(hip-a,hip+a,edge+a,edge-a,color,up+sign*.33f*radial);
+                    auto end=roof+tangent*(w*sign);
+                    constexpr SurfaceStyle stucco{Matte,0xF1DFBC};
+                    auto a0=m.vertex(end-radial*d,tangent*sign,stucco);
+                    auto a1=m.vertex(end+radial*d,tangent*sign,stucco);
+                    auto top=m.vertex(end+up*1.85f,tangent*sign,stucco);
+                    m.tri(a0,a1,top);
+                }
+            } else {
+                m.orientedBox(roof,tangent*(w+.43f),up*.33f,radial*(d+.32f),{Matte,0xF1F2EA});
+                m.orientedBox(roof+up*1.32f,tangent*4.7f,up*1.4f,radial*2.6f,color);
+            }
+            for(int row=0;row<int(floors);++row) {
+                auto face=foot+up*(row*3.2f+1.85f)+radial*(d+.18f);
+                int n=hotel?6:3;
+                for(int j=0;j<n;++j) {
+                    auto o=face+tangent*(w*(2*(j+.5f)/n-1));
+                    auto dx=tangent*(hotel?.98f:.58f),dy=up*(hotel?1.02f:.81f);
+                    if(!hotel && !terrace && facades()<.51f)
+                        m.quad(o-dx*1.85f-dy,o+dx*1.85f-dy,o+dx*1.85f+dy,o-dx*1.85f+dy,
+                               {Matte,k%2?0x316560u:0x784131u},radial);
+                    o+=radial*.13f;
+                    SurfaceStyle glass{BuildingGlass,hotel?0x234455u:0x2D3C43u};
+                    m.quad(o-dx-dy,o+dx-dy,o+dx+dy,o-dx+dy,glass,radial);
+                }
+                if(hotel || (terrace && row>0)) {
+                    V3 ledge=face-up*1.43f;
+                    m.orientedBox(ledge,tangent*(w+.25f),up*.17f,radial*.95f,{Matte,0xD9D3B4});
+                    V3 panel=ledge+radial*.96f;
+                    m.quad(panel-tangent*w,panel+tangent*w,panel+tangent*w+up*.75f,panel-tangent*w+up*.75f,
+                           {Matte,hotel?0x779890u:0xD5C5A4u},radial);
+                }
+                if(row==0 && (terrace || hotel) && facades()<.74f) {
+                    auto eave=face+up*1.2f;
+                    auto flap=radial*1.82f-up*.9f;
+                    m.quad(eave-tangent*w,eave+tangent*w,eave+tangent*w+flap,eave-tangent*w+flap,
+                           {Matte,k%2?0xBD472Cu:0xCE923Au},up+radial*.5f);
+                }
+            }
+        }
+        // Small pine stands above the roofs. Lower terraces are mostly
+        // olive crowns and cypresses, with gaps left around the waterfront.
+        for(int i=0;i<78;++i) {
+            float u=side+.021f*(gardens()-.5f);
+            auto foot=baySlope(0,u,.34f+.625f*gardens());
+            if(foot.y<-.7f) continue;
+            hillsideGrove(m,foot,gardens);
+        }
+        m.finish();
+    }
+}
 U32 horizon(SectorBuilder& m) {
     m.patch(164,182,[](float u,float v){
         float x=-47.f+u*794.f,z=-633.f+v*1182.f;
@@ -215,24 +459,21 @@ U32 horizon(SectorBuilder& m) {
     m.finish();
     // Several irregular ridges, each with independent silhouettes and atmospheric depth.
     U32 ridge=U32(m.mesh.indices.size());
-    for(int j=0;j<4;++j) {
-        float radius=730.f+360.f*j;
-        m.patch(971,14,[&](float u,float v){
-            float a=std::lerp(-1.57f,3.94f,u);
-            float f=u+.011f*profile(27*u+1.7f*v,97+j)+.006f*profile(6*u+v,41+j);
-            float terrace=profile(f*25,j);
-            float irregular=.282f*terrace+.142f*profile(f*73,16+j)
-                       +.081f*profile(f*168,31+j)+.036f*profile(f*359,12+j)+.016f*profile(f*811,5+j);
-            float coastal=saturate(16.f*std::min(u,1-u));
-            float tall=coastal*(72.f+66.f*j)*(1+irregular)*(.49f+.51f*saturate(1+.85f*std::sin(a)));
-            float gully=std::abs(profile(f*133.f+.52f*v,77+j));
-            float r=radius*(.646f+.39f*v-.04f*irregular+.023f*profile(f*39,63+j));
-            float x=180.f+r*std::sin(a),z=-r*std::cos(a);
-            float waves=noiseHeight(x*.8f,z*.8f)+.38f*noiseHeight(x*2.1f,z*2.f);
-            return V3{x,-23.f+(v*(.81f+.19f*v))*tall+coastal*v*(13.f*waves-10.f*gully),z};
-        },up,{Rock,j%2==0?0x807562U:0x8D816BU});
+    // Short sectors allow the visibility pass to discard the far side.
+    // Store a continuous fall-line coordinate across the sector boundaries.
+    constexpr int sectors=20;
+    for(int j=0;j<4;++j) for(int sector=0;sector<sectors;++sector) {
+        auto first=m.mesh.vertices.size();
+        m.patch(64,22,[&](float u,float v){
+            return baySlope(j,(sector+u)/sectors,v);
+        },up,{Rock,j<2?0x546149u:0x887F73u});
+        for(auto i=first;i<m.mesh.vertices.size();++i) {
+            auto& rock=m.mesh.vertices[i];
+            rock.u=4.f+j+(sector+rock.u)*(.92f/sectors);
+        }
         m.finish();
     }
+    harbourTown(m);
     return ridge;
 }
 // Variation across a stand is correlated over tens of metres. The tint
@@ -389,7 +630,7 @@ void vegetation(SectorBuilder& m,const Track& track) {
         m.batches[index].sphere=m.batches.back().sphere=vec4(center,radius);
     }
     // Sparse trees along the coastal edge preserve views toward the bay.
-    for(float z:{-113.f,-109.f,-92.f,-68.f,-54.f,-49.f,-6.f,11.f,24.f,71.f,80.f,122.f}) {
+    for(float z:{-113.f,-109.f,-68.f,-49.f,122.f}) {
         float height=8.f+3.6f*random();
         Tree tree{V3{-16.f-random()*3.f,-.10f,z},height,.27f*height,tau*random(),0x53603A};
         crown(m,tree,true);
@@ -475,10 +716,12 @@ Scenery buildScenery(const Track& track,const std::filesystem::path& assets) {
     circuit(m,track);
     pit(m);
     markers(m,track);
+    waterfront(m);
+    marshalPosts(m,track);
     vegetation(m,track);
     grassVerges(m,track);
     m.finish();
     m.mesh.validate();
-    return {std::move(m.mesh),std::move(m.batches),ridge,ridgeSize,{},{}};
+    return {std::move(m.mesh),std::move(m.batches),ridge,ridgeSize,{},std::move(m.audience),{},std::move(m.lights)};
 }
 }

@@ -106,9 +106,17 @@ void garages(SectorBuilder& m,const Track& track) {
                {-30,d},{-13,d+depth});
         m.quad(a.world(-22,-.048f),a.world(-21.83f,-.048f),
                c.world(-21.83f,-.048f),c.world(-22,-.048f),white,up);
-        block(-6.91f,1.64f,0,13.69f,5.12f,depth+.075f,charcoal);
-        block(.02f,2.25f,0,.19f,3.57f,depth-.59f,bay%5?steel:dark);
-        for(int i=0;i<9;++i) block(.126f,.61f+i*.411f,0,.035f,.028f,depth-.6f,dark);
+        if(bay<15 && (bay+15)%3!=1) {
+            block(-10.39f,1.64f,0,6.73f,5.12f,depth+.075f,charcoal);
+            block(-3.56f,-.416f,0,7.3f,.724f,depth+.075f,charcoal);
+            m.finish();
+            float step=std::abs(s.grade)*depth*.5f+.024f;
+            teamBay(m,root+up*(step-.073f),R,depth-.54f,4.154f-step,unsigned(29-bay));
+        } else {
+            block(-6.91f,1.64f,0,13.69f,5.12f,depth+.075f,charcoal);
+            block(.02f,2.25f,0,.19f,3.57f,depth-.59f,bay%5?steel:dark);
+            for(int i=0;i<9;++i) block(.126f,.61f+i*.411f,0,.035f,.028f,depth-.6f,dark);
+        }
         block(.27f,2.04f,-3.05f,.685f,4.7f,.46f,canopy);
         block(.23f,4.23f,0,.28f,.349f,depth,scarlet);
         block(-5.1f,4.65f,0,17.9f,.53f,depth+.21f,canopy);
@@ -157,8 +165,9 @@ void garages(SectorBuilder& m,const Track& track) {
         // Box lights and vents break up the closed shutters.
         for(float t:{-1.57f,1.57f}) {
             block(.375f,4.08f,t,.39f,.094f,1.95f,dark);
-            block(.42f,4.015f,t,.29f,.04f,1.79f,canopy);
+            block(.42f,4.015f,t,.29f,.04f,1.79f,{Luminaire,0xD4ECFF});
         }
+        m.fixture(root+up*3.97f+R*.42f,R*.69f-up,V3{3.35f,4.09f,4.37f},10,2.32f);
         auto post=root-F*3.f;
         m.beam(post+R*1.06f+up*4.65f,post+R*3.28f+up*11.87f,.19f,.235f,canopy);
         if((bay+15)%3==0) {
@@ -325,7 +334,9 @@ void gridAndSigns(SectorBuilder& m,const Track& t) {
         m.tube(p-up,p+up*10.8f,.101f,steel,8);
         m.beam(p+up*10.71f,p+up*11.31f-r*4.03f,.21f,.14f,dark);
         m.beam(p+up*8.89f,p+up*11.06f-r*2.67f,.128f,.107f,steel);
-        basis.box(m,p+up*11.26f-r*3.92f,1.61f,.251f,.87f,charcoal);
+        auto head=p+up*11.26f-r*3.92f;
+        basis.box(m,head,1.61f,.251f,.87f,charcoal);
+        m.projector(head-up*.161f,-r,basis.forward,d>1100 && d<4200);
         m.finish();
     }
     bridge(m,t.at(0),Bathurst,blue,true);
@@ -435,12 +446,13 @@ Scenery bathurst(const Track& track,const std::filesystem::path& assets) {
     garages(m,track);
     stands(m,track);
     gridAndSigns(m,track);
+    marshalPosts(m,track);
     escarpment(m,field);
     shelters(m,track);
     landmarks(m,field);
     bushland(m,field);
     m.finish();
     m.mesh.validate();
-    return {std::move(m.mesh),std::move(m.batches),0,ridges,std::move(field.cover),std::move(m.audience),std::move(terrain)};
+    return {std::move(m.mesh),std::move(m.batches),0,ridges,std::move(field.cover),std::move(m.audience),std::move(terrain),std::move(m.lights)};
 }
 }

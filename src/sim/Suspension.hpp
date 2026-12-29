@@ -1,5 +1,5 @@
 #pragma once
-#include "Cars.hpp"
+#include "Setup.hpp"
 #include <array>
 
 namespace autodromo {
@@ -18,6 +18,22 @@ struct Suspension {
     static constexpr float cgHeight=.47f;
     static constexpr float tireRate=262000.f; // radial stiffness, N/m
     Car model{Car::bruma};
+    float springScale{1},compressionScale{1},reboundScale{1};
+    std::array<float,2> barScale{1,1};
+    void configure(const Setup& setup) {
+        springScale=setup.springRate();
+        compressionScale=setup.tune.compression();
+        reboundScale=setup.tune.extension();
+        barScale={setup.tune.antiRoll(true),setup.tune.antiRoll(false)};
+    }
+    // Difference from the reference (full-tank) mass, at the sprung CG.
+    float payload{};
+    // Effective mass and moments for the independent sprung coordinates.
+    // Contact impulses use the same tensor as the ride integrator.
+    static constexpr float frontHub=37, rearHub=41;
+    struct Inertia {float body,pitch,roll;};
+    Inertia inertia() const;
+    void balance(float kilograms);
     static float staticLoad(int i,Car model=Car::bruma);
     float load(int i,float road) const;
     float travel(int i) const;

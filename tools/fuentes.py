@@ -39,6 +39,13 @@ REQUIRED = {
     "tools/geo/spa/relief.gz", "tools/geo/spa/reduce.py", "tools/geo/spa/SHA256SUMS",
     "docs/spa.md", "docs/racing.md", "docs/spa.png", "docs/grid.png", "docs/circuits.png", "docs/race-menu.png",
     "third_party/metal-cpp/LICENSE.txt", "assets/NOTICE.md", ".github/workflows/ci.yml",
+    "cmake/Metal.cmake", "docs/league.md", "docs/telemetry-reference.md", "tools/league_kit.py",
+    "server/host.cpp", "server/autodromo.py", "server/engine.py", "server/duels.py",
+    "server/standings.py", "server/Iniciar.command", "tests/league_tests.py",
+    "tools/Telemetria.command", "tools/telemetria.py", "tools/telemetria.html.in", "tests/test_telemetria.py",
+    "tools/Weekend.hpp", "tools/kit_telemetry.py", "tools/fps.py", "tools/Medir-FPS.command",
+    "src/app/PitRadio.hpp", "src/world/Podium.cpp", "src/sim/WaterLine.hpp",
+    "shaders/Cloudscape.h", "shaders/Grandstand.h", "shaders/Podium.h",
 }
 
 
@@ -52,10 +59,12 @@ def source_files(root):
         allowed = {".cpp", ".mm", ".metal", ".h", ".hpp", ".py", ".sh", ".zsh", ".md", ".yml",
                    ".in", ".cmake", ".txt", ".supp", ".png", ".jpg", ".hdr", ".bht", ".cover", ".tif",
                    ".json", ".csv", ".gz"}
-        for folder in (".github", "assets", "cmake", "docs", "shaders", "src", "tests", "third_party", "tools"):
+        for folder in (".github", "assets", "cmake", "docs", "server", "shaders", "src", "tests", "third_party", "tools"):
             for item in (root / folder).rglob("*"):
                 path = item.relative_to(root)
                 if any(p.startswith(".") or p == "__pycache__" for p in path.parts[1:]):
+                    continue
+                if any(p.startswith("Vuelta-") for p in path.parts[1:]):
                     continue
                 if path.parts[:2] == ("docs", "mediciones") or not item.is_file():
                     continue
@@ -66,7 +75,8 @@ def source_files(root):
         raise ValueError(f"Missing required source files {sorted(missing)}")
     for path in sorted(paths):
         item = root / path
-        if path.name.endswith(".ghost") or ".sqlite3" in path.name:
+        if (path.name.endswith(".ghost") or ".sqlite3" in path.name or path.name in {"Telemetria.html", "vuelta.csv"}
+                or any(p.startswith("Vuelta-") for p in path.parts)):
             raise ValueError("Local driver records cannot be distributed")
         if not item.is_file() or item.resolve() != item or path.parts[0] in ("build", "out") or \
                 path.parts[:2] == ("docs", "mediciones"):

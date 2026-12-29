@@ -109,6 +109,89 @@ inline void motion(MTL::Device* gpu,const std::filesystem::path& assets) {
         sequence(renderer,track,View::storm,7.5);
     }
 }
+// Freeze the chassis to isolate the exposure of just one wheel. Compare
+// forward and reverse rotations, then a stationary, locked tyre.
+inline void spin(Renderer& renderer,const Track& track) {
+    Vehicle car(track,Car::filo);
+    car.reset(70);
+    Request r;
+    r.hud=r.hints=r.performance=r.bloom=r.contacts=false;
+    r.car=Car::filo;
+    r.selected=track.id();
+    r.pose=car.state();
+    r.camera=Camera::quarter;
+    auto still=capture(renderer,r,1);
+    r.pose.wheels[3].speed=171.f;
+    auto moving=capture(renderer,r,1);
+    r.pose.wheels[3].speed=-171.f;
+    auto reverse=capture(renderer,r,1);
+    r.pose.wheels[3].speed=0;
+    auto locked=capture(renderer,r,1);
+    unsigned changed=0,leaks=0,asymmetric=0,residual=0;
+    unsigned x1=0,y1=0,x0=width,y0=height;
+    for(unsigned i=0;i<still.size();++i) {
+        unsigned x=i%width,y=i/width;
+        if(std::abs(still[i]-moving[i])>=3) {
+            ++changed;
+            x0=std::min(x0,x); x1=std::max(x1,x);
+            y0=std::min(y0,y); y1=std::max(y1,y);
+            leaks+=x<width*.40 || x>width*.60 || y<height*.45 || y>height*.86;
+        }
+        asymmetric+=std::abs(reverse[i]-moving[i])>=2;
+        residual+=std::abs(locked[i]-still[i])>=2;
+    }
+    std::printf("Wheel | %u changed (%u..%u %u..%u), %u outside, %u asymmetric, %u locked\n",
+                changed,x0,x1,y0,y1,leaks,asymmetric,residual);
+    CHECK(changed>180 && changed<7500 && leaks<8 && asymmetric<8 && residual<8);
+}
+// Capture the same camera with and without contact shadows. Measure the
+// effect on moving silhouettes independently of changes in the source image.
+inline void contacts(MTL::Device* gpu,const std::filesystem::path& assets) {
+    Track track(Circuit::bahia,assets);
+    for(unsigned samples:{1u,2u,4u}) {
+        Renderer renderer(gpu,track,assets,0,samples);
+        spin(renderer,track);
+        Request r;
+        r.hud=r.hints=r.performance=false;
+        r.session.mode=Discipline::race;
+        r.session.mixed=true;
+        r.selected=track.id();
+        r.car=Car::filo;
+        r.camera=Camera::quarter;
+        LapRun run(track,-43,false,{},r.car,0,r.session);
+        run.seek(0,7.3);
+        Difference difference;
+        Image previous(width*height);
+        unsigned highlights=0,brightened=0,creases=0;
+        for(unsigned n=0;n<12;++n) {
+            r.race=run.field();
+            r.pose=run.car.state();
+            r.trial=run.trial.read();
+            r.time=float(run.ticks*FixedClock::period);
+            r.contacts=false;
+            auto source=capture(renderer,r,1);
+            r.contacts=true;
+            auto shaded=capture(renderer,r,1);
+            for(unsigned i=0;i<source.size();++i) {
+                float d=source[i]-shaded[i];
+                difference.add(d,previous[i],n>0);
+                previous[i]=d;
+                brightened+=d<-1;
+                creases+=d>=4;
+                highlights+=d>=38;
+            }
+            for(unsigned j=0;j<4;++j) run.step();
+        }
+        std::printf("Depth %ux | %u concavities, %u brightened, %u deep creases\n",
+                    samples,creases,brightened,highlights);
+        difference.print("Contact");
+        CHECK(creases>difference.pixels/1000);
+        CHECK(brightened<difference.pixels/10000);
+        CHECK(highlights<difference.pixels/1000);
+        CHECK(difference.jumps<difference.pairs/80);
+        CHECK(std::sqrt(difference.temporal/difference.pairs)<2.5);
+    }
+}
 inline void steering(MTL::Device* gpu,const std::filesystem::path& assets) {
     Track track(Circuit::spa,assets);
     Renderer renderer(gpu,track,assets,0,4,Light::afternoon);

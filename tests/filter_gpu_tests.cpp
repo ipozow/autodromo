@@ -158,8 +158,9 @@ int main(int argc,char** argv) {
     CHECK(gpu);
     if(argc==3) {
         std::string_view mode=argv[2];
-        CHECK(mode=="--motion" || mode=="--steering");
-        if(mode=="--steering") filtertest::steering(gpu.get(),argv[1]);
+        CHECK(mode=="--motion" || mode=="--steering" || mode=="--contacts");
+        if(mode=="--contacts") filtertest::contacts(gpu.get(),argv[1]);
+        else if(mode=="--steering") filtertest::steering(gpu.get(),argv[1]);
         else filtertest::motion(gpu.get(),argv[1]);
         return 0;
     }
@@ -169,13 +170,18 @@ int main(int argc,char** argv) {
     auto* allocated=gpu->newResidencySet(desc.get(),&error);
     auto set=adopt(allocated,"Test textures",error);
     auto shapes=std::array{
-        image(gpu.get(),set.get(),MTL::PixelFormatR8Unorm,2048,960,8),
+        image(gpu.get(),set.get(),MTL::PixelFormatR8Unorm,2048,1120,8),
         image(gpu.get(),set.get(),MTL::PixelFormatRGBA8Unorm,256,192,8),
         image(gpu.get(),set.get(),MTL::PixelFormatRGBA8Unorm_sRGB,256,256,9)};
     for(auto& map:shapes) populate(map.get());
     auto cube=image(gpu.get(),set.get(),hdrFormat,ProbeExtent,ProbeExtent,ProbeLevels,true);
     fillCube(cube.get());
     set->commit();
+#ifdef AUTODROMO_METAL3
+    auto queue=adopt(gpu->newCommandQueue(),"Filter queue");
+    auto command=NS::RetainPtr(queue->commandBuffer());
+    auto args=std::make_unique<Bindings>();
+#else
     auto queue=adopt(gpu->newMTL4CommandQueue(),"Filter queue");
     auto allocator=adopt(gpu->newCommandAllocator(),"Allocator");
     auto command=adopt(gpu->newCommandBuffer(),"Commands");
@@ -185,20 +191,29 @@ int main(int argc,char** argv) {
     format->setInitializeBindings(true);
     auto* table=gpu->newArgumentTable(format.get(),&error);
     auto args=adopt(table,"Arguments",error);
+#endif
     MaterialLevels materials;
     CubeLevels reflection;
     reflection.bind(cube.get());
     queue->addResidencySet(set.get());
+#ifndef AUTODROMO_METAL3
     command->beginCommandBuffer(allocator.get());
+#endif
     auto* compute=command->computeCommandEncoder();
     for(auto& map:shapes) materials.encode(compute,args.get(),pipes,map.get());
     reflection.encode(compute,args.get(),pipes);
     compute->endEncoding();
+#ifdef AUTODROMO_METAL3
+    command->commit();
+    command->waitUntilCompleted();
+    CHECK(!command->error());
+#else
     command->endCommandBuffer();
     auto* cmd=command.get();
     queue->commit(&cmd,1);
     queue->signalEvent(event.get(),1);
     CHECK(event->waitUntilSignaledValue(1,15000));
+#endif
     for(auto& map:shapes) checkMaterial(map.get());
     checkCube(cube.get());
 }

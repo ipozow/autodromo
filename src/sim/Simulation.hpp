@@ -20,6 +20,7 @@ struct Snapshot {
     TrailSnapshot trail;
     RaceView race{};
     bool retired{};
+    RubberSnapshot rubber;
 };
 
 // The render thread receives immutable snapshots while the physics thread steps the field.
@@ -28,13 +29,18 @@ public:
     Simulation(const Track& track,bool scripted,float startDistance,bool paused=false,
                bool timed=true,std::filesystem::path records={},
                unsigned lap=0,double at=0,bool follow=false,Car model=Car::bruma,DriverID driver=0,
-               SessionConfig config={},std::shared_ptr<DrivingKeyboard> keyboard={});
+               SessionConfig config={},std::shared_ptr<DrivingKeyboard> keyboard={},
+               const SharedLap* opponent=nullptr);
     ~Simulation();
     Simulation(const Simulation&)=delete;
     Simulation& operator=(const Simulation&)=delete;
     void controls(Controls state,bool paused,bool reset=false,GhostMode mode=defaultGhost);
     void flushRecords();
+    double tapeDuration();
+    void jump(Playback&,bool next);
+    bool broadcast(const Track& track,const Playback&,VideoFrame&);
     Snapshot read(bool completed=false,RivalTrails* traffic=nullptr);
+    std::optional<DrillPlan> rehearse(bool completed,unsigned turn);
     std::optional<TurnReplay> review(bool completed,unsigned turn,double position,bool telemetry=false);
 private:
     using Timer=std::chrono::steady_clock;
@@ -48,6 +54,7 @@ private:
     RaceView raceBefore_{},raceAfter_{};
     TrailSnapshot trail_;
     RivalTrails traffic_;
+    RubberSnapshot rubber_;
     GhostMode mode_{defaultGhost};
     Controls controls_{};
     std::shared_ptr<DrivingKeyboard> keyboard_;

@@ -3,9 +3,27 @@ import math
 import statistics
 from html import escape
 
+BUDGET_MS = 1000 / 60
 CIRCUITS = ("Bahía Clara", "Mount Panorama", "Spa-Francorchamps")
 CARS = ("Cala R4", "Bruma S6", "Filo V8", "Arco E")
 WEATHER = ("Seco", "Lluvia", "Tormenta")
+
+
+def displayed_intervals(data):
+    """Only compare confirmed timestamps inside the selected range."""
+    last = None
+    intervals = []
+    for i, row in enumerate(data):
+        stamp = row["presented_time_s"]
+        if stamp <= 0:
+            continue
+        if last is not None:
+            ms = (stamp - last) * 1000
+            if ms <= 0 or abs(ms - row.get("display_interval_ms", ms)) >= .001:
+                raise ValueError("faltan intervalos válidos entre presentaciones")
+            intervals.append((i, ms))
+        last = stamp
+    return intervals
 
 
 def plot(path, data):
@@ -16,11 +34,17 @@ def plot(path, data):
     window = data[0]["target_time_s"] > 0
     if any((r["target_time_s"] > 0) != window for r in data):
         raise ValueError("el registro mezcla ensayos con y sin pantalla")
+    paced = "ready_ms" in data[0]
+    if any(("ready_ms" in r) != paced for r in data) or (paced and window):
+        raise ValueError("la gráfica mezcla modos de medida")
     if window:
-        shown = [r["display_interval_ms"] for r in data if r["display_interval_ms"] > 0]
+        spans = displayed_intervals(data)
+        shown = [ms for _, ms in spans]
         if not shown:
             raise ValueError("faltan intervalos para la gráfica")
     caption = "Presentación" if window else "Coste de GPU sin ventana"
+    if paced:
+        caption = "Fin de GPU desde el inicio previsto a 60 Hz sin ventana"
     cyan, orange, white, grey = "#42e0d7", "#ff743d", "#f5f7fc", "#a2b7c7"
     # Only Bahía Clara existed before the first circuit column.
     track = data[0].get("circuit", 0)
@@ -71,7 +95,7 @@ def plot(path, data):
             x = px((len(data)-1)*k/6)
             line(x, top, x, top+span)
         if reference:
-            y = level(top, 1000/60, limit)
+            y = level(top, BUDGET_MS, limit)
             line(left, y, right, y, grey, 1.2, 'stroke-dasharray="4 5"')
         for samples, color, weight in series:
             coords = " ".join(f"{px(i):.1f},{ordinate(v):.1f}"
@@ -79,6 +103,15 @@ def plot(path, data):
             svg.append(f'<polyline fill="none" points="{coords}" stroke="{color}" '
                        f'stroke-width="{weight}" stroke-linejoin="round"/>')
         svg.append("</g>")
+
+    def late_markers(samples, limit):
+        for i, ms in samples:
+            if ms <= BUDGET_MS:
+                continue
+            x, y = px(i), level(156,ms,limit)
+            frame = int(data[i]["frame"])
+            svg.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="2.6" fill="{orange}">'
+                       f'<title>Envío {frame} · {number(ms,3)} ms</title></circle>')
 
     if touring:
         names = [name for i, name in enumerate(CARS) if any(r["car"] == i for r in data)]
@@ -88,13 +121,18 @@ def plot(path, data):
         label(50, 43, title+"    /    TELEMETRÍA DE VENTANA", 16, cyan, 650)
         label(49, 87, f"{number(1000/statistics.fmean(shown),2)} FPS presentados", 34, white, 700)
         missed = sum(r["presented_time_s"] == 0 for r in data)
-        slow = sum(t > 20 for t in shown)
-        label(right, 47, f"{len(data)} envíos   ·   {missed} sin presentar   ·   {slow} intervalos de más de 20 ms",
+        slow = sum(t > BUDGET_MS for t in shown)
+        label(right, 47, f"{len(data)} envíos   ·   {missed} sin presentar   ·   {slow} intervalos de más de 16,67 ms",
               17, white, 500, "end")
         label(right, 81, f"Intervalo máximo de {number(max(shown))} ms   ·   Referencia discontinua a 16,67 ms",
               16, grey, 500, "end")
-        graph("Intervalo entre presentaciones  /  ms", 156, [(values("display_interval_ms"), cyan, 1.7)],
-              max(40., math.ceil(max(shown)/20)*20.), [("Sin presentar", orange)], True)
+        times = [-1.] * len(data)
+        for i, ms in spans:
+            times[i] = ms
+        limit = max(40., math.ceil(max(shown)/20)*20.)
+        graph("Intervalo entre presentaciones  /  ms", 156, [(times, cyan, 1.7)], limit,
+              [("Punto · fuera de plazo", orange), ("Barra · sin presentar", orange)], True)
+        late_markers(spans, limit)
         for i,r in enumerate(data):
             if r["presented_time_s"] == 0:
                 line(px(i), 263, px(i), 271, orange, 2.5)
@@ -104,11 +142,25 @@ def plot(path, data):
             raise ValueError("faltan marcas de inicio o fin de GPU")
         size = {(int(r["output_w"]), int(r["output_h"])) for r in data}
         extent = "Varias resoluciones" if len(size)>1 else "%d × %d" % next(iter(size))
+    if paced:
+        ready = values("ready_ms")
+        late = sum(ms > BUDGET_MS for ms in ready)
+        p99 = sorted(ready)[(len(ready)*99-1)//100]
+        label(50,43,title+"    /    60 HZ SIN VENTANA",16,cyan,650)
+        label(49,87,f"{late} de {len(data)} fuera de plazo",32,white,700)
+        label(right,43,f"{extent}   ·   p99 de {number(p99,2)} ms   ·   máx. de {number(max(ready),2)} ms",
+              17,white,500,"end")
+        label(right,76,"Plazo de 16,67 ms   ·   Sin medición de FPS de pantalla",16,grey,500,"end")
+        limit = max(20., math.ceil(max(ready)/5)*5.)
+        graph("Desde el inicio previsto hasta el fin de GPU  /  ms",156,[(ready,cyan,1.5)],
+              limit,[("Fuera de plazo",orange)],True)
+        late_markers(enumerate(ready), limit)
+    elif not window:
         ordered = sorted(gpu)
         p50 = ordered[(len(gpu)*50-1)//100]
         p95 = ordered[(len(gpu)*95-1)//100]
-        late = sum(t>1000/60 for t in gpu)
-        label(50,43,title+"    /    METAL 4 SIN VENTANA",16,cyan,650)
+        late = sum(t>BUDGET_MS for t in gpu)
+        label(50,43,title+"    /    METAL SIN VENTANA",16,cyan,650)
         label(49,87,f"GPU    {number(p50,2)} ms de mediana",34,white,700)
         label(right,43,f"{len(data)} envíos   ·   {extent}   ·   p95 de GPU {number(p95,2)} ms",
               17,white,500,"end")

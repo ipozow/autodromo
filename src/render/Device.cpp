@@ -23,18 +23,24 @@ Capabilities queryDevice(MTL::Device* d) {
         }
     }
     c.unified = d->hasUnifiedMemory();
+#ifndef AUTODROMO_METAL3
     c.metal4 = d->supportsFamily(MTL::GPUFamilyMetal4);
+#endif
     c.rayAPI = d->supportsRaytracing();
     c.rayRenderAPI = d->supportsRaytracingFromRender();
+#ifdef AUTODROMO_METAL3
+    c.spatial=MTLFX::SpatialScalerDescriptor::supportsDevice(d);
+#else
     c.spatial = MTLFX::SpatialScalerDescriptor::supportsMetal4FX(d);
     c.temporal = MTLFX::TemporalScalerDescriptor::supportsMetal4FX(d);
     c.denoise = MTLFX::TemporalDenoisedScalerDescriptor::supportsMetal4FX(d);
     c.interpolate = MTLFX::FrameInterpolatorDescriptor::supportsMetal4FX(d);
+#endif
     return c;
 }
 void Capabilities::print() const {
     std::printf("GPU %s | Apple%d%s | unified=%d Metal4=%d RT-api=%d RT-render-api=%d\n"
-                "Metal4FX support | spatial=%d temporal=%d denoised=%d interpolation=%d\n",
+                "Scaler support | spatial=%d temporal=%d denoised=%d interpolation=%d\n",
                 name.c_str(), appleFamily, appleFamily == 10 ? "+" : "", unified, metal4, rayAPI,
                 rayRenderAPI, spatial, temporal, denoise, interpolate);
 }

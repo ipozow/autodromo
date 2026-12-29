@@ -1,5 +1,7 @@
 #include "TimeTrial.hpp"
+#include "RunInputs.hpp"
 #include "TrackLimits.hpp"
+#include "Race.hpp"
 #include "core/Jobs.hpp"
 #include <bit>
 #include <cstdio>
@@ -160,7 +162,29 @@ struct Recording {
     Times times{};
     std::vector<Key> keys;
     bool hadTrail{};
-    void clear() { times={}; keys.clear(); hadTrail=false; }
+    // Snapshot the full integrator on approach, including hysteresis,
+    // suspension velocities and the shift timer. These checkpoints never
+    // enter a ghost file, a leaderboard submission or the profile database.
+    static constexpr std::array lead{253.f,177.f,116.f,79.f};
+    std::array<std::array<std::shared_ptr<const Vehicle>,lead.size()>,maxCorners> checkpoints{};
+    std::array<unsigned,lead.size()> next{};
+    void clear() {
+        times={}; keys.clear(); hadTrail=false;
+        checkpoints={};
+        next={};
+    }
+    void checkpoint(const Track& track,const Vehicle& car) {
+        auto turns=track.turns();
+        float d=car.contact().road.distance;
+        std::shared_ptr<const Vehicle> copy;
+        for(unsigned window=0;window<lead.size();++window) {
+            auto& i=next[window];
+            while(i<turns.size() && d>=turns[i].apex-lead[window]) {
+                if(!copy) copy=std::make_shared<const Vehicle>(car);
+                checkpoints[i++][window]=copy;
+            }
+        }
+    }
     void append(double t,float s,const Pose& p) {
         float peak=keys.empty()?s:std::max(keys.back().peak,s);
         Key k{float(t),s,peak,p.position.x,p.height,p.position.y,p.heading,p.roadPitch,p.roadRoll,
@@ -221,6 +245,38 @@ struct Recording {
         if(time<0 || time>times.lap || out.mode==GhostMode::hidden) return;
         out.ghost=poseAt(time,out.ghostDistance);
         out.hasGhost=true;
+    }
+    float brakingPoint(float from,float apex) const {
+        if(keys.size()<2) return -1;
+        // Use the most recent sustained application. Ignore the release
+        // of a previous brake zone and do not call a one-key tap a mark.
+        auto it=std::lower_bound(keys.begin()+1,keys.end(),from,
+            [](const Key& k,float d){return k.peak<d;});
+        float result=-1;
+        for(;it!=keys.end() && it->peak<=apex;++it) {
+            if(it->brake<.15f || (it-1)->brake>=.15f || it->distance<it->peak-.15f) continue;
+            if(keys.end()-it>5 && (it+5)->brake>=.14f) result=it->distance;
+        }
+        return result;
+    }
+    TurnSample cornerSample(const Track& track,unsigned i,float start,float end) const {
+        auto turns=track.turns();
+        auto apex=turns[i].apex;
+        auto prior=i?turns[i-1].apex:0.f;
+        float brake=brakingPoint(std::max(prior,apex-250),apex);
+        float d{};
+        double t=timeAt(apex);
+        Pose middle=poseAt(t,d);
+        auto road=track.at(apex);
+        float lateral=simd_dot(middle.position-road.point,rightOf(road.forward));
+        float resume=-1;
+        auto it=std::lower_bound(keys.begin(),keys.end(),apex,
+            [](const Key& k,float station){return k.peak<station;});
+        for(;it!=keys.end() && it->peak<=end;++it) {
+            if(it->throttle>.52f && it->brake<.05f) {resume=it->peak-apex;break;}
+        }
+        return {brake<0?-1.f:apex-brake,middle.kmh(),poseAt(timeAt(end),d).kmh(),
+                lateral,resume,t-timeAt(start),times.corners[i]};
     }
     double timeAt(float s) const {
         // "peak" is monotonic even after a spin. Compare the first passage at
@@ -292,7 +348,7 @@ bool valid(const Recording& r,const Track& track,Car model,unsigned format=TapeV
         if(k.seconds<=seconds || (seconds>=0 && k.seconds-seconds>.0086f)) return false;
         if(std::abs(k.y)>300 || std::abs(k.speed)>150 || std::abs(k.heave)>1) return false;
         bool electric=model==Car::arco;
-        if(k.gear!=std::floor(k.gear) || k.gear< -1 || k.gear>(electric?1:6) || k.gear==0 ||
+        if(k.gear!=std::floor(k.gear) || k.gear< -1 || k.gear>(electric?1:6) || (electric && k.gear==0) ||
            k.rpm<0 || k.rpm>(electric?20000:9000) ||
            k.throttle<0 || k.throttle>1 || k.brake<0 || k.brake>1) return false;
         auto st=track.at(k.distance);
@@ -391,6 +447,101 @@ bool restore(Recording& r,const Track& track,RecordKey owner,RecordBook& db) {
         return valid(r,track,owner.car,view.format);
     });
 }
+// Exchange only telemetry and the sporting category. Local identifiers,
+// wallet information and directory names never leave the profile.
+struct PublicHeader {
+    std::array<char,8> magic{'A','D','R','I','V','A','L','1'};
+    std::uint32_t circuit{},car{},weather{},assisted{},count{},format{TapeView::currentFormat};
+    std::uint64_t road{};
+    LapTimes times{};
+};
+static_assert(sizeof(PublicHeader)==40+36*8 && std::is_trivially_copyable_v<Key>);
+
+bool decodeRival(Recording& r,std::span<const std::byte> file,const Track& t,const RecordKey& key) {
+    PublicHeader h{};
+    if(file.size()<sizeof(h)+8 || file.size()>SharedLap::limit) return false;
+    std::memcpy(&h,file.data(),sizeof(h));
+    if(h.magic!=PublicHeader{}.magic || h.format!=TapeView::currentFormat ||
+       h.circuit!=unsigned(t.id()) || h.circuit!=unsigned(key.circuit) || h.car!=unsigned(key.car) ||
+       h.weather!=unsigned(key.weather) || h.assisted!=unsigned(key.aids.active()) ||
+       h.count<2 || h.count>maxKeys || h.road!=geometry(t) ||
+       file.size()!=sizeof(h)+sizeof(Key)*h.count+8) return false;
+    std::uint64_t sum;
+    std::memcpy(&sum,file.data()+file.size()-8,8);
+    if(sum!=hashBytes(file.data(),file.size()-8)) return false;
+    r.times=h.times;
+    r.keys.resize(h.count);
+    std::memcpy(r.keys.data(),file.data()+sizeof(h),h.count*sizeof(Key));
+    if(!valid(r,t,key.car)) return false;
+    for(auto n:h.times.corners) if(!(n>=0 && n<h.times.lap)) return false;
+    // Reject teleports, a rescaled clock, impossible wheel positions,
+    // an unrelated centreline, and sustained cuts. Never use client splits
+    // to rank a lap independently of its actual trajectory.
+    int outside=0;
+    for(unsigned i=0;i<h.count;++i) {
+        auto& k=r.keys[i];
+        if(i+1<h.count && std::abs(k.seconds-float(i)/TimeTrial::sampleRate)>.00015f) return false;
+        if(k.distance< -t.length() || k.distance>t.length() || std::abs(k.speed)>111 ||
+           std::abs(k.lateral)>111 || std::abs(k.pitch)>2 || std::abs(k.roll)>2 || std::abs(k.steer)>1.2f)
+            return false;
+        if(i) {
+            auto& a=r.keys[i-1];
+            float d=simd_distance(V2{a.x,a.z},V2{k.x,k.z});
+            float dtKey=k.seconds-a.seconds;
+            if(d>111.f*dtKey+.05f || std::abs(k.distance-a.distance)>1.42f) return false;
+            if(std::abs(d-std::hypot(k.speed,k.lateral)*dtKey)>.12f) return false;
+        }
+        auto patch=t.project({k.x,k.z},int(std::max(0.f,k.distance)/t.spacing()));
+        if(std::abs(std::remainder(k.distance-patch.road.distance,t.length()))>.56f) return false;
+        if(std::abs(patch.offset)>patch.road.width+Track::kerbWidth+tireOverlap+Vehicle::halfAxle) {
+            auto pose=k.unpack();
+            for(auto& wheel:pose.wheels) wheel.surface=Surface::grass;
+            if(beyondTrackLimits(t,patch.road.distance,pose)) {
+                if(++outside>int(TimeTrial::sampleRate)/4) return false;
+            } else outside=0;
+        } else outside=0;
+    }
+    auto gates=t.sectors();
+    double first=r.timeAt(gates[0]),second=r.timeAt(gates[1]);
+    if(std::abs(first-h.times.sectors[0])>.025 || std::abs(second-first-h.times.sectors[1])>.025) return false;
+    auto turns=t.turns();
+    for(unsigned i=0;i<turns.size();++i) {
+        float apex=turns[i].apex;
+        float a=std::max(apex-65.f,.5f*(apex+(i?turns[i-1].apex:0.f)));
+        float b=std::min(apex+55.f,.5f*(apex+(i+1<turns.size()?turns[i+1].apex:t.length())));
+        if(std::abs(r.timeAt(b)-r.timeAt(a)-h.times.corners[i])>.05) return false;
+    }
+    return true;
+}
+
+std::vector<std::byte> publicRecording(const Track& t,RecordKey owner,const Recording& r) {
+    PublicHeader h;
+    h.circuit=unsigned(t.id());
+    h.car=unsigned(owner.car);
+    h.weather=unsigned(owner.weather);
+    h.assisted=owner.aids.active();
+    h.count=unsigned(r.keys.size());
+    h.road=geometry(t);
+    h.times=r.times;
+    auto bytes=r.keys.size()*sizeof(Key);
+    if(sizeof(h)+bytes+8>SharedLap::limit) throw std::invalid_argument("Vuelta demasiado larga");
+    std::vector<std::byte> out(sizeof(h)+bytes+8);
+    std::memcpy(out.data(),&h,sizeof(h));
+    std::memcpy(out.data()+sizeof(h),r.keys.data(),bytes);
+    auto sum=hashBytes(out.data(),out.size()-8);
+    std::memcpy(out.data()+out.size()-8,&sum,8);
+    return out;
+}
+}
+std::vector<std::byte> TimeTrial::share(const Track& t,RecordBook& db,RecordKey owner) {
+    Recording r;
+    if(t.id()!=owner.circuit || !restore(r,t,owner,db))
+        throw std::invalid_argument("Completa una vuelta válida en esta categoría");
+    return publicRecording(t,owner,r);
+}
+double TimeTrial::inspect(std::span<const std::byte> file,const Track& t,RecordKey key) {
+    Recording r;
+    return decodeRival(r,file,t,key)?r.times.lap:0.;
 }
 
 void TimeTrial::importLegacy(const Track& track,const std::filesystem::path& folder,RecordBook& db) {
@@ -410,7 +561,11 @@ struct TimeTrial::State {
     std::filesystem::path file;
     RecordKey owner;
     std::vector<LapResult> batch,pending;
-    std::array<Recording,5> tapes;
+    std::optional<RunInputs> inputs;
+    std::array<Recording,6> tapes;
+    static constexpr int visitor=5; // never eligible for local saves or rewards
+    std::array<char,2*RecordBook::nameLimit+1> opponent{};
+    bool instructor{};
     Recording incoming; // allocated by the writer only after a competing record
     std::future<LapReceipt> writer;
     AwardReceipt receipt;
@@ -422,6 +577,7 @@ struct TimeTrial::State {
     std::array<float,3> splits;
     TrialPhase phase{TrialPhase::approach};
     TrialInvalid invalid{};
+    Event event{};
     unsigned outsideTicks{};
     unsigned lap{},sector{},corner{},sample{},lastNumber{};
     float previous{},furthest{};
@@ -464,6 +620,52 @@ struct TimeTrial::State {
             } else tapes[2].clear();
         }
     }
+    void teach() {
+        // A real, isolated drive on the same course and water film.
+        // Its tape has no profile, database, finish ID or award and is
+        // used only until the player sets a faster personal reference.
+        const auto goal=objective(event);
+        if(owner.car!=goal.car || owner.circuit!=goal.circuit || owner.weather!=goal.weather) return;
+        State lesson(track,{},0,owner.car,owner.weather,owner.aids);
+        bool first=true;
+        auto observe=[&](const Vehicle& car) {
+            auto d=car.contact().road.distance;
+            if(first) {
+                lesson.reset(d,TrialPhase::approach);
+                first=false;
+            } else {
+                if(car.state().impact>.1f || beyondTrackLimits(track,d,car.state())) return false;
+                lesson.advance(d,car.previous(),car.state());
+                if(event.kind==EventKind::exercise && lesson.phase==TrialPhase::timed && !lesson.winding)
+                    lesson.tapes[lesson.current].checkpoint(track,car);
+            }
+            return lesson.phase!=TrialPhase::invalid && lesson.last<0;
+        };
+        auto ticks=unsigned(FixedClock::hz*(goal.target+15));
+        if(event.kind==EventKind::exercise || (event.kind==EventKind::school &&
+           (best<0 || goal.grade(tapes[best].times.lap)==Medal::none))) {
+            // The first lesson is paced for someone learning the course.
+            Vehicle car(track,owner.car);
+            car.setWeather(owner.weather);
+            car.setAids(owner.aids);
+            car.reset(-43.f);
+            RacingLine path(track);
+            for(unsigned i=0;observe(car) && i<ticks;++i) {
+                float lead=7.f+.63f*car.state().speed;
+                float offset=.82f*path.at(car.contact().road.distance+lead).offset;
+                car.step(car.benchmarkInput(1.f,offset));
+            }
+        } else {
+            // Once licensed, offer the quicker instructor. Personal bests
+            // still replace a slower guide, and previous/hidden always win.
+            unsigned level=event.kind==EventKind::challenge?2:1;
+            Race::demonstrate(track,owner.car,owner.weather,owner.aids,level,-43.f,ticks,observe);
+        }
+        if(lesson.last>=0 && goal.grade(lesson.tapes[lesson.last].times.lap)!=Medal::none) {
+            tapes[visitor]=std::move(lesson.tapes[lesson.last]);
+            instructor=true;
+        }
+    }
     void onError(const std::exception& ex) {
         storage=RecordStatus::failed;
         std::fprintf(stderr,"No se pudo acceder a los tiempos (%s)\n",ex.what());
@@ -473,7 +675,7 @@ struct TimeTrial::State {
         // gets a HUD receipt. The career already includes the full batch.
         if(total.reward.credits) {
             rewardLap=number;
-            receipt={lapReward(),total.reputationAfter};
+            receipt={total.latest,total.reputationAfter};
         }
         // A new lap can finish while the writer reads a competing ghost.
         // Keep any faster local recording queued for its own transaction.
@@ -564,6 +766,10 @@ struct TimeTrial::State {
         improved=false;
         tapes[current].clear();
     }
+    void recover(float d) {
+        if(phase==TrialPhase::approach) reset(d,TrialPhase::approach);
+        else reset(d,TrialPhase::invalid,TrialInvalid::recovery);
+    }
     void begin(const Pose& pose) {
         reset(0,TrialPhase::timed);
         ++lap;
@@ -584,7 +790,8 @@ struct TimeTrial::State {
         if(!file.empty() && (record || owner.driver)) {
             if(owner.driver) {
                 auto now=std::chrono::system_clock::now().time_since_epoch();
-                pending.push_back({r.times,std::chrono::duration_cast<std::chrono::seconds>(now).count(),newFinishId()});
+                pending.push_back({r.times,std::chrono::duration_cast<std::chrono::seconds>(now).count(),newFinishId(),event,
+                                   inputs?inputs->snapshot():nullptr});
             }
             dirty|=record;
             serviceWriter();
@@ -720,6 +927,14 @@ struct TimeTrial::State {
             out.lastCorners=tapes[previousLap].times.corners;
         }
         int reference=mode==GhostMode::best?record:previousLap;
+        bool guide=instructor && (record<0 || tapes[visitor].times.lap<tapes[record].times.lap);
+        if(mode==GhostMode::best && (opponent[0] || guide)) {
+            reference=visitor;
+            out.instructor=guide;
+            out.rival=opponent;
+            out.bestTimes=tapes[visitor].times.sectors;
+            out.bestCorners=tapes[visitor].times.corners;
+        }
         double progress=winding*double(track.length())+previous;
         out.wrongWay=!completed && phase==TrialPhase::timed && furthest-progress>13;
         if(reference>=0) {
@@ -730,6 +945,28 @@ struct TimeTrial::State {
                 out.delta=completed?out.elapsed-out.reference:elapsed-r.timeAt(float(std::max(0.,progress)));
                 if(out.corner>0) out.cornerDelta=out.cornerTime-r.times.corners[out.corner-1];
                 if(!completed) r.replay(out,elapsed);
+                if(!completed && !out.wrongWay && mode!=GhostMode::hidden &&
+                   (owner.aids.line || event.kind==EventKind::school)) {
+                    if(corner && out.cornerAge>.03 && out.cornerAge<4.25) {
+                        unsigned i=corner-1;
+                        auto turn=[&](const Recording& lapData) {
+                            return lapData.cornerSample(track,i,entry[i],exit[i]);
+                        };
+                        out.debrief=Advice::compare(turn(tapes[active]),turn(r));
+                    }
+                    auto turns=track.turns();
+                    for(unsigned i=corner;i<turns.size() && turns[i].apex-previous<370.f;++i) {
+                        float apex=turns[i].apex;
+                        if(apex<=previous) continue;
+                        float from=std::max(i?turns[i-1].apex:0.f,apex-250.f);
+                        float brake=r.brakingPoint(from,apex);
+                        if(brake>=0 && brake-previous>=-6 && brake-previous<=145.f) {
+                            out.brakeTurn=i+1;
+                            out.brakeIn=std::max(0.f,brake-previous);
+                            break;
+                        }
+                    }
+                }
                 // Play the part around the apex once, at original speed. Stay
                 // inside both recordings, even with very different lap times.
                 if(!completed && !out.wrongWay && mode!=GhostMode::hidden &&
@@ -755,25 +992,163 @@ struct TimeTrial::State {
 };
 
 TimeTrial::TimeTrial(const Track& t,bool enabled,std::filesystem::path folder,DriverID driver,Car model,
-                     Weather weather,DrivingAids aids) {
-    if(enabled) state_=std::make_unique<State>(t,std::move(folder),driver,model,weather,aids);
+                     Weather weather,DrivingAids aids,Event event) {
+    if(enabled) {
+        state_=std::make_unique<State>(t,std::move(folder),driver,model,weather,aids);
+        state_->event=event;
+        if((event.kind==EventKind::school && event.round<lessons.size()) ||
+           (event.kind==EventKind::exercise && event.round<exercises.size()) ||
+           (event.kind==EventKind::challenge && event.round<challenges.size()) ||
+           event.kind==EventKind::weekly) state_->teach();
+    }
 }
 TimeTrial::~TimeTrial()=default;
+bool TimeTrial::challenge(const SharedLap& rival) {
+    if(!state_ || !RecordBook::validName(rival.name)) return false;
+    Recording guest;
+    if(!decodeRival(guest,rival.file,state_->track,state_->owner)) return false;
+    state_->instructor=false;
+    state_->tapes[State::visitor]=std::move(guest);
+    std::snprintf(state_->opponent.data(),state_->opponent.size(),"%s",rival.name.c_str());
+    return true;
+}
 void TimeTrial::flush(){ if(state_) state_->serviceWriter(true); }
+std::vector<std::byte> TimeTrial::verify(const Track& road,RecordKey key,std::span<const std::byte> inputs) {
+    if(key.circuit!=road.id() || unsigned(key.car)>=cars.size() || unsigned(key.weather)>unsigned(Weather::storm))
+        return {};
+    // Use exactly the live clocks, cuts, damage and drivetrain. No disk,
+    // profile, guide or career is involved in a server replay.
+    std::optional<Vehicle> car;
+    std::optional<State> run;
+    auto begin=[&](DrivingAids aids,Transmission box) {
+        car.emplace(road,key.car);
+        car->setSetup({.transmission=box});
+        car->setWeather(key.weather);
+        car->setAids(aids);
+        car->reset(RunInputs::start);
+        run.emplace(road,std::filesystem::path{},0,key.car,key.weather,aids);
+        run->reset(car->contact().road.distance,TrialPhase::approach);
+    };
+    auto step=[&](Controls c,bool recover,bool last) {
+        if(recover) {
+            car->recover(car->contact().road.distance);
+            run->recover(car->contact().road.distance);
+        }
+        int finished=run->last;
+        car->step(c);
+        if(car->state().damage.wrecked() || car->state().stranded(key.car)) return false;
+        run->advance(car->contact().road.distance,car->previous(),car->state());
+        // Extra input after a valid lap, a cut, a short lap or a run that
+        // ends on the opening line cannot submit a previous lap as this one.
+        return !last || (run->last>=0 && run->last!=finished);
+    };
+    if(!RunInputs::replay(inputs,key,begin,step)) return {};
+    return publicRecording(road,key,run->tapes[run->last]);
+}
 void TimeTrial::start(float d) {
-    if(state_) state_->reset(d,TrialPhase::approach);
+    if(!state_) return;
+    state_->inputs.reset();
+    state_->reset(d,TrialPhase::approach);
+}
+void TimeTrial::start(const Vehicle& car,float grid) {
+    start(car.contact().road.distance);
+    if(state_ && state_->owner.driver && !state_->file.empty() && grid==RunInputs::start &&
+       car.setup()==car.setup().stock())
+        state_->inputs.emplace(state_->owner,car.setup().transmission);
 }
 void TimeTrial::recover(float d) {
     if(!state_) return;
-    if(state_->phase==TrialPhase::approach) state_->reset(d,TrialPhase::approach);
-    else state_->reset(d,TrialPhase::invalid,TrialInvalid::recovery);
+    if(state_->inputs) state_->inputs->recover();
+    state_->recover(d);
 }
 void TimeTrial::advance(float d,const Pose& a,const Pose& b) {
     if(state_) state_->advance(d,a,b);
 }
+void TimeTrial::advance(const Vehicle& car,Controls input) {
+    if(!state_) return;
+    auto& s=*state_;
+    if(s.inputs) s.inputs->append(input);
+    s.advance(car.contact().road.distance,car.previous(),car.state());
+    if(s.phase==TrialPhase::timed && !s.winding) s.tapes[s.current].checkpoint(s.track,car);
+}
 unsigned TimeTrial::lap() const { return state_?state_->lap:0; }
 TrialView TimeTrial::read(GhostMode mode,bool completed) const {
     return state_?state_->view(mode,completed):TrialView{};
+}
+std::optional<DrillPlan> TimeTrial::rehearse(GhostMode mode,bool completed,unsigned turn) const {
+    if(!state_ || !turn) return {};
+    const auto& s=*state_;
+    bool exercise=s.event.kind==EventKind::exercise;
+    auto view=s.view(mode,completed);
+    if(exercise) {
+        if(completed || !s.instructor || s.event.round>=exercises.size() ||
+           turn!=exercises[s.event.round].turn || turn>s.track.turns().size()) return {};
+    } else if(view.completed!=completed || turn>view.corner || view.phase!=TrialPhase::timed) return {};
+    const auto& run=s.tapes[exercise?State::visitor:completed?s.last:s.current];
+    const bool best=mode==GhostMode::best;
+    int other=best?(completed?s.priorBest:s.best):(completed?s.prior:s.last);
+    if(view.external()) other=State::visitor;
+    if(mode==GhostMode::hidden) other=-1;
+    if(exercise) other=State::visitor;
+    const auto& ref=other>=0?s.tapes[other]:run;
+    unsigned i=turn-1;
+    DrillPlan plan;
+    plan.source=other<0?Tutor::local:view.instructor?Tutor::instructor:
+                view.rival[0]?Tutor::rival:best?Tutor::record:Tutor::previous;
+    if(exercise) {
+        plan.source=Tutor::instructor;
+        plan.exercise=s.event;
+    }
+    plan.turn=turn;
+    plan.entry=s.entry[i];
+    plan.apex=s.track.turns()[i].apex;
+    plan.exit=s.exit[i];
+    plan.target=ref.cornerSample(s.track,i,plan.entry,plan.exit);
+    if(!(plan.target.duration>0)) return {};
+    // Aim for two seconds of driving before the earlier braking mark.
+    auto own=run.cornerSample(s.track,i,plan.entry,plan.exit);
+    float first=std::min(plan.entry,plan.apex-std::max(own.brakeBefore,plan.target.brakeBefore));
+    double lead=run.timeAt(first)-2.05;
+    double nearest=std::numeric_limits<double>::max();
+    for(auto& saved:run.checkpoints[i]) {
+        if(!saved || saved->contact().road.distance>=plan.entry) continue;
+        double start=run.timeAt(saved->contact().road.distance);
+        double cost=std::abs(start-lead)+(start>lead+1.05?2.:0.);
+        if(cost<nearest) {plan.start=saved;nearest=cost;}
+    }
+    if(!plan.start) return {};
+    if(exercise) {
+        auto path=std::make_shared<ExercisePath>();
+        path->first=plan.start->contact().road.distance;
+        path->brake=plan.target.brakeBefore>=0?plan.apex-plan.target.brakeBefore:-1000.f;
+        path->apex=plan.apex;
+        path->exit=plan.exit;
+        for(unsigned n=0;n<path->samples.size();++n) {
+            float at=std::lerp(path->first,path->exit,float(n)/(path->samples.size()-1));
+            auto road=s.track.at(at);
+            float station{};
+            auto p=ref.poseAt(ref.timeAt(at),station);
+            path->samples[n]={simd_dot(p.position-road.point,rightOf(road.forward)),p.kmh()};
+        }
+        plan.path=std::move(path);
+    }
+    double zero=ref.timeAt(plan.entry);
+    for(unsigned n=0;n<plan.trace.size();++n) {
+        float at=std::lerp(plan.entry,plan.exit,float(n)/(plan.trace.size()-1));
+        double t=ref.timeAt(at);
+        float d{};
+        auto p=ref.poseAt(t,d);
+        auto road=s.track.at(at);
+        plan.trace[n]={float(t-zero),p.kmh(),simd_dot(p.position-road.point,rightOf(road.forward)),p.throttle,p.brake};
+    }
+    // Limit the resampled visual ghost even on a lap with a lengthy stop.
+    unsigned count=1+unsigned(std::ceil(std::min(plan.target.duration,45.)*DrillPlan::hz));
+    plan.ghost.resize(count);
+    for(unsigned n=0;n<count;++n) {
+        auto& k=plan.ghost[n];
+        k.pose=ref.poseAt(zero+std::min(plan.target.duration,double(n)/DrillPlan::hz),k.station);
+    }
+    return plan;
 }
 std::optional<TurnReplay> TimeTrial::review(GhostMode mode,bool completed,unsigned turn,double position,bool telemetry) const {
     if(!state_ || !turn || !(position>=0 && std::isfinite(position))) return {};
@@ -788,9 +1163,14 @@ std::optional<TurnReplay> TimeTrial::review(GhostMode mode,bool completed,unsign
     if(timing.completed!=completed || turn>timing.corner || timing.phase!=TrialPhase::timed) return {};
     const auto& run=s.tapes[completed?s.last:s.current];
     int other=mode==GhostMode::best?(completed?s.priorBest:s.best):(completed?s.prior:s.last);
+    if(timing.external()) other=State::visitor;
     const auto index=turn-1;
     auto& clip=result.clip;
     clip.turn=turn;
+    auto sampleTurn=[&](const Recording& lap) {
+        return lap.cornerSample(s.track,index,s.entry[index],s.exit[index]);
+    };
+    clip.advice=Advice::compare(sampleTurn(run),other>=0?sampleTurn(s.tapes[other]):TurnSample{});
     double entry=run.timeAt(s.entry[index]);
     clip.turnTime=run.times.corners[index];
     clip.leadIn=std::min(1.6,entry);

@@ -23,32 +23,9 @@ float adNoise(float2 p) {
 float3 fogLight(float3 ray,constant FrameData& f) {
     float halo=powr(saturate(dot(ray,f.sun.xyz)),8.f);
     float3 haze=f.sky.rgb*float3(.47f,.61f,.73f)+halo*.088f*f.direct.rgb;
-    return mix(haze,f.sky.rgb*float3(.327f,.354f,.387f),f.conditions.x);
+    return mix(haze,f.sky.rgb*float3(.298f,.321f,.351f),max(f.climate.x,f.climate.y));
 }
-// Same domain as adNoise, with the four lattice lookups and bilinear
-// interpolation handled by a single filter operation per octave.
-float cloudCell(float2 p,texture2d<half> sky) {
-    constexpr sampler cells(coord::normalized,address::repeat,filter::linear);
-    float2 q=fract(p);
-    float2 inv=1.f/float2(sky.get_width(),sky.get_height());
-    float2 uv=.5f+(floor(p)+q*q*(3.f-2.f*q)+.5f)*inv;
-    return float(sky.sample(cells,uv,level(0)).a);
-}
-float3 overcast(float3 dry,float3 ray,constant FrameData& f,texture2d<half> sky) {
-    float rain=f.conditions.x;
-    if(rain==0.f) return dry;
-    if(ray.y<=.03f) return fogLight(ray,f);
-    // Project a slowly advecting stratus deck. Keep the sun direction from
-    // the selected HDR capture, without a second disc under the cloud.
-    float2 p=2.4f*ray.xz/(max(ray.y,0.f)+.22f)+f.eyeTime.w*float2(.012f,.004f);
-    float cloud=cloudCell(p,sky)*.61f+cloudCell(p*2.91f+4.f,sky)*.29f+cloudCell(p*8.37f,sky)*.10f;
-    float light=.71f+1.31f*(cloud-.5f)+.38f*powr(saturate(dot(ray,f.sun.xyz)),7.f);
-    float3 sheet=f.sky.rgb*max(.15f,light)*.31f;
-    float3 toned=mix(dry,float3(dot(dry,float3(.23f,.65f,.12f))),.74f);
-    float3 upper=mix(toned,sheet,saturate(.36f+.64f*rain));
-    float height=smoothstep(.03f,.306f,ray.y);
-    return mix(fogLight(ray,f),upper,height);
-}
+#include "Cloudscape.h"
 float3 bodyCoordinates(float3 world,constant FrameData& f) {
     float3 delta=world-f.model[Body][3].xyz;
     return float3(dot(delta,f.model[Body][0].xyz),dot(delta,f.model[Body][1].xyz),dot(delta,f.model[Body][2].xyz));
@@ -61,8 +38,9 @@ struct DashPoint {
     half3 normal;
     half3 albedo;
 };
-constant float2 dashExtent=float2(1.62f,1.04f);
-constant float2 dashCorner=float2(-.81f,-.865f);
+constant float2 dashExtent=float2(2*DashHalfWidth,DashBack-DashFront)/1000.f;
+constant float2 dashCorner=float2(-DashHalfWidth,DashFront)/1000.f;
+constant float dashFloor=float(DashLow)/1000.f,dashHeight=float(DashHigh-DashLow)/1000.f;
 vertex DashPoint dashVertex(uint id [[vertex_id]],device const Vertex* vertices [[buffer(0)]],
                             constant FrameData& f [[buffer(1)]]) {
     Vertex v=vertices[id];
@@ -71,7 +49,7 @@ vertex DashPoint dashVertex(uint id [[vertex_id]],device const Vertex* vertices 
     float3 world=(m*float4(v.position,1)).xyz;
     float3 local=bodyCoordinates(world,f);
     float2 uv=(local.xz-dashCorner)/dashExtent;
-    float4 clip=float4(uv*float2(2,-2)+float2(-1,1),(local.y-.61f)/.39f,1);
+    float4 clip=float4(uv*float2(2,-2)+float2(-1,1),(local.y-dashFloor)/dashHeight,1);
     if(part==Helmet) clip.z=-1.f;
     float3 normal=(m*float4(v.normal,0)).xyz;
     float ao=1.f-.85f*float(v.rgb>>24)*(1.f/255.f);
@@ -81,7 +59,7 @@ fragment half4 dashFragment(DashPoint in [[stage_in]],constant FrameData& f [[bu
                             depth2d<float> world [[texture(2)]],depth2d<float> car [[texture(24)]]) {
     float3 n=normalize(float3(in.normal));
     float3 solar=0;
-    if(directSun(f.conditions.x)) {
+    if(directSun(f.climate.y)) {
         float4 p=float4(in.world+n*.0028f,1);
         float4 a=f.lightVP*p,b=f.carLightVP*p;
         float light=world.sample_compare(shadowSampler,a.xy*float2(.5f,-.5f)+.5f,a.z-.00012f);
@@ -90,7 +68,7 @@ fragment half4 dashFragment(DashPoint in [[stage_in]],constant FrameData& f [[bu
     }
     float3 sky=f.sky.rgb*(.44f+.41f*n.y);
     float3 glow=(float3(in.albedo)+.019f)*(solar+sky)/pi;
-    return half4(half3(glow),half(.61f+.39f*in.clip.z));
+    return half4(half3(glow),half(dashFloor+dashHeight*in.clip.z));
 }
 // Follow the reflected view ray through the height field. The first sample
 // meets the padded dashboard. The next two account for the raised binnacle,
@@ -133,7 +111,10 @@ vertex WetSample wetCarVertex(uint id [[vertex_id]],device const Vertex* vertice
     float3 d=f.eyeTime.xyz-image;
     float3 V=reflect(normalize(d),plane);
     float3 base=unpackColor(v.rgb);
-    if((m==Paint || m==Deck) && f.livery.w>0.f) base=f.livery.rgb;
+    if(m==Paint || m==Deck) {
+        if(f.livery.w>0.f) base=f.livery.rgb;
+        else if(f.patina.w>.5f) base=f.customPaint.rgb;
+    }
     float ao=1.f-.84f*float(v.rgb>>24)/255.f;
     float3 color=base*(f.sky.rgb*(.59f+.37f*n.y)+f.direct.rgb*saturate(dot(n,f.sun.xyz)))*(ao/pi);
     float grazing=1.f-saturate(dot(n,V));
@@ -175,13 +156,27 @@ float2 splashGradient(float2 uv,float time,float footprint) {
     return r/max(len,.002f)*(cos(d)*exp(-d*d*.103f)*(1-t)*
                 smoothstep(0.f,.13f,t)*(1.f-smoothstep(.026f,.12f,footprint)));
 }
-float waterFilm(float3 p,float2 road,float3 face,float meters,float time,float rain,
+// UVs on the asphalt are measured in circuit metres. Recenter the
+// window across the lap boundary. Bilinear filtering matches the four
+// cells sampled by tyre contact, including a track under the mirror.
+float sweptWater(float2 road,float4 grid,texture2d<half> tracks) {
+    constexpr sampler sampleLine(coord::normalized,address::clamp_to_zero,filter::linear);
+    float2 size=float2(tracks.get_width(),tracks.get_height());
+    float lap=round(grid.x*grid.y);
+    float dy=road.y*grid.y-grid.z;
+    dy-=round(dy/lap)*lap;
+    float2 p=float2(road.x*grid.w,dy);
+    float fade=1.f-smoothstep(size.y*.38f,size.y*.49f,abs(dy));
+    return float(tracks.sample(sampleLine,.5f+(p+.5f)/size,level(0)).r)*fade;
+}
+float waterFilm(float3 p,float2 road,float3 face,float meters,float time,float rain,float swept,
                 texture2d<half> noise,thread float3& n,thread float3& base,thread float& rough) {
     float2 coords=p.xz;
     float2 fine=float2(noise.sample(wrapTex,coords*.24f).gb);
     // Tire contact and clearcoat reflection share the same basin mask.
     // Small surface ripples and rubber trails only vary the reflectance.
-    float basin=ponding(coords,rain,noise);
+    float basin=ponding(coords,rain,noise)*roadFilm::standing(swept);
+    rain*=1.f-.61f*swept;
     float tracks=1.f-smoothstep(.10f,.67f,abs(abs(road.x)-.86f));
     float edge=4.f*basin*(1.f-basin);
     float mottle=.68f*(fine.x-.5f)+.18f*(fine.y-.5f);
@@ -209,7 +204,7 @@ float2 collectedWater(float3 p,constant FrameData& f) {
     float arc=smoothstep(.075f,.081f,radius)*(1.f-smoothstep(.596f,.603f,radius))*
               smoothstep(-.021f,.006f,a)*(1.f-smoothstep(.995f,1.012f,a));
     float visit=acos(clamp(1-2*a,-1.f,1.f))/tau;
-    bool storm=f.conditions.x>.9f;
+    bool storm=f.climate.x>.9f || (f.climate.w>0.f && f.climate.x!=.56f);
     float elapsed=wiperClock::sincePass(f.conditions.z,visit,storm);
     elapsed*=smoothstep(.003f,.006f,abs(f.conditions.y-a)*radius);
     float rain=.022f+.74f*smoothstep(.018f,.67f,elapsed*wiperClock::hz(storm)*wiperClock::drive(storm));
@@ -271,18 +266,19 @@ Coating panelBeads(float3 p,float3 normal,constant FrameData& f) {
 // Heavier drops slide along the pane, leaving a thinning channel. Gravity
 // dominates at rest. Airflow sends them rearwards along the side windows
 // and up the canopy at speed. Each drop belongs to a glass-space cell.
-float runnels(float2 p,bool side,float seconds,float speed,float film,float wet) {
+struct Runnel { float4 drop; float cleared; };
+Runnel runnels(float2 p,bool side,float seconds,float speed,float film,float wet) {
     float2 pixel=fwidth(p);
     float w=max(.00023f,.56f*max(pixel.x,pixel.y));
-    float2 pitch=side?float2(.123f,.103f):float2(.083f,.139f);
+    float2 pitch=side?float2(.182f,.095f):float2(.083f,.139f);
     float2 grid=p/pitch;
     grid.x+=.467f*floor(grid.y);
     float2 cell=floor(grid);
     float h=adHash(cell-.171f),k=adHash(cell+18.36f);
-    float life=fract(seconds*(.36f+.27f*k)+h*3.79f);
+    float life=fract(seconds*(.42f+.43f*k)+h*3.79f);
     float growth=smoothstep(.02f,.28f,life)*(1.f-smoothstep(.79f,.99f,life));
     float wind=smoothstep(12.f,137.f,speed);
-    float2 flow=side?float2(wind*.064f,-.045f+.029f*wind):
+    float2 flow=side?float2(wind*(.113f+.039f*k),-.055f+(.031f+.021f*h)*wind):
                     float2(.016f*wind*sign(p.x),-.054f+.111f*wind);
     float magnitude=max(.0001f,length(flow));
     float2 dir=flow/magnitude;
@@ -291,12 +287,49 @@ float runnels(float2 p,bool side,float seconds,float speed,float film,float wet)
     float2 q=(fract(grid)-.5f)*pitch-start;
     float distance=dot(q,dir),along=distance-go*magnitude;
     float across=dot(q,float2(-dir.y,dir.x))-.0014f*sin(249.f*distance+7.f*k);
-    float r=growth*(.0016f+.0024f*fract(h*42.39f));
+    float r=growth*(.0018f+.0031f*fract(h*42.39f));
     float head=1.f-smoothstep(.05f*r,r+w,length(float2(across,along*.74f)));
     float path=smoothstep(-.003f,.006f,distance)*(1.f-smoothstep(-.0002f,.0005f,along));
-    float channel=path*(1.f-smoothstep(.0f,.48f*r+w,abs(across)))*exp(42.f*min(along,0.f));
+    float trail=path*exp(16.f*min(along,0.f));
+    float channel=trail*(1.f-smoothstep(.0f,.60f*r+w,abs(across)));
     float mask=smoothstep(.19f+.24f*h,.48f+.32f*h,film*wet);
-    return mask*growth*max(.86f*head,.59f*channel)*(1.f-smoothstep(.0017f,.0035f,w));
+    float alpha=mask*growth*(1.f-smoothstep(.0017f,.0035f,w));
+    float body=max(.86f*head,.59f*channel);
+    float2 radial=float2(across,head>channel?along*.74f:0.f)/max(.0004f,r);
+    float2 normal=radial.x*float2(-dir.y,dir.x)+radial.y*dir;
+    // A sliding bead gathers stationary droplets. The clear track is
+    // wider than the remaining thread of water and refills progressively.
+    float cleared=trail*(1.f-smoothstep(.71f*r,1.58f*r+w,abs(across)));
+    return {float4(normal,1.f,saturate(length(radial)))*(alpha*body),cleared*alpha};
+}
+
+// Outside the vehicle a curved drop redirects the reflected probe ray.
+// Its basis is attached to the pane in metres, independent of the UVs
+// used for ceramic dots, heater wires and window trim.
+struct Glaze {
+    float3 tilt;
+    float cover,edge,bright;
+};
+Glaze glaze(float3 p,float2 uv,bool side,bool rear,float3 n,constant FrameData& f) {
+    float wet=max(f.climate.x,min(f.conditions.x,.16f));
+    float2 accumulation=side || rear?float2(1,0):collectedWater(p,f);
+    float film=accumulation.x;
+    float scale=side?92.f:rear?38.f:47.f;
+    float4 lens=beads(uv,scale,f.eyeTime.w,film,wet);
+    // The large drops on the rear pane also appear in the centre mirror.
+    if(!rear) lens+=.58f*beads(uv+2.31f,scale*1.92f,f.eyeTime.w*1.7f,film,wet);
+    Runnel stream=runnels(uv*float2(1,rear?-1:1),side,f.eyeTime.w,rear?0.f:f.speedKmh,film,wet);
+    stream.drop.y*=rear?-1.f:1.f;
+    lens=lens*(1.f-stream.cleared)+stream.drop;
+    float3 u=side?f.model[Body][2].xyz:f.model[Body][0].xyz;
+    float3 v=f.model[Body][1].xyz;
+    if(rear) v=.89f*f.model[Body][2].xyz-.46f*v;
+    else if(!side) v=.575f*v+.818f*f.model[Body][2].xyz;
+    float3 slope=u*lens.x+v*lens.y;
+    slope-=dot(slope,n)*n;
+    float rim=saturate(lens.w);
+    float highlight=saturate(slope.y*1.6f+.17f*rim+.7f*stream.drop.z);
+    return {.69f*slope,saturate(lens.z),rim,highlight};
 }
 // A laminated pane retains the broken pieces. Start with offset radial
 // fissures. Secondary cracks join just two adjacent rays, with a different
@@ -425,7 +458,7 @@ float3 rearWindow(float2 at,constant FrameData& f,texture2d<half> rear) {
     float2 uv=glazing::paneCoordinates(hit.point,false,true,tall);
     float crack=fractureAt(hit.point,uv,false,true,f);
     float wire=heaterLines(hit.v);
-    float wet=f.conditions.x;
+    float wet=f.climate.x;
     float4 film=0;
     if(wet>0.f) {
         film=beads(uv,38.f,f.eyeTime.w,1.f,wet);
@@ -477,7 +510,7 @@ fragment half4 paneFragment(Raster in [[stage_in]],constant FrameData& f [[buffe
     bool rear=!side && in.uv.y>.639f;
     float2 uv=glazing::paneCoordinates(p,side,rear,f.conditions.w==0.f);
     float crack=fractureAt(p,uv,side,rear,f);
-    float wet=f.conditions.x;
+    float wet=max(f.climate.x,min(f.conditions.x,.16f));
     float3 ray=normalize(in.p-f.eyeTime.xyz);
     float3 n=normalize(in.n);
     float cosine=abs(dot(ray,n));
@@ -496,10 +529,12 @@ fragment half4 paneFragment(Raster in [[stage_in]],constant FrameData& f [[buffe
     if(wet>0.f) {
         float2 water=side || rear?float2(1,0):collectedWater(p,f);
         float film=water.x;
-        channel=runnels(uv,side,f.eyeTime.w,f.speedKmh,film,wet);
+        Runnel stream=runnels(uv,side,f.eyeTime.w,f.speedKmh,film,wet);
+        channel=stream.drop.z;
         float scale=side?92.f:47.f;
         drops=beads(uv,scale,f.eyeTime.w,film,wet);
         drops+=beads(uv+2.31f,scale*1.92f,f.eyeTime.w*1.7f,film,wet)*.58f;
+        drops*=1.f-stream.cleared;
         // Fine droplets entrained behind another car. The blade removes
         // both their lensing and their diffuse scattering of skylight.
         float2 span=fwidth(uv)*116.f;

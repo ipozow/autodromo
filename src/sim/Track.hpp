@@ -82,6 +82,11 @@ public:
     static constexpr float gravelEnd=12.34f, gravelFall=.022f;
     static float elevation(float offset, float width=halfWidth);
     explicit Track(Circuit id=Circuit::bahia, const std::filesystem::path& assets={});
+    // Instrumented handling trials use these flat test courses. They
+    // have no race identity, timing gates, lap records or scenery.
+    enum class TestCourse { dragStrip, clockwise, counterClockwise, handlingPad };
+    static constexpr float skidRadius=45.72f,stripLength=6200.f;
+    explicit Track(TestCourse course);
     Circuit id() const { return id_; }
     bool mountain() const { return id_==Circuit::panorama; }
     bool spa() const { return id_==Circuit::spa; }
@@ -105,6 +110,7 @@ private:
     void loadSurvey(const std::filesystem::path& assets);
     void bounds();
     Circuit id_;
+    bool handlingPad_{};
     std::shared_ptr<const Landscape> landscape_;
     std::vector<Station> stations_;
     float length_{}, step_{};

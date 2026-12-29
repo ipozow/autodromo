@@ -466,9 +466,13 @@ struct Skin {
             for(int group=0;group<2;++group) {
                 auto first=m.mesh.vertices.size();
                 auto scoop=[&](float u,float v) {
-                    float x=group?.761f+.164f*u:.158f+.341f*u+.055f*v;
-                    float z=group?-1.674f+.568f*v:-1.98f+.147f*u+.545f*v;
-                    return upper(s*x,z)+up*.0026f;
+                    // Draw air from the inner shoulder. Crossing the crown
+                    // gave the row of blades the silhouette of tyre tread
+                    // at bumper height. Keep the outer ridge in body colour.
+                    float x=group?.627f+.024f*v+.124f*u*(.85f+.15f*std::sin(pi*v))
+                                 :.158f+.341f*u+.055f*v;
+                    float z=group?-1.768f+.531f*v+.057f*u:-1.98f+.147f*u+.545f*v;
+                    return upper(s*x,z)+up*(group?.0037f:.0026f);
                 };
                 m.patch(12,15,scoop,up,black);
                 for(float edge:{0.f,1.f}) {
@@ -481,7 +485,7 @@ struct Skin {
                 }
                 for(int i=0;i<7;++i) {
                     auto vane=[&](float u,float v) {
-                        float lift=.004f+.0056f*std::sin(pi*u);
+                        float lift=.004f+(group?.0038f:.0056f)*std::sin(pi*u);
                         return scoop(.024f+.952f*u,.043f+i*.136f+.095f*v)+up*(.0003f+lift*v*v);
                     };
                     m.patch(11,2,vane,up,carbon);

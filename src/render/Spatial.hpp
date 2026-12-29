@@ -7,6 +7,13 @@
 #include <cstdio>
 
 namespace autodromo {
+#ifdef AUTODROMO_METAL3
+using SpatialFilter=MTLFX::SpatialScaler;
+using SpatialCompiler=MTL::Device;
+#else
+using SpatialFilter=MTL4FX::SpatialScaler;
+using SpatialCompiler=MTL4::Compiler;
+#endif
 struct Resolution {
     unsigned inputW{},inputH{},outputW{},outputH{};
     bool operator==(const Resolution&) const = default;
@@ -18,11 +25,11 @@ template<unsigned Count>
 class SpatialCache {
     struct Set {
         Resolution size;
-        std::array<Owned<MTL4FX::SpatialScaler>,Count> scalers;
+        std::array<Owned<SpatialFilter>,Count> scalers;
     };
     Set prepared_;
     std::future<Set> job_;
-    static Set prepare(MTL::Device* device,MTL4::Compiler* compiler,Resolution size) {
+    static Set prepare(MTL::Device* device,SpatialCompiler* compiler,Resolution size) {
         auto pool=NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
         auto desc=NS::TransferPtr(MTLFX::SpatialScalerDescriptor::alloc()->init());
         desc->setInputWidth(size.inputW); desc->setInputHeight(size.inputH);
@@ -34,7 +41,12 @@ class SpatialCache {
         desc->setColorProcessingMode(MTLFX::SpatialScalerColorProcessingModePerceptual);
         Set result{size,{}};
         for(auto& fx:result.scalers) {
+#ifdef AUTODROMO_METAL3
+            (void)compiler;
+            fx=NS::TransferPtr(desc->newSpatialScaler(device));
+#else
             fx=NS::TransferPtr(desc->newSpatialScaler(device,compiler));
+#endif
             if(!fx) {
                 std::fprintf(stderr,"MetalFX no disponible para esta resolución. Se usará escalado MSL.\n");
                 return {size,{}};
@@ -49,7 +61,7 @@ public:
         if(job_.valid() && job_.wait_for(std::chrono::seconds(0))==std::future_status::ready)
             (void)job_.get();
     }
-    MTL4FX::SpatialScaler* acquire(MTL::Device* device,MTL4::Compiler* compiler,Resolution size,
+    SpatialFilter* acquire(MTL::Device* device,SpatialCompiler* compiler,Resolution size,
                                    unsigned index,bool offline) {
         if(prepared_.size==size) return prepared_.scalers[index].get();
         if(job_.valid()) {

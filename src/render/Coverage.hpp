@@ -1,5 +1,6 @@
 #pragma once
 #include "world/Scenery.hpp"
+#include <bit>
 
 namespace autodromo {
 // Every sightline starts above the rendered height field, even in a
@@ -80,48 +81,157 @@ inline CoverageLayout groupCoverage(Scenery& world) {
     layout.first[WorldGroups]=U32(world.batches.size());
     return layout;
 }
-// The probe and dynamic sun map move through a small part of the circuit.
-// Keep the original draw order. Exact LOD tests always run at the real
-// point of interest, including the frame in which a batch enters range.
-class LocalLightRanges {
-    static constexpr float travel=48.f;
-    std::span<const Batch> scene_;
-    std::vector<Batch> near_;
-    V3 center_{};
-    bool valid_{};
-public:
-    static constexpr float probeRadius=68.f,shadowRadius=94.f;
-    // The immutable scenery owns the source ranges for the whole session.
-    void bind(std::span<const Batch> scene) {
-        scene_=scene;
-        near_.reserve(scene.size());
-        valid_=false;
+// A cube face accepts signed depth >= |x| and |y| in face coordinates.
+// Its four side planes have unnormalised length sqrt(2). Keep both faces
+// at a seam and all six when the eye is inside the bound. Radius already
+// includes the animation travel of flexible objects.
+inline unsigned probeFaces(V3 delta,float radius) {
+    // Use only transverse components in each pair of planes. When
+    // a sphere extends behind the eye its centre's depth can be the
+    // dominant coordinate and must not reject the opposite face.
+    V3 a=simd_abs(delta);
+    V3 limit=simd_max(V3{-radius,-radius,-radius},simd_max(a.yzx,a.zxy)-1.41422f*radius)-.003f;
+    unsigned mask=0;
+    for(unsigned i=0;i<3;++i) {
+        mask|=unsigned( delta[i]>=limit[i])<<(2*i);
+        mask|=unsigned(-delta[i]>=limit[i])<<(2*i+1);
     }
-    std::span<const Batch> around(V3 point) {
-        if(valid_ && simd_distance_squared(center_,point)<=travel*travel) return near_;
-        center_=point;
-        valid_=true;
-        near_.clear();
-        for(const Batch& batch:scene_) {
-            float radius=batch.sphere.w;
-            if(radius>310.f) continue;
-            // Allow the full travel radius and one centimetre for rounding.
-            float reach=radius+std::max(probeRadius,shadowRadius)+travel+.01f;
-            if(simd_distance_squared(xyz(batch.sphere),point)<=reach*reach) near_.push_back(batch);
+    return mask;
+}
+template<class Draw>
+inline void probeRuns(unsigned faces,Draw&& emit) {
+    while(faces) {
+        unsigned first=std::countr_zero(faces),count=std::countr_one(faces>>first);
+        emit(first,count);
+        faces&=~((1u<<(first+count))-1u);
+    }
+}
+// Reflection of the illuminated pits and gantries. Only one more index
+// stream is needed. Share the world vertices, preserve LOD boundaries and
+// include the local roof / wall geometry to mask lamps inside a building.
+struct VenueMirror {
+    std::vector<Batch> batches;
+    std::vector<U32> indices;
+    explicit VenueMirror(const Mesh& mesh,std::span<const Batch> ranges) {
+        for(const auto& range:ranges) {
+            if(range.sphere.w>310.f) continue;
+            U32 start=U32(indices.size());
+            bool lit=false;
+            for(U32 at=range.first;at<range.first+range.count;at+=3) {
+                const auto& a=mesh.vertices[mesh.indices[at]];
+                switch(a.tag&65535) {
+                    case Lamp:case MarshalBoard:case BuildingGlass:case Floodlight:
+                    case Luminaire:case TrackClock:lit=true;break;
+                    case Concrete:case Matte:case Banner:case WorkshopBadge:
+                    case PitNumber:case Barrier:case WallPaint:case Guardrail:break;
+                    default:continue;
+                }
+                indices.insert(indices.end(),mesh.indices.begin()+at,mesh.indices.begin()+at+3);
+            }
+            if(!lit) {indices.resize(start);continue;}
+            batches.push_back({range.sphere,start,U32(indices.size())-start,range.minDistance,range.maxDistance});
         }
-        return near_;
     }
 };
 
 // A road strip can span both sides of a camera and cover hundreds of metres.
 // Keep its original distance anchor for LOD transitions and use tighter
-// sub-ranges for the per-view culler. Shadow and probe draws retain the
-// original contiguous batches. Vertex and index storage is unchanged.
+// sub-ranges for the per-view culler. Use the same sub-ranges for the sun and local
+// reflection probe. Vertex and index storage is unchanged.
 struct VisibilityRange {
     Batch source;
     V4 center,extent;
 };
 static_assert(sizeof(VisibilityRange)==64);
+// The probe and dynamic sun map move through a small part of the circuit.
+// Keep the original draw order. Exact LOD tests always run at the real
+// point of interest, including the frame in which a batch enters range.
+template<class T>
+class LightCandidates {
+    static constexpr float travel=48.f;
+    std::span<const T> scene_;
+    std::vector<T> near_;
+    static const Batch& source(const Batch& b) {return b;}
+    static const Batch& source(const VisibilityRange& r) {return r.source;}
+    V3 center_{};
+    bool valid_{};
+public:
+    static constexpr float probeRadius=68.f,shadowRadius=94.f;
+    // The immutable scenery owns the source ranges for the whole session.
+    void bind(std::span<const T> scene) {
+        scene_=scene;
+        near_.reserve(scene.size());
+        valid_=false;
+    }
+    std::span<const T> around(V3 point) {
+        if(valid_ && simd_distance_squared(center_,point)<=travel*travel) return near_;
+        center_=point;
+        valid_=true;
+        near_.clear();
+        for(const T& range:scene_) {
+            const Batch& batch=source(range);
+            float radius=batch.sphere.w;
+            if(radius>310.f) continue;
+            // Allow the full travel radius and one centimetre for rounding.
+            float reach=radius+std::max(probeRadius,shadowRadius)+travel+.01f;
+            if(simd_distance_squared(xyz(batch.sphere),point)<=reach*reach) near_.push_back(range);
+        }
+        return near_;
+    }
+};
+
+using LocalLightRanges=LightCandidates<Batch>;
+using LightBounds=LightCandidates<VisibilityRange>;
+
+// For a box to project onto a cube face its maximum signed depth has
+// to reach the nearest absolute value on both transverse axes. Keep
+// both faces at a seam, even for a zero-thickness bound.
+inline unsigned boxFaces(V3 delta,V3 extent) {
+    V3 nearest=simd_max(simd_abs(delta)-extent,V3{});
+    V3 threshold=simd_max(nearest.yzx,nearest.zxy)-extent-.003f;
+    unsigned faces=0;
+    for(unsigned i=0;i<3;++i) {
+        faces|=unsigned( delta[i]>=threshold[i])<<(2*i);
+        faces|=unsigned(-delta[i]>=threshold[i])<<(2*i+1);
+    }
+    return faces;
+}
+
+// For an orthographic projection the support radius along each light
+// axis is independent of depth. Retain a small overlap at the map edge.
+struct ShadowBounds {
+    V4 x,y,dx,dy;
+    explicit ShadowBounds(const M4& light) {
+        auto axes=simd_transpose(light);
+        x=axes.columns[0];y=axes.columns[1];
+        dx=simd_abs(x);dy=simd_abs(y);
+    }
+    bool sees(const VisibilityRange& b) const {
+        return std::abs(simd_dot(b.center,x))<=1.001f+simd_dot(b.extent,dx) &&
+               std::abs(simd_dot(b.center,y))<=1.001f+simd_dot(b.extent,dy);
+    }
+};
+
+// Adjacent patches frequently hit the same subset of the cube. Joining
+// only contiguous spans preserves primitive order and depth ties.
+template<class Mask,class Draw>
+inline void lightRuns(std::span<const VisibilityRange> ranges,Mask&& select,Draw&& draw) {
+    U32 first=0,count=0,mask=0;
+    for(auto& r:ranges) {
+        U32 faces=select(r);
+        if(!faces) continue;
+        auto& b=r.source;
+        if(faces!=mask || first+count!=b.first) {
+            if(count) draw(first,count,mask);
+            first=b.first;
+            count=0;
+            mask=faces;
+        }
+        count+=b.count;
+    }
+    if(count) draw(first,count,mask);
+}
+
 struct CameraBounds {
     static constexpr U32 maxTriangles=512;
     CoverageLayout layout{};
@@ -141,6 +251,7 @@ struct CameraBounds {
                         lo=simd_min(lo,v.position());
                         hi=simd_max(hi,v.position());
                         if(v.tag==Flag) pad=.36f;
+                        if(v.tag==PitCrew) pad=std::max(pad,.10f);
                         if(v.tag==Bough) pad=std::max(pad,.07f);
                     }
                     ranges.push_back({{b.sphere,first,end-first,b.minDistance,b.maxDistance},
@@ -149,6 +260,51 @@ struct CameraBounds {
             }
         }
         layout.first[WorldGroups]=U32(ranges.size());
+    }
+    // Rear glasses fill only a fraction of the screen. Keep terrain,
+    // canopy silhouettes, rival vehicles and every LOD transition. Give
+    // paint lines, fences and other small fixtures a shorter optical reach.
+    // The closest vertex of a range must be beyond the limit. Retain the
+    // original anchor for paired levels and reuse the main index stream.
+    static constexpr float nearestRearCut=251.f;
+    static float rearReach(U32 material) {
+        switch(material&65535) {
+            case Water: case Rock: case Grass: case Pasture: case Sandstone: case Leaves:
+            case Sign: case Flag: case Banner: case BuildingGlass: return 1.e8f;
+            case Road: case Runoff: case Gravel: return 510.f;
+            case Matte: case Concrete: return 345.f;
+            case Rail: case Guardrail: case Barrier: case LetteredBarrier: case Wire:
+            case Stripe: case Kerb: case Reflector: case WallPaint: return nearestRearCut;
+            case Bough: case Trunk: return 420.f;
+            default:return 485.f;
+        }
+    }
+    void forMirrors(const Mesh& mesh) {
+        for(auto& box:ranges) {
+            auto& b=box.source;
+            if(b.minDistance>0 || b.maxDistance<=nearestRearCut) continue;
+            float distance=0;
+            for(U32 i=b.first;i<b.first+b.count;i+=3) {
+                auto& a=mesh.vertices[mesh.indices[i]];
+                distance=std::max(distance,rearReach(a.tag));
+                auto id=a.tag&65535;
+                // Low curbs, dark fence frames and handrails share a
+                // material with structural facades and pedestrian bridges.
+                // Keep the long spans even on distant parts of the track.
+                if(id==Matte || id==Concrete || id==WallPaint || id==Rail) {
+                    auto p=a.position(),q=mesh.vertices[mesh.indices[i+1]].position();
+                    auto r=mesh.vertices[mesh.indices[i+2]].position();
+                    float span=std::max({simd_distance_squared(p,q),simd_distance_squared(p,r),simd_distance_squared(q,r)});
+                    if(span>square(5.1f)) distance=b.maxDistance;
+                }
+                if(distance>=b.maxDistance) break;
+            }
+            // A terrain cell is continuous through the rear frustum. Its
+            // depth must agree with the occlusion tests at all distances.
+            if(distance>=b.maxDistance) continue;
+            float radius=simd_length(simd_abs(xyz(b.sphere)-xyz(box.center))+xyz(box.extent));
+            b.maxDistance=std::min(b.maxDistance,distance+std::min(radius,b.sphere.w+.4f));
+        }
     }
 };
 }

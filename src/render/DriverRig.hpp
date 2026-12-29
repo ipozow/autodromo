@@ -20,6 +20,20 @@ inline V3 headTravel(float pitch,float roll) {
     float drop=std::sqrt(reach*reach-simd_length_squared(shift))-reach;
     return {shift.x,drop,shift.y};
 }
+// Anticipate turn-in from the rack, then follow chassis rotation. A spin
+// must not turn the driver through the seat. The pivot stays inside the
+// harness envelope used by the shared first-person eye and mirror tests.
+inline M4 headPose(float rack,float yawRate,float pitch,float roll,float speed) {
+    auto limit=[](float angle,float peak) {
+        return angle*peak/std::sqrt(peak*peak+angle*angle);
+    };
+    float running=saturate(std::abs(speed)*.16f);
+    float yaw=limit(-.20f*yawRate-.49f*rack*running,.44f);
+    float tilt=limit(-.68f*roll,.091f);
+    float nod=limit(-.55f*pitch,.064f);
+    return translation(helmet+headTravel(pitch,roll))*rotation(yaw,V3{0,1,0})*
+           rotation(tilt,V3{0,0,1})*rotation(nod,V3{1,0,0})*translation(-helmet);
+}
 constexpr float upperLength=.298f, foreLength=.274f;
 inline V3 column() {return unit(V3{0,.25f,1});}
 inline V3 shoulder(float side) {return {wheel.x+side*.166f,.824f,.352f};}

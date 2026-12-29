@@ -15,21 +15,26 @@ inline constexpr std::array<std::string_view,40> lowerCaps{
     "a","s","d","f","g","h","j","k","l","ñ",
     "z","x","c","v","b","n","m","-",".","_"
 };
+inline std::string_view editorKey(const GarageView& m,unsigned i) {
+    if(m.page==GaragePage::server) {
+        if(i==29) return ":";
+        if(i==39) return "/";
+        return lowerCaps[i];
+    }
+    return (m.lower?lowerCaps:keyCaps)[i];
+}
 inline constexpr std::array<GarageAction,4> lastRow{
     GarageAction::shift,GarageAction::space,GarageAction::erase,GarageAction::accept
 };
 struct ResultsLayout : GarageCanvas {
-    phone::Box home,retry,inspect{};
+    phone::Box home,retry,inspect{},podium{};
     ResultsLayout(unsigned width,unsigned height,phone::Screen screen={})
         :GarageCanvas(width,height,screen) {
         float cx=x+.5f*w,cy=y+.5f*h;
-        home={cx-439,cy+207,420,82};
-        retry={cx+19,cy+207,420,82};
-        if(!screen) {
-            home.w=255;
-            inspect={cx-167,cy+207,334,82};
-            retry={cx+184,cy+207,255,82};
-        }
+        home={cx-439,cy+207,255,82};
+        inspect={cx-167,cy+207,334,82};
+        retry={cx+184,cy+207,255,82};
+        podium={cx-91,cy-295,182,40};
     }
 };
 struct InspectionLayout : GarageCanvas {
@@ -45,6 +50,10 @@ struct InspectionLayout : GarageCanvas {
 struct GarageLayout : GarageCanvas {
     using Box=phone::Box;
     struct Control {GarageHit hit; Box area;};
+    struct Roster {
+        unsigned cursor{},first{},visible{};
+        float step{};
+    } roster;
     std::array<Control,50> controls{};
     unsigned count{};
     float bar{},foot{};
@@ -57,6 +66,24 @@ struct GarageLayout : GarageCanvas {
         auto addBox=[&](GarageAction a,float dx,float dy,float dxw,float dyh,unsigned id=0) {
             controls[count++]={{a,id},{x+dx,y+dy,dxw,dyh}};
         };
+        if(menu.guide) {
+            float step=(h-221)/hubTitles.size();
+            for(unsigned i=0;i<hubTitles.size();++i) addBox(chapter,m,104+i*step,298,step-3,i);
+            addBox(back,m,h-92,208,58);
+            addBox(visit,w-m-303,h-105,303,73);
+            return;
+        }
+        if(menu.page==GaragePage::invitation) {
+            float left=w*.5f-240;
+            addBox(back,left-146,30,154,67);
+            float step=std::min(95.f,(h-294)/4);
+            for(unsigned i=0;i<12;++i) {
+                float dx=left+(i%3)*162,dy=238+(i/3)*step;
+                if(i==9 || i==11) addBox(i==9?erase:accept,dx,dy,156,step-6);
+                else addBox(character,dx,dy,156,step-6,i==10?9:i);
+            }
+            return;
+        }
         if(menu.editing()) {
             float left=w*.5f-408;
             float row=(h-244)/5;
@@ -71,16 +98,50 @@ struct GarageLayout : GarageCanvas {
             return;
         }
         if(screen) {
-            addBox(home,mid-272,4,129,77);
-            addBox(drivers,mid-143,4,138,77);
-            addBox(history,mid-5,4,138,77);
-            addBox(settings,mid+133,4,139,77);
+            constexpr GarageAction tabs[]{home,career,drivers,history,settings};
+            for(unsigned i=0;i<5;++i) addBox(tabs[i],mid-278+i*111,4,111,77);
         } else {
-            constexpr GarageAction tabs[]{home,drivers,history,awards,settings};
-            for(unsigned i=0;i<5;++i) addBox(tabs[i],mid-300+i*120,4,120,77);
+            constexpr GarageAction tabs[]{home,career,drivers,history,awards,settings};
+            for(unsigned i=0;i<6;++i) addBox(tabs[i],mid-325+i*104,4,104,77);
         }
         addBox(drivers,w-m-258,4,258,77,1);
         switch(menu.page) {
+        case GaragePage::hub: {
+            const float room=w-2*m,tab=room/hubTitles.size(),side=room*.374f;
+            for(unsigned i=0;i<hubTitles.size();++i) addBox(section,m+i*tab,94,tab,54,i);
+            if(menu.hub.tab==HubTab::workshop || menu.hub.tab==HubTab::school || menu.hub.tab==HubTab::cups) addBox(tuning,m+side-183,158,183,50);
+            float step=std::min(86.f,(h-318)/menu.hub.count());
+            for(unsigned i=0;i<menu.hub.count();++i) {
+                float top=218+step*i;
+                addBox(item,m,top,side,step-4,i);
+            }
+            if(menu.hub.tab==HubTab::online) {
+                auto& league=menu.hub.league;
+                auto& board=league.board;
+                unsigned row=menu.hub.row;
+                bool openings=row==League::available,ranked=row==League::ladder;
+                auto size=unsigned(openings?board.openings.size():ranked?board.league.size():
+                                   row<League::duel && league.loaded?board.items.size():0);
+                auto cursor=openings?(league.queue()?league.opening-1:0):ranked?league.ranked:league.index;
+                float rowHeight=screen?44.f:31.f;
+                unsigned maxRows=unsigned(std::max(0.f,(h-520)/rowHeight));
+                unsigned rows=std::min(size,maxRows);
+                unsigned first=std::min(size-rows,cursor>rows/2?cursor-rows/2:0u);
+                roster={cursor,first,rows,rowHeight};
+                for(unsigned j=0;j<rows;++j)
+                    addBox(standing,m+side+32,310+j*rowHeight,room-side-32,rowHeight,first+j);
+            }
+            if(menu.hub.showroom() && !menu.testing()) addBox(orbit,m+side+26,212,room-side-26,h-428);
+            if(menu.hub.supportsTests()) addBox(compare,w-m-177,158,177,50);
+            if(menu.testing()) addBox(changeSurface,w-m-339,158,154,50);
+            addBox(back,m,h-91,172,56);
+            if(menu.hub.adjustable()) {
+                addBox(less,w-m-460,h-104,62,69);
+                addBox(more,w-m-392,h-104,62,69);
+            }
+            addBox(apply,w-m-312,h-104,312,69);
+            break;
+        }
         case GaragePage::cars: {
             float strip=w-2*m;
             if(menu.session.timed()) addBox(ghost,m-3,h*.232f+187,296,68);
@@ -88,7 +149,9 @@ struct GarageLayout : GarageCanvas {
             addBox(previousCar,m-6,h*.688f-38,76,76);
             addBox(nextCar,m+222,h*.688f-38,76,76);
             addBox(orbit,w*.31f,84,w*.69f,h-232);
+            addBox(handbook,w-m-193,100,193,55);
             if(menu.canResume) addBox(resume,w-m-236,h-237,236,74);
+            else if(menu.itinerary()) addBox(nextMeeting,w-m-strip*.285f,h-230,strip*.285f,79);
             addBox(track,m,h-141,strip*.308f,106);
             addBox(light,m+strip*.308f,h-141,strip*.168f,106);
             addBox(mode,m+strip*.476f,h-141,strip*.22f,106);
@@ -102,12 +165,25 @@ struct GarageLayout : GarageCanvas {
                 addBox(next,w-m-332,h-107,67,68);
             }
             break;
+        case GaragePage::peripherals: {
+            float rows=(h-305)/SteeringWheel::rowCount;
+            float span=(w-2*m)*.47f;
+            for(unsigned i=0;i<SteeringWheel::rowCount;++i) {
+                bool pair=i==SteeringWheel::lock || i==SteeringWheel::deadZone ||
+                          i==SteeringWheel::brakeCurve || i==SteeringWheel::returnForce;
+                if(pair) addBox(axisDown,m,167+i*rows,span-131,rows-4,i);
+                addBox(axisUp,m+(pair?span-131:0),167+i*rows,pair?131:span,rows-4,i);
+            }
+            addBox(done,w-m-258,h-116,258,81);
+            break;
+        }
         case GaragePage::settings: {
+            if(menu.rig) addBox(peripherals,w-m-495,h-122,220,86);
             float room=w-2*m,split=room*.424f,span=h-323;
             for(unsigned i=0;i<3;++i)
                 addBox(weather,m,176+i*span/3,split,span/3-7,i);
-            for(unsigned i=0;i<4;++i)
-                addBox(aid,m+split+24,176+i*span/4,room-split-24,span/4-7,i);
+            for(unsigned i=0;i<5;++i)
+                addBox(aid,m+split+24,176+i*span/5,room-split-24,span/5-6,i);
             addBox(done,w-m-258,h-122,258,86);
             break;
         }

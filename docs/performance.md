@@ -1,5 +1,80 @@
 # Performance on Apple silicon
 
+## 0.7.0 · Mac build 9
+
+A fixed 240 Hz simulation is independent of display refresh. On a 100 Hz screen, selecting a fixed 60 Hz cadence can produce 50 Hz. The Mac asks for a whole-number subdivision at or above 60 Hz, capped by the screen. At 90 Hz or above the automatic preset requests two presentation intervals of latency. At lower rates it starts with one and can ask for two when a series of real GPU completions approaches the presentation deadline. The second interval allows rendering to overlap presentation. It also increases the time between a new input and its visible result. The requested value is not an end-to-end latency measurement.
+
+### Measure the slow frames
+
+Use an Apple silicon Mac, an unobstructed window and distinct output directories. The commands below use `compat`. For a Metal 4 build pass `--app build/release/Autodromo.app/Contents/MacOS/Autodromo`. Each scene has 120 warmup frames and 900 measured frames by default. A failed budget check returns 1 and preserves the CSV, text log and JSON breakdown.
+
+```sh
+python3 tools/fps.py --out build/visible --display --svg
+python3 tools/fps.py --out build/paced-native --paced
+python3 tools/fps.py --out build/paced-auto --paced --adaptive
+python3 tools/fps.py --out build/endurance-auto --paced --adaptive --frames 4500
+python3 tools/fps.py --out build/endurance-native --paced --frames 4500
+python3 tools/medir.py build/endurance-auto/front.csv --warmup 120 --match build/endurance-native/front.csv
+python3 tools/medir.py build/endurance-auto/front.csv --warmup 120 --svg build/front.svg
+```
+
+The [Mac launcher](../tools/Medir-FPS.command) runs the first command against an installed app. With Python 3.9 or newer, double-click it next to `Autodromo.app` or use `tools/Medir-FPS.command /Applications/Autodromo.app` in the source tree. Each run creates a new `FPS-` directory under `build` in the source tree or next to the launcher in a standalone copy. The text summary and SVG files use only intervals between confirmed images inside the measured range. Inspect local file paths in `report.json` before sharing it.
+
+- **Display** uses confirmed drawable presentation times for FPS, interval percentiles and the slowest span of 60 intervals. A dropped drawable fails the run. Keep the display awake and the window in the foreground.
+- **Paced** schedules one offscreen frame every 16.67 ms. The deadline is measured from the intended release time to Metal GPU completion. The budget includes the wake delay, simulation, encoding and queue wait. CPU and GPU work can overlap. A long frame is counted even if a deeper display queue could hide it. No display FPS is inferred from this mode.
+- **Serial** waits for GPU completion before the next submission. Use it to identify work in the renderer. Hardware clock rates and dispatch delays can differ from the paced test.
+- **In game** press **T**. Orange marks identify intervals over budget. The count and peak are for the same rolling window as p95 and p99. The internal size is shown separately from the presentation size. Use **0** to return to adaptive scale and **3** to lock native resolution.
+
+The SVG's first plot uses confirmed presentation intervals for a window and scheduled release to GPU completion for a paced offscreen run. Hover over an orange dot on a paced trace to see the original frame number and its completion time. The second plot separates GPU and CPU encoding costs. The text report shows the worst submission and longest consecutive streak over budget. In the CSV, `wake_ms` measures host wake delay, `queued_ms` compares GPU start with command submission and `ready_ms` measures GPU completion from the scheduled release. The CPU commit call may overlap work on the GPU. Do not add these timings together.
+
+Under load an adaptive wet race uses an 896 × 144 angular cloud grid if scale is at most 82% and the internal target is no larger than 1600 × 900. The 1344 × 208 grid returns on a dry surface and in fixed, TV or full-grid views. Both integrate the same number of steps along each ray. The resolution of the solar disc, shadow fields and three mirrors remains independent. The [weather test](../tests/conditions_gpu_tests.cpp) switches the grid at a fixed time and checks restored reflections in all three frame slots.
+
+The six scenes cover the night grid in a Bahía storm, dry sunset at Mount Panorama, the Spa cockpit in a night storm, a moving front and its clearing phase at Spa, and a pit visit at Bahía. The controller keeps measurement windows for each render size separate. It samples groups of 24 completed frames, considers submission time as well as GPU work during a desktop race and waits for a sustained recovery before raising detail. A traffic or mirror spike can cost almost as much at half resolution as it costs at 82% scale.
+
+### Measure a complete race
+
+The following run includes qualifying, the start, five laps, the stop and the official result. It takes about 7 minutes and 18 seconds on the 60 Hz clock. The first analysis uses all submissions after warmup. The second requires a complete race, excludes qualifying and countdown from the rendering sample and prints resources by lap. It shows peak water film, maximum wear across all tyres on that lap, compounds used and the fuel or battery level at the last sampled point of each lap. The speed and energy figures describe this scripted drive.
+
+```sh
+build/compat/Autodromo.app/Contents/MacOS/Autodromo \
+    --benchmark 26130 --warmup 120 --paced --adaptive --size 1920x1080 \
+    --mute --no-hints --race --track bahia --camera cabin --guide --abs \
+    --light cycle --weather dry --dynamic --weekend --laps 5 --difficulty 2 \
+    --car cala --csv build/cala.csv
+python3 tools/medir.py build/cala.csv --warmup 120
+python3 tools/medir.py build/cala.csv --warmup 120 --race --svg build/five-laps.svg
+```
+
+### Mac mini M4 · paced test
+
+This sample used macOS 15.8.3, the arm64 compatibility build, Metal 3 and adaptive rendering at 1920 × 1080. Each run discarded 120 warmup frames, then checked 4,500 deadlines. Of 27,000 frames, 537 finished after 16.67 ms. The run failed the strict 60 Hz readiness check. The display was locked during these tests. The numbers cover offscreen GPU completion only.
+
+| Scene | Most frequent internal size | Mean GPU ms | p95 ready ms | p99 ready ms | Worst ms | Late | Longest streak |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bahia` | 1286×724 | 9.89 | 15.57 | 17.14 | 25.55 | 106 | 2 |
+| `panorama` | 1920×1080 | 7.56 | 13.38 | 15.78 | 21.31 | 7 | 1 |
+| `spa` | 1286×724 | 9.80 | 15.38 | 16.88 | 20.41 | 60 | 1 |
+| `front` | 960×540 | 10.12 | 16.24 | 17.79 | 19.79 | 171 | 3 |
+| `boxes` | 1920×1080 | 6.96 | 12.63 | 14.08 | 17.01 | 1 | 1 |
+| `clearing` | 960×540 | 10.05 | 15.95 | 18.18 | 20.33 | 192 | 2 |
+
+An earlier development build in a 100 Hz window at 1920 × 1080 used the same mixed Spa grid and weather as `front`. With one, two and one requested latency intervals in that order, 893, 900 and 894 of 900 submissions were confirmed. The respective average presentation rates were 98.12, 99.99 and 97.80 FPS. There were 15, zero and 20 intervals over 16.67 ms. These short tests informed the latency preference. They predate the final scene and cannot establish a minimum for the shipped build.
+
+### Native comparison on the same Mac
+
+With both render and output size fixed at 1920 × 1080, 1,730 of 27,000 frames missed the same deadline. These are separate runs. A change in GPU work does not predict every queue delay or operating system interruption.
+
+| Scene | Mean GPU ms | p95 ready ms | p99 ready ms | Worst ms | Late | Longest streak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bahia` | 12.64 | 17.59 | 20.03 | 21.82 | 433 | 3 |
+| `panorama` | 8.12 | 14.15 | 15.47 | 39.04 | 11 | 3 |
+| `spa` | 11.87 | 16.91 | 19.71 | 78.67 | 296 | 17 |
+| `front` | 12.34 | 18.42 | 20.16 | 23.27 | 577 | 3 |
+| `boxes` | 8.26 | 15.47 | 16.37 | 17.58 | 22 | 1 |
+| `clearing` | 12.51 | 17.20 | 20.42 | 27.82 | 391 | 3 |
+
+The shorter tests on this build finished 5,400 of 5,400 native frames and 5,398 of 5,400 adaptive frames within the deadline. In the five-lap adaptive run, the Cala R4 started and finished sixth with one service on lap three. It finished in 363.414 seconds. Including qualifying and the countdown, 189 of 26,130 post-warmup images took more than 16.67 ms. The worst took 54.39 ms. A short drive and the average cadence both hide some of the delays seen over a full race.
+
 ## 0.6.0 · Mac build 8
 
 These tests used a 16-inch M1 Pro MacBook Pro with 16 GB of unified memory, macOS 26.6.2, Xcode 27.3 and a native arm64 Release build. Run the same scene with the display awake, the app in the foreground and no other GPU tests in progress.

@@ -1,4 +1,6 @@
 #include "Records.hpp"
+#include "Storage.hpp"
+#include "RunInputs.hpp"
 #include <sqlite3.h>
 #include <bit>
 #include <cstdlib>
@@ -6,6 +8,7 @@
 #include <stdexcept>
 
 namespace autodromo {
+using namespace storage;
 std::uint64_t newFinishId() {
     std::uint64_t id{};
     do {arc4random_buf(&id,sizeof(id));} while(!id);
@@ -17,83 +20,6 @@ bool validKey(RecordKey k) {
     return k.driver>0 && unsigned(k.car)<cars.size() && unsigned(k.circuit)<circuits.size() &&
            unsigned(k.weather)<=unsigned(Weather::storm);
 }
-[[noreturn]] void failed(sqlite3* db) {
-    if(sqlite3_extended_errcode(db)==SQLITE_CONSTRAINT_UNIQUE)
-        throw std::invalid_argument("Ese nombre ya está en uso");
-    throw std::runtime_error(sqlite3_errmsg(db));
-}
-void run(sqlite3* db,const char* sql) {
-    if(sqlite3_exec(db,sql,nullptr,nullptr,nullptr)!=SQLITE_OK) failed(db);
-}
-class Transaction {
-    sqlite3* db;
-public:
-    explicit Transaction(sqlite3* d):db(d) {run(db,"BEGIN IMMEDIATE");}
-    ~Transaction(){if(db)sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);}
-    void commit(){run(db,"COMMIT");db=nullptr;}
-};
-class Query {
-    sqlite3* db;
-    sqlite3_stmt* stmt{};
-    void check(int result) const {if(result!=SQLITE_OK) failed(db);}
-public:
-    Query(sqlite3* d,const char* sql):db(d) {
-        check(sqlite3_prepare_v2(db,sql,-1,&stmt,nullptr));
-    }
-    ~Query(){sqlite3_finalize(stmt);}
-    Query(const Query&)=delete;
-    Query& operator=(const Query&)=delete;
-    void integer(int n,std::int64_t v){check(sqlite3_bind_int64(stmt,n,v));}
-    void real(int n,double v){check(sqlite3_bind_double(stmt,n,v));}
-    void text(int n,std::string_view s){check(sqlite3_bind_text(stmt,n,s.data(),int(s.size()),SQLITE_TRANSIENT));}
-    void blob(int n,std::span<const std::byte> b){
-        check(sqlite3_bind_blob64(stmt,n,b.data(),b.size(),SQLITE_STATIC));
-    }
-    void bind(RecordKey k,bool preferences=false) {
-        integer(1,k.driver);
-        integer(2,unsigned(k.car));
-        integer(3,unsigned(k.circuit));
-        integer(4,unsigned(k.weather));
-        integer(5,preferences?k.aids.mask():unsigned(k.aids.active()));
-    }
-    bool next(){
-        auto result=sqlite3_step(stmt);
-        if(result==SQLITE_ROW) return true;
-        if(result!=SQLITE_DONE) failed(db);
-        return false;
-    }
-    void reset(){check(sqlite3_reset(stmt));}
-    std::int64_t number(int col) const {return sqlite3_column_int64(stmt,col);}
-    double seconds(int col) const {return sqlite3_column_double(stmt,col);}
-    std::string string(int col) const {
-        auto* p=sqlite3_column_text(stmt,col);
-        return p?std::string(reinterpret_cast<const char*>(p),sqlite3_column_bytes(stmt,col)):std::string{};
-    }
-    std::span<const std::byte> bytes(int col) const {
-        auto* p=static_cast<const std::byte*>(sqlite3_column_blob(stmt,col));
-        return {p,p?std::size_t(sqlite3_column_bytes(stmt,col)):0};
-    }
-    Career career(int col=0) const {
-        return {number(col),number(col+1),unsigned(number(col+2)),unsigned(number(col+3)),
-                unsigned(number(col+4)),unsigned(number(col+5))};
-    }
-    DriverProfile profile() const {
-        auto name=string(1);
-        if(number(0)<=0 || !RecordBook::validName(name) || number(2)<0 ||
-           number(2)>=int(cars.size()) || number(3)<0 || number(3)>=int(circuits.size()) ||
-           number(4)<0 || number(4)>int(Weather::storm) || number(5)<0 || number(5)>15)
-            throw std::runtime_error("Perfil local no válido");
-        return {number(0),std::move(name),Car(number(2)),Circuit(number(3)),
-                Weather(number(4)),DrivingAids::unpack(unsigned(number(5))),career(6)};
-    }
-    LapTimes times() const {
-        LapTimes result{seconds(0),{seconds(1),seconds(2),seconds(3)}};
-        auto data=bytes(4);
-        if(data.size()!=sizeof(result.corners)) throw std::runtime_error("Parciales no válidos");
-        std::memcpy(&result.corners,data.data(),data.size());
-        return result;
-    }
-};
 // UI glyphs are precomposed Latin-1. The folded key makes name matching
 // independent of locale and keeps file names independent of display names.
 std::string folded(std::string_view value) {
@@ -168,10 +94,10 @@ RecordBook::RecordBook(const std::filesystem::path& folder,LockWait wait) {
             Query q(db_,"PRAGMA user_version");
             if(!q.next()) failed(db_);
             auto version=q.number(0);
-            if(version<0 || version>5) throw std::runtime_error("Versión de tiempos incompatible");
+            if(version<0 || version>11) throw std::runtime_error("Versión de tiempos incompatible");
             return version;
         };
-        if(schema()==5) return;
+        if(schema()==11) return;
 
         // Copy each recording once, retaining its ID, payload and checksum.
         // Early schemas stored only dry manual laps and format 3 recordings.
@@ -299,6 +225,53 @@ RecordBook::RecordBook(const std::filesystem::path& folder,LockWait wait) {
             Query foreignKeys(db_,"PRAGMA foreign_key_check");
             if(foreignKeys.next()) throw std::runtime_error("Referencias de tiempos incompatibles");
         }
+        if(version<6) migrateWorkshop();
+        if(version<7) {
+            // A restored timings archive can predate the garage tables.
+            // Only extend builds if the restored schema needs the column.
+            bool hasCompound=false;
+            {
+                Query fields(db_,"PRAGMA table_info(builds)");
+                while(fields.next()) hasCompound|=fields.string(1)=="compound";
+            }
+            if(!hasCompound)
+                run(db_,"ALTER TABLE builds ADD COLUMN compound INTEGER NOT NULL DEFAULT 0 CHECK(compound BETWEEN 0 AND 3)");
+            run(db_,"PRAGMA user_version=7");
+        }
+        auto addBuildField=[&](const char* field) {
+            // A restored timing archive can already have newer build fields.
+            {
+                Query fields(db_,"PRAGMA table_info(builds)");
+                while(fields.next()) if(fields.string(1)==field) return;
+            }
+            auto sql=std::string("ALTER TABLE builds ADD COLUMN ")+field+" INTEGER NOT NULL DEFAULT 0";
+            run(db_,sql.c_str());
+        };
+        if(version<8) {
+            for(auto field:{"finish","accent","rims","calipers","badge"}) addBuildField(field);
+            run(db_,"PRAGMA user_version=8");
+        }
+        if(version<9) run(db_,R"SQL(
+            CREATE TABLE IF NOT EXISTS submissions(
+                lap INTEGER PRIMARY KEY REFERENCES laps(id) ON DELETE CASCADE,
+                generation INTEGER NOT NULL, week INTEGER NOT NULL, controls BLOB NOT NULL
+            );
+            PRAGMA user_version=9;
+        )SQL");
+        if(version<10) {
+            for(auto field:{"brake_bias","rear_pressure","compression","rebound","bars","coast","aero_balance","gearing"})
+                addBuildField(field);
+            run(db_,"PRAGMA user_version=10");
+        }
+        // Expand the column constraint in the same transaction as the
+        // other updates. The first four codes retain their old meaning.
+        if(version<11) run(db_,R"SQL(
+            ALTER TABLE builds RENAME COLUMN compound TO prior_compound;
+            ALTER TABLE builds ADD COLUMN compound INTEGER NOT NULL DEFAULT 0 CHECK(compound BETWEEN 0 AND 4);
+            UPDATE builds SET compound=prior_compound;
+            ALTER TABLE builds DROP COLUMN prior_compound;
+            PRAGMA user_version=11;
+        )SQL");
         init.commit();
         run(db_,"PRAGMA foreign_keys=ON");
     } catch(...) {
@@ -432,6 +405,18 @@ History RecordBook::history(RecordKey key,unsigned offset,unsigned limit) const 
     out.best=overview.seconds(0);
     out.fastestSectors={overview.seconds(1),overview.seconds(2),overview.seconds(3)};
     out.total=unsigned(overview.number(4));
+    if(out.total) {
+        Query runs(db_,"SELECT min(elapsed),min(CASE WHEN week=?7 THEN elapsed END) "
+                       "FROM submissions s JOIN laps l ON l.id=s.lap WHERE driver=?1 AND car=?2 AND circuit=?3 "
+                       "AND weather=?4 AND assisted=?5 AND generation=?6");
+        runs.bind(key);
+        runs.integer(6,RunInputs::generation);
+        runs.integer(7,competitionWeek());
+        if(runs.next()) {
+            out.publishable=runs.seconds(0);
+            out.thisWeek=runs.seconds(1);
+        }
+    }
     if(offset>=out.total || !limit) return out;
     Query q(db_,"SELECT elapsed,s1,s2,s3,corners,finished,a.event FROM laps l LEFT JOIN awards a ON l.id=a.lap AND l.driver=a.driver "
                 "WHERE l.driver=? AND car=? AND circuit=? AND weather=? AND assisted=? ORDER BY l.id DESC LIMIT ? OFFSET ?");
@@ -444,6 +429,56 @@ History RecordBook::history(RecordKey key,unsigned offset,unsigned limit) const 
         out.laps.push_back({lap,q.number(5),std::bit_cast<std::uint64_t>(q.number(6))});
     }
     return out;
+}
+std::vector<std::byte> RecordBook::submission(RecordKey key,bool weekly) const {
+    Query q(db_,"SELECT controls FROM submissions s JOIN laps l ON l.id=s.lap "
+                "WHERE driver=? AND car=? AND circuit=? AND weather=? AND assisted=? AND generation=? "
+                "AND (?=0 OR week=?) ORDER BY elapsed ASC,id DESC LIMIT 1");
+    q.bind(key);
+    q.integer(6,RunInputs::generation);
+    q.integer(7,weekly);
+    q.integer(8,competitionWeek());
+    if(!q.next()) return {};
+    auto data=q.bytes(0);
+    if(data.size()>RunInputs::maxSize) return {};
+    return {data.begin(),data.end()};
+}
+
+namespace {
+// Only keep the fastest publishable session per class plus this week's
+// fastest if different. Do not evict a legacy personal best or its ghost.
+// The lap, controls and reward commit as one transaction.
+void rememberInputs(sqlite3* db,RecordKey key,const LapResult& added,std::int64_t id) {
+    auto week=competitionWeek();
+    auto recorded=competitionWeek(added.date);
+    double fastest=added.times.lap,weekly=week==recorded?fastest:0.;
+    std::int64_t overall=id,current=weekly?id:0;
+    std::vector<std::int64_t> old;
+    Query rows(db,"SELECT l.id,elapsed,week,generation FROM submissions s JOIN laps l ON l.id=s.lap "
+                  "WHERE driver=? AND car=? AND circuit=? AND weather=? AND assisted=? ORDER BY l.id DESC");
+    rows.bind(key);
+    while(rows.next()) {
+        auto lap=rows.number(0);
+        old.push_back(lap);
+        if(rows.number(3)!=RunInputs::generation) continue;
+        double t=rows.seconds(1);
+        if(t<fastest) {fastest=t;overall=lap;}
+        if(rows.number(2)==week && (!weekly || t<weekly)) {weekly=t;current=lap;}
+    }
+    for(auto lap:old) if(lap!=overall && lap!=current) {
+        Query remove(db,"DELETE FROM submissions WHERE lap=?");
+        remove.integer(1,lap);
+        remove.next();
+    }
+    if(id!=overall && id!=current) return;
+    auto data=added.inputs->bytes();
+    Query publish(db,"INSERT INTO submissions(lap,generation,week,controls) VALUES(?,?,?,?)");
+    publish.integer(1,id);
+    publish.integer(2,RunInputs::generation);
+    publish.integer(3,recorded);
+    publish.blob(4,data);
+    publish.next();
+}
 }
 bool RecordBook::imported(Circuit circuit) const {
     Query q(db_,"SELECT 1 FROM laps WHERE legacy=1 AND circuit=?");
@@ -494,7 +529,9 @@ LapReceipt RecordBook::saveWithReceipt(RecordKey key,std::span<const LapResult> 
         auto id=sqlite3_last_insert_rowid(db_);
         if(times.lap==fastest.seconds && !candidate) candidate=id;
         if(event) {
+            if(finish.inputs && !legacy) rememberInputs(db_,key,finish,id);
             auto amount=lapReward();
+            if(finish.campaign.againstClock()) amount.credits+=clockBonus(key,finish);
             pay.integer(1,event);
             pay.integer(2,key.driver);
             pay.integer(3,id);
@@ -502,6 +539,7 @@ LapReceipt RecordBook::saveWithReceipt(RecordKey key,std::span<const LapResult> 
             pay.integer(5,amount.reputation);
             pay.next();
             pay.reset();
+            receipt.latest=amount;
             receipt.reward.credits+=amount.credits;
             receipt.reward.reputation+=amount.reputation;
             *receipt.reputationAfter+=amount.reputation;
@@ -539,6 +577,8 @@ AwardReceipt RecordBook::awardRaceWithReceipt(RecordKey key,const RaceFinish& fi
     // Publish the whole result or nothing. A duplicate cannot alter the
     // balance or replace the conditions of the original classification.
     Transaction tx(db_);
+    auto sport=finish.sporting?raceBonus(key,finish):SportingReceipt{};
+    reward.credits+=sport.bonus();
     Query q(db_,"INSERT INTO awards(event,driver,position,credits,reputation) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(event) DO NOTHING");
     q.integer(1,std::bit_cast<std::int64_t>(finish.id));
@@ -565,7 +605,7 @@ AwardReceipt RecordBook::awardRaceWithReceipt(RecordKey key,const RaceFinish& fi
     auto balance=result.number(0);
     result.reset();
     tx.commit();
-    return {reward,balance};
+    return {reward,balance,sport};
 }
 bool RecordBook::read(RecordKey key,const std::function<bool(const LapTimes&,TapeView)>& accept) const {
     Query q(db_,"SELECT elapsed,s1,s2,s3,corners,g.geometry,g.checksum,g.tape,g.format FROM ghosts g "

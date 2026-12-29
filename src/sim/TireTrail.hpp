@@ -15,6 +15,15 @@ public:
         V4 stamp;   // age seconds, deterministic seed, wheel width, speed
     };
     static_assert(sizeof(Segment)==48);
+    struct Mark {std::array<V4,4> contact{};bool active{};};
+    Mark latest() const {return size_?marks_[(head_+frames-1)%frames]:Mark{};}
+    void restore(const Mark& frame) {
+        if(size_==frames) active_-=marks_[head_].active;
+        marks_[head_]=frame;
+        active_+=frame.active;
+        size_=std::min(size_+1,frames);
+        head_=(head_+1)%frames;
+    }
     static float signal(const Pose& p,const Wheel& w) {
         float speed=p.groundSpeed();
         float motion=saturate((speed-2.4f)/11.f);
@@ -29,6 +38,9 @@ public:
     bool active() const {return active_!=0;}
     void clear() {head_=size_=active_=0;}
     void push(const Pose& p,const Track& track,int hint,Weather weather=Weather::dry) {
+        push(p,track,hint,wetness(weather));
+    }
+    void push(const Pose& p,const Track& track,int hint,float film) {
         auto& mark=marks_[head_];
         if(size_==frames) active_-=mark.active;
         bool any=false;
@@ -36,11 +48,10 @@ public:
             auto& point=mark.contact[i];
             point=V4{};
             float value=signal(p,p.wheels[i]);
-            if(weather!=Weather::dry && i>=2) {
+            if(film>0 && i>=2) {
                 // A wet rear tyre continuously displaces water even when
                 // rolling without slip. The plume uses the same world path
                 // and per-wheel load as dust, never a screen-space anchor.
-                float film=wetness(weather);
                 float mist=film*saturate((p.groundSpeed()-4.f)/28.f)*saturate(p.wheels[i].load/2800.f);
                 value=std::max(mist,std::abs(value));
             }
@@ -48,9 +59,10 @@ public:
             auto d=Vehicle::wheelOffset(i);
             auto forward=direction(p.heading);
             auto xy=p.position+forward*d.y+rightOf(forward)*d.x;
-            if(weather!=Weather::dry && i>=2) {
-                float water=ponding(xy,wetness(weather));
-                value=std::min(1.f,value*(.73f+.49f*water));
+            if(film>0 && i>=2) {
+                float cleared=p.wheels[i].swept;
+                float water=ponding(xy,film)*roadFilm::standing(cleared);
+                value=std::min(1.f,value*(.73f+.49f*water)*roadFilm::ejected(cleared));
             }
             auto hit=track.project(xy,hint);
             float height=hit.height()+Track::elevation(hit.offset,hit.road.width);
@@ -112,7 +124,6 @@ public:
         return count;
     }
 private:
-    struct Mark {std::array<V4,4> contact{};bool active{};};
     std::array<Mark,frames> marks_{};
     int head_{},size_{},active_{};
     float remainder_{};

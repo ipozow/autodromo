@@ -498,7 +498,8 @@ void lockDirtyWheel(Vehicle lock,int j) {
 }
 
 float retainedMaterial(const Track& track,Car model,int side,Weather weather) {
-    const float start=track.spa()?1325.f:-54.f;
+    // Both shoulders are loose just beyond the pit apron.
+    const float start=track.spa()?1325.f:105.f;
     const Surface loose=track.spa()?Surface::grass:Surface::gravel;
     // Put just two wheels beyond the paved shoulder, then roll five metres.
     Vehicle car(track,model);
@@ -998,6 +999,9 @@ void brakeHeat(const std::filesystem::path& assets) {
     auto stopFrom220=[&] {
         auto before=car.state().wheels[0];
         car.recover(4030);
+        // Equalise fuel mass without cooling rotors or replacing tread.
+        CHECK(car.refuel());
+        CHECK(car.state().wheels[0].wear==before.wear);
         CHECK(car.state().wheels[0].brakeC==before.brakeC);
         auto steer=[&]{return car.benchmarkInput().steer;};
         for(unsigned i=0;i<18*hz && car.state().kmh()<220;++i) car.step({1,0,steer()});

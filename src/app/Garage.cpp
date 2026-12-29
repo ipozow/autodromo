@@ -21,7 +21,10 @@ CircuitOutline outline(const Track& track) {
     }
     out.relief=high-low;
     for(auto& h:out.elevation) h=(h-low)/std::max(1.f,out.relief);
-    for(auto turn:track.turns()) out.names.at(out.turns++)=turn.name;
+    for(auto turn:track.turns()) {
+        out.apex.at(out.turns)=turn.apex/out.length;
+        out.names.at(out.turns++)=turn.name;
+    }
     return out;
 }
 void eraseLast(std::string& text) {
@@ -58,10 +61,16 @@ void Garage::prepare(Options& options) {
     }
 }
 Garage::Garage(const Options& settings,const Track& track,bool resume)
-  :folder_(settings.records),driving_(settings.driver),resume_(resume) {
+  :folder_(settings.records),assets_(settings.resources),driving_(settings.driver),resume_(resume) {
     auto& m=menu_;
     m.canResume=resume;
     m.session=settings.session;
+    m.rig=settings.rig;
+    m.teamRadio=settings.view.teamRadio;
+    m.session.sponsor=0;
+    serverExplicit_=settings.serverExplicit;
+    m.hub.league.origin=serverExplicit_?settings.server:online::preferredServer(folder_,driving_);
+    m.session.event={};
     m.light=settings.light;
     m.liveCar=settings.view.car;
     m.ghost=settings.ghost;
@@ -76,7 +85,33 @@ Garage::Garage(const Options& settings,const Track& track,bool resume)
         if(driving_) db_=std::make_unique<RecordBook>(folder_,wait);
         m.storage=bool(db_);
         refresh();
+        if(db_) {
+            if(m.session.setup==Setup{}) m.session.setup=m.hub.stable.car(m.driver.car).setup;
+            m.session.paint=m.hub.stable.car(m.driver.car).paint;
+        }
         credited_=m.storage && race.reward.credits;
+        // Leaving an event brings the player back to its calendar.
+        // The next licence is highlighted only after its prerequisite
+        // is durable. Changing tabs never silently activates an event.
+        const auto event=settings.session.event;
+        if(m.storage && event.kind!=EventKind::free) {
+            m.page=GaragePage::hub;
+            if(event.series()) {
+                m.hub.tab=HubTab::cups;
+                m.hub.row=unsigned(event.kind==EventKind::world);
+            } else if(event.kind==EventKind::exercise && event.round<exercises.size()) {
+                m.hub.tab=HubTab::school;
+                m.hub.advanced=true;
+                m.hub.tier=event.round/3;
+                m.hub.row=event.round%3;
+            } else if(event.kind==EventKind::school) {
+                m.hub.tab=HubTab::school;
+                m.hub.row=std::min({2u,event.round+1,m.hub.stable.license});
+            } else {
+                m.hub.tab=HubTab::challenges;
+                m.hub.row=event.kind==EventKind::weekly?0:std::min(event.round+1,4u);
+            }
+        }
     } catch(const std::exception& e) {
         error(e);
         m.storage=false;
@@ -102,7 +137,11 @@ void Garage::receipt(const RaceView& result) {
 
         for(auto& card:m.profiles)
             if(card.driver.id==driving_) card.driver.career=total;
-        if(owner) m.driver.career=total;
+        if(owner) {
+            m.driver.career=total;
+            m.hub.stable=reader->stable(driving_);
+            m.session.sponsor=m.hub.stable.team;
+        }
         if(prizes) m.awards=std::move(awards);
         if(restore) {
             db_=std::move(reader);
@@ -131,6 +170,12 @@ void Garage::apply(Options& settings) const {
     settings.driverName=menu_.driver.name;
     settings.light=menu_.light;
     settings.session=menu_.session;
+    settings.view.teamRadio=menu_.teamRadio;
+    settings.duel=duel_;
+    settings.access=duel_ && menu_.hub.row==League::duel?menu_.hub.league.access:online::Access{};
+    settings.server=menu_.hub.league.origin;
+    settings.serverExplicit=serverExplicit_;
+    settings.opponent=launchGuest_?guest_:nullptr;
     settings.ghost=menu_.ghost;
     settings.startInGarage=false;
 }
@@ -144,17 +189,21 @@ bool Garage::hover(GarageHit hit) {
     return true;
 }
 void Garage::rotate(float fraction) {
-    if(menu_.page!=GaragePage::cars || !std::isfinite(fraction)) return;
+    if(menu_.guide || (menu_.page!=GaragePage::cars && !(menu_.page==GaragePage::hub && menu_.hub.showroom())) ||
+       !std::isfinite(fraction)) return;
     menu_.orbit=std::remainder(menu_.orbit+fraction*2*pi,2*pi);
     menu_.transition=0;
 }
 void Garage::animate() {
-    if(!moving()) return;
+    pollLeague();
+    pollTest();
+    if(!menu_.transition) return;
     float t=std::max(0.f,1.f-float(milliseconds(began_))*.0032f);
     menu_.transition=direction_*t*t*t;
 }
 void Garage::refresh(unsigned first) {
     auto& m=menu_;
+    resetLeague();
     m.firstLap=m.page==GaragePage::awards?0:first;
     m.firstAward=m.page==GaragePage::awards?first:0;
     m.lapCursor=0;
@@ -162,6 +211,8 @@ void Garage::refresh(unsigned first) {
     m.awards={};
     if(db_) {
         m.driver.career=db_->career(m.driver.id);
+        m.hub.stable=db_->stable(m.driver.id);
+        m.session.sponsor=m.hub.stable.team;
         if(m.page==GaragePage::awards) m.awards=db_->awardPage(m.driver.id,m.firstAward,m.awardRows);
         m.history=db_->history(m.key(),m.firstLap,m.lapRows);
     }
@@ -179,18 +230,24 @@ void Garage::drivers() {
 }
 void Garage::select(DriverProfile selected) {
     auto& m=menu_;
-    if(selected.id==m.driver.id) {
+    bool different=selected.id!=m.driver.id;
+    if(!different) {
         // Keep any uncommitted car/track choice when renaming or going back.
         m.driver.name=selected.name;
     } else {
         m.session.weather=selected.weather;
         m.session.aids=selected.aids;
         m.driver=std::move(selected);
+        if(!serverExplicit_) m.hub.league.origin=online::preferredServer(folder_,m.driver.id);
         m.orbit=0;
     }
     m.canResume=resume_ && driving_==m.driver.id;
     m.page=returnPage_;
     refresh();
+    if(different) {
+        m.session.setup=m.hub.stable.car(m.driver.car).setup;
+        m.session.paint=m.hub.stable.car(m.driver.car).paint;
+    }
 }
 void Garage::edit(bool rename) {
     auto& m=menu_;
@@ -205,6 +262,34 @@ void Garage::text(std::string_view value) {
     auto& m=menu_;
     if(!m.editing() || value.empty()) return;
     auto candidate=m.replaceName?std::string{}:m.input;
+    if(m.page==GaragePage::invitation) {
+        // Codes can be pasted as either 12345678 or 1234 5678.
+        if(value.size()>24 || value.find_first_not_of("0123456789 -")!=value.npos) {
+            m.message="Introduce los ocho números de la sala";
+            return;
+        }
+        for(char c:value) if(c>='0' && c<='9') candidate+=c;
+        if(candidate.size()>8) {
+            m.message="El código de sala tiene ocho números";
+            return;
+        }
+        m.replaceName=false;
+        m.input=std::move(candidate);
+        m.message.clear();
+        return;
+    }
+    if(m.page==GaragePage::server) {
+        if(value.size()>online::maxOrigin-candidate.size() ||
+           value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:/-[]")!=value.npos) {
+            m.message="Introduce solo el dominio y el puerto, sin espacios ni rutas";
+            return;
+        }
+        m.input=std::move(candidate);
+        m.input+=value;
+        m.replaceName=false;
+        m.message.clear();
+        return;
+    }
     if(value.size()>2*RecordBook::nameLimit) {
         m.message="Máximo 16 caracteres";
         return;
@@ -224,7 +309,7 @@ void Garage::text(std::string_view value) {
     m.input=std::move(candidate);
 }
 void Garage::character(unsigned index) {
-    if(index<keyCaps.size()) text((menu_.lower?lowerCaps:keyCaps)[index]);
+    if(index<keyCaps.size()) text(editorKey(menu_,index));
 }
 void Garage::moveCursor(int step) {
     auto& m=menu_;
@@ -240,11 +325,111 @@ void Garage::moveCursor(int step) {
 Garage::Result Garage::choose(GarageHit hit) {
     using enum GarageAction;
     auto& m=menu_;
-    m.message.clear();
     m.hover={};
+    if(m.guide) {
+        if(hit.action==chapter && hit.index<hubTitles.size()) m.guide=HubTab(hit.index);
+        if(hit.action==back || hit.action==handbook) m.guide.reset();
+        if(hit.action==visit) {
+            unsigned tab=unsigned(*m.guide);
+            m.guide.reset();
+            if(m.page!=GaragePage::hub) choose({career});
+            m.hub.testing=false;
+            choose({section,tab});
+            return Result::stay;
+        }
+        // Ignore delayed presses from controls beneath the modal.
+        return Result::stay;
+    }
+    if(hit.action==handbook) {
+        if(m.page==GaragePage::cars || m.page==GaragePage::settings) m.guide=HubTab::school;
+        if(m.page==GaragePage::hub && !m.hub.league.busy) m.guide=m.hub.tab;
+        return Result::stay;
+    }
+    m.message.clear();
     try {
+        if(m.rig && m.page==GaragePage::peripherals &&
+           hit.action!=axisDown && hit.action!=axisUp) {
+            m.rig->cancel();
+            if(hit.action==done || hit.action==back) hit={settings};
+        }
         switch(hit.action) {
+        case peripherals:
+            if(m.rig) {
+                m.page=GaragePage::peripherals;
+                m.choice=m.rig->enabled?SteeringWheel::calibrate:SteeringWheel::connect;
+            }
+            break;
+        case axisDown:case axisUp:
+            if(m.rig && hit.index<SteeringWheel::rowCount && m.page==GaragePage::peripherals) {
+                m.choice=hit.index;
+                m.rig->adjust(hit.index,hit.action==axisUp?1:-1);
+            }
+            break;
         case home: m.page=GaragePage::cars;break;
+        case nextMeeting: {
+            if(m.page!=GaragePage::cars || !m.itinerary()) break;
+            refresh();
+            auto goal=m.nextObjective();
+            m.hub.testing=m.hub.advanced=false;
+            m.hub.seasonsBack=0;
+            m.hub.tab=goal.tab;
+            m.hub.row=goal.row;
+            if(goal.tab==HubTab::cups) selectCar(goal.car);
+            m.page=GaragePage::hub;
+            break;
+        }
+        case career:
+            m.page=GaragePage::hub;
+            m.hub.row=0;
+            refresh();
+            break;
+        case compare:
+            if(m.page==GaragePage::hub && m.hub.supportsTests()) {
+                m.hub.testing=!m.hub.testing;
+                if(m.hub.testing) m.hub.surface=m.session.weather;
+            }
+            break;
+        case changeSurface:
+            if(m.testing()) m.hub.surface=Weather((unsigned(m.hub.surface)+1)%3);
+            break;
+        case tuning:
+            if(m.page==GaragePage::hub && m.hub.tab==HubTab::cups) {
+                m.hub.advanced=!m.hub.advanced;
+                m.hub.seasonsBack=0;
+            } else if(m.page==GaragePage::hub && m.hub.tab==HubTab::school) {
+                auto& hub=m.hub;
+                hub.advanced=!hub.advanced;
+                if(hub.advanced) {
+                    hub.tier=hub.row;
+                    hub.row=0;
+                    for(unsigned i=0;i<3;++i) if(hub.stable.training[3*hub.tier+i]==Medal::none) {
+                        hub.row=i;
+                        break;
+                    }
+                } else hub.row=hub.tier;
+            } else if(m.page==GaragePage::hub && m.hub.tab==HubTab::workshop) {
+                m.hub.advanced=!m.hub.advanced;
+                m.hub.row=0;
+            }
+            break;
+        case section:
+            if(hit.index>=hubTitles.size()) break;
+            m.hub.advanced=false;
+            m.hub.seasonsBack=0;
+            m.hub.tab=HubTab(hit.index);
+            if(!m.hub.supportsTests()) m.hub.testing=false;
+            m.hub.row=m.hub.tab==HubTab::dealer?unsigned(m.driver.car):0;
+            m.orbit=0;
+            break;
+        case item:
+            if(hit.index>=m.hub.count()) break;
+            if(hit.index!=m.hub.row) m.hub.seasonsBack=0;
+            m.hub.row=hit.index;
+            if(m.hub.tab==HubTab::dealer && hit.index<cars.size()) selectCar(Car(hit.index));
+            break;
+        case standing: chooseStanding(hit.index);break;
+        case more: case less: adjust(hit.action==more?1:-1);break;
+        case apply: return embark();
         case drivers:
             if(!db_) break;
             if(m.page!=GaragePage::drivers)
@@ -263,7 +448,7 @@ Garage::Result Garage::choose(GarageHit hit) {
             break;
         case aid: {
             auto& aids=m.session.aids;
-            std::array toggles{&aids.line,&aids.traction,&aids.stability,&aids.abs};
+            std::array toggles{&aids.line,&aids.traction,&aids.stability,&aids.abs,&m.teamRadio};
             if(hit.index<toggles.size()) {
                 m.choice=hit.index+3;
                 auto& flag=*toggles[hit.index];
@@ -274,10 +459,7 @@ Garage::Result Garage::choose(GarageHit hit) {
         }
         case previousCar: case nextCar:
             direction_=hit.action==nextCar?1:-1;
-            m.driver.car=cycleCar(m.driver.car,direction_);
-            m.transition=float(direction_);
-            began_=Clock::now();
-            refresh();
+            selectCar(cycleCar(m.driver.car,direction_));
             break;
         case track:
             if(m.page==GaragePage::cars) {
@@ -300,10 +482,12 @@ Garage::Result Garage::choose(GarageHit hit) {
             break;
         case lapCount: m.session.length(hit.index? -1:1);break;
         case difficulty: m.session.pace(hit.index? -1:1);break;
-        case lineup: if(m.session.racing()) m.session.mixed=!m.session.mixed;break;
+        case lineup:
+            if(m.session.racing()) {m.session.weekend.byClass=false;m.session.mixed=!m.session.mixed;}
+            break;
         case done: m.page=GaragePage::cars;break;
         case ghost: if(m.session.timed()) m.ghost=nextGhost(m.ghost);break;
-        case light: m.light=Light((unsigned(m.light)+1)%3);break;
+        case light: m.light=nextLight(m.light);break;
         case driver:
             if(db_ && m.firstDriver+hit.index<m.profiles.size())
                 select(db_->selectDriver(m.profiles[m.firstDriver+hit.index].driver.id));
@@ -328,11 +512,33 @@ Garage::Result Garage::choose(GarageHit hit) {
             else eraseLast(m.input);
             m.replaceName=false;
             break;
-        case space: text(" ");break;
-        case shift: m.lower=!m.lower;break;
+        case space: case shift:
+            if(m.page==GaragePage::server) {
+                m.input=hit.action==space?online::localHost:"https://";
+                m.replaceName=hit.action==space;
+                m.message.clear();
+            } else if(hit.action==shift) m.lower=!m.lower;
+            else text(" ");
+            break;
         case accept:
             if(!db_ || !m.editing()) break;
-            if(m.page==GaragePage::create) {
+            if(m.page==GaragePage::invitation) {
+                if(!online::Access::valid(m.input)) throw std::invalid_argument("Faltan números en el código de sala");
+                m.hub.league.access.invitation=std::move(m.input);
+                m.input.clear();
+                m.page=GaragePage::hub;
+                leagueRequest(online::Action::invitation);
+            } else if(m.page==GaragePage::server) {
+                auto origin=online::parseOrigin(m.input);
+                try {online::selectServer(folder_,m.driver.id,origin);}
+                catch(const std::exception&) {m.message="No se pudo guardar. Vuelve a intentarlo.";break;}
+                m.hub.league.origin=std::move(origin);
+                serverExplicit_=false;
+                resetLeague();
+                m.input.clear();
+                m.page=GaragePage::hub;
+                m.message="Servidor guardado. Consulta la tabla para conectar.";
+            } else if(m.page==GaragePage::create) {
                 auto created=db_->create(m.input);
                 m.input.clear();
                 select(std::move(created));
@@ -346,7 +552,15 @@ Garage::Result Garage::choose(GarageHit hit) {
             if(hit.index<m.history.laps.size()) {m.lapCursor=hit.index;m.page=GaragePage::lap;}
             break;
         case back:
-            if(m.editing()) {m.input.clear();this->drivers();}
+            if(m.testing()) {
+                m.hub.testing=false;
+                break;
+            }
+            if(m.page==GaragePage::server || m.page==GaragePage::invitation) {
+                m.input.clear();
+                m.page=GaragePage::hub;
+            }
+            else if(m.editing()) {m.input.clear();this->drivers();}
             else if(m.page==GaragePage::lap) m.page=GaragePage::history;
             else if(m.page==GaragePage::drivers) m.page=returnPage_;
             else if(m.page!=GaragePage::cars) m.page=GaragePage::cars;
@@ -354,6 +568,9 @@ Garage::Result Garage::choose(GarageHit hit) {
             break;
         case resume: if(m.canResume) return Result::resume;break;
         case start:
+            m.session.event={};
+            launchGuest_=false;
+            duel_=false;
             if(db_) db_->choose(m.key());
             return Result::drive;
         default:break;
@@ -366,7 +583,37 @@ Garage::Result Garage::key(Key key,bool pad) {
     using enum GarageAction;
     auto& m=menu_;
     auto fire=[&](GarageAction action,unsigned i=0){return choose({action,i});};
+    if(m.guide) {
+        if(key==Key::hud || key==Key::pause || key==Key::garage) return fire(back);
+        if(key==Key::confirm) return fire(visit);
+        unsigned current=unsigned(*m.guide);
+        if(key==Key::up || key==Key::left || key==Key::clutch || (pad && key==Key::track))
+            return fire(chapter,(current+hubTitles.size()-1)%hubTitles.size());
+        if(key==Key::down || key==Key::right || key==Key::replay || (pad && key==Key::light))
+            return fire(chapter,(current+1)%hubTitles.size());
+        return Result::stay;
+    }
+    if((key==Key::hud && !m.editing()) || (pad && key==Key::times && m.page==GaragePage::settings))
+        return fire(handbook);
+    if(m.page==GaragePage::cars && !m.canResume && ((key==Key::pause && pad) || key==Key::add))
+        return fire(m.itinerary()?nextMeeting:career);
     if(key==Key::pause) return fire(back);
+    if(m.page==GaragePage::invitation) {
+        switch(key) {
+        case Key::left: case Key::right:
+            m.letter=3*(m.letter/3)+(m.letter+(key==Key::left?2:1))%3;
+            break;
+        case Key::up: case Key::down: m.letter=(m.letter+(key==Key::up?9:3))%12;break;
+        case Key::erase: case Key::times:return fire(erase);
+        case Key::garage:return fire(accept);
+        case Key::confirm:
+            if(!pad || m.letter==11) return fire(accept);
+            if(m.letter==9) return fire(erase);
+            return fire(character,m.letter==10?9:m.letter);
+        default:break;
+        }
+        return Result::stay;
+    }
     if(m.editing()) {
         int col=m.letter<40?int(m.letter%10):int(m.letter-40)*3;
         int row=m.letter<40?int(m.letter/10):4;
@@ -391,6 +638,37 @@ Garage::Result Garage::key(Key key,bool pad) {
         }
         return Result::stay;
     }
+    if(m.rig && (key==Key::lookBack || (pad && key==Key::mode && m.page==GaragePage::settings)))
+        return fire(m.page==GaragePage::peripherals?done:peripherals);
+    if(m.page==GaragePage::peripherals) {
+        constexpr auto count=SteeringWheel::rowCount+1;
+        if(key==Key::up || key==Key::down) m.choice=(m.choice+(key==Key::up?count-1:1))%count;
+        if(key==Key::confirm && m.choice==SteeringWheel::rowCount) return fire(done);
+        if(key==Key::right || key==Key::left || key==Key::confirm)
+            return fire(key==Key::left?axisDown:axisUp,m.choice);
+        if(key==Key::garage || key==Key::settings) return fire(done);
+        return Result::stay;
+    }
+    if(key==Key::career) return fire(m.page==GaragePage::hub?home:career);
+    if(m.page==GaragePage::hub) {
+        const auto& hub=m.hub;
+        if(key==Key::confirm) return fire(apply);
+        if(pad && hub.comparing() && key==Key::times) return fire(changeSurface);
+        if(hub.supportsTests() && (key==Key::inspect || key==Key::times)) return fire(compare);
+        if(hub.comparing() && (key==Key::reset || key==Key::camera)) return fire(changeSurface);
+        if((hub.tab==HubTab::workshop || hub.tab==HubTab::school || hub.tab==HubTab::cups) && (key==Key::mode || key==Key::details)) return fire(tuning);
+        if(key==Key::up || key==Key::down)
+            return fire(item,(hub.row+(key==Key::up?hub.count()-1:1))%hub.count());
+        if((key==Key::left || key==Key::right) && hub.adjustable())
+            return fire(key==Key::left?less:more);
+        if(key==Key::left || key==Key::right || key==Key::track || key==Key::light || key==Key::clutch || key==Key::replay) {
+            bool reverse=key==Key::left || key==Key::clutch || (key==Key::track && pad);
+            return fire(section,(unsigned(hub.tab)+(reverse?hubTitles.size()-1:1))%hubTitles.size());
+        }
+        if(key==Key::camera && hub.showroom()) rotate(-.125f);
+        if(key==Key::garage) return fire(home);
+        return Result::stay;
+    }
     if(key==Key::settings || (pad && key==Key::garage && m.page==GaragePage::cars))
         return fire(m.page==GaragePage::settings?done:settings);
     if(key==Key::garage) return fire(home);
@@ -406,12 +684,12 @@ Garage::Result Garage::key(Key key,bool pad) {
     }
     if(m.page==GaragePage::settings) {
         if(key==Key::up || key==Key::down) {
-            m.choice=(m.choice+(key==Key::up?7u:1u))%8;
+            m.choice=(m.choice+(key==Key::up?8u:1u))%9;
         } else if(key==Key::right && m.choice<3) m.choice+=3;
         else if(key==Key::left && m.choice>=3) m.choice=unsigned(m.session.weather);
         else if(key==Key::confirm) {
             if(m.choice<3) return fire(weather,m.choice);
-            if(m.choice<7) return fire(aid,m.choice-3);
+            if(m.choice<8) return fire(aid,m.choice-3);
             return fire(done);
         }
         return Result::stay;

@@ -138,15 +138,28 @@ void pits(SectorBuilder& m,const Track& t) {
             m.quad(near.world(near.rightWall+.26f),far.world(far.rightWall+.26f),
                    far.world(x+4),near.world(x+4),{Runoff,0x717578},s.normal(),{0,0},{size,15});
             // Dark interior, lintel, ribbed shutter and painted pit markings.
-            box(9.7f,deck*.5f-2,0,17.2f,deck+4,size+.48f,whiteMetal);
-            box(.24f,rise*.5f-.43f,0,2.04f,rise+.88f,size-.22f,slate);
+            bool open=!historic && i>=11 && i<40 && i%4!=0;
+            if(open) {
+                box(12.386f,deck*.5f-2,0,11.828f,deck+4,size+.48f,whiteMetal);
+                box(2.988f,(rise+deck)*.5f,0,7.143f,deck-rise,size+.34f,whiteMetal);
+                box(2.988f,-2.097f,0,7.143f,4.f,size+.34f,slate);
+                m.finish();
+                float step=std::abs(s.grade)*r+.019f;
+                teamBay(m,at(-.736f,step,0),-b.right,size-.58f,rise-.113f-step,unsigned(bays-i));
+            } else {
+                box(9.7f,deck*.5f-2,0,17.2f,deck+4,size+.48f,whiteMetal);
+                box(.24f,rise*.5f-.43f,0,2.04f,rise+.88f,size-.22f,slate);
+            }
             box(-.86f,rise+.03f,0,.8f,.65f,size+.25f,whiteMetal);
             box(-.85f,1.65f,-r,.74f,5.06f,.51f,concrete);
             box(-1.32f,rise-.067f,0,.14f,.37f,size-.31f,i%5==0?yellow:ruby);
-            if(i%5!=2) {
+            if(open) {
+                m.fixture(at(-.956f,3.716f,0),-b.right*.25f-up,V3{4.88f,5.06f,5.81f},10,2.31f);
+            } else if(i%5!=2) {
                 for(int j=0;j<7;++j) box(-.828f,.39f+.43f*j,0,.083f,.368f,size-.86f,bars);
             } else {
-                box(-.968f,2.87f,0,.32f,.088f,size-1.44f,whiteMetal);
+                box(-.968f,2.87f,0,.32f,.088f,size-1.44f,{Luminaire,0xF3EFEB});
+                m.fixture(at(-1.1f,2.79f,0),-b.right-up,V3{3.29f,3.32f,3.11f},11,2.6f);
                 box(-.894f,.57f,-1.4f,.23f,1.3f,.94f,ruby);
             }
             V3 label=at(-1.408f,rise-.11f,-r+1.04f),dx=-b.forward*.68f,dy=up*.401f;
@@ -251,13 +264,38 @@ void grandstand(SectorBuilder& m,const Track& t,float station,float side,float d
     }
     m.finish();
 }
+struct Stand {
+    float station,distance;
+    int bays,rows;
+    SurfaceStyle finish;
+    Legend name;
+};
+constexpr std::array stands{
+    Stand{-115,26,12,14,roof,Francorchamps},Stand{498,30,8,12,slate,Francorchamps},
+    Stand{741,36,11,19,whiteMetal,EauRouge},Stand{1104,39,7,13,roof,Raidillon},
+    Stand{2209,32,8,12,slate,LesCombes},Stand{6556,27,7,12,roof,Francorchamps}
+};
+// The canopy data covers entire 10 m cells. Cut out the footprint of
+// each building and the space between spectators and the catch fence
+// in the same horizontal frame used to construct the stand.
+struct Sightlines {
+    std::array<Station,stands.size()> frames;
+    explicit Sightlines(const Track& track) {
+        for(unsigned i=0;i<stands.size();++i) frames[i]=track.at(stands[i].station);
+    }
+    bool clear(V2 p,float radius) const {
+        for(unsigned i=0;i<stands.size();++i) {
+            auto& s=frames[i];
+            V2 delta=p-s.point;
+            if(std::abs(simd_dot(s.forward,delta))>5.25f*stands[i].bays+radius+1.f) continue;
+            float depth=-simd_dot(rightOf(s.forward),delta);
+            if(depth>.5f && depth<stands[i].distance+.832f*stands[i].rows+radius+3.2f) return false;
+        }
+        return true;
+    }
+};
 void facilities(SectorBuilder& m,const Track& track) {
-    grandstand(m,track,-115,-1,26,12,14,roof,Francorchamps);
-    grandstand(m,track,498,-1,30,8,12,slate,Francorchamps);
-    grandstand(m,track,741,-1,36,11,19,whiteMetal,EauRouge);
-    grandstand(m,track,1104,-1,39,7,13,roof,Raidillon);
-    grandstand(m,track,2209,-1,32,8,12,slate,LesCombes);
-    grandstand(m,track,6556,-1,27,7,12,roof,Francorchamps);
+    for(auto s:stands) grandstand(m,track,s.station,-1,s.distance,s.bays,s.rows,s.finish,s.name);
     auto s=track.at(-29);
     Basis b(s);
     // Glazed timing tower above the pit lane fence.
@@ -285,11 +323,11 @@ void facilities(SectorBuilder& m,const Track& track) {
         m.beam(p+up*10.72f,p+up*11.71f+f.right*3.38f,.19f,.125f,bars);
         m.beam(p+up*9.21f,p+up*11.38f+f.right*2.33f,.112f,.111f,bars);
         f.box(m,p+up*11.62f+f.right*3.25f,1.14f,.294f,.712f,dark);
-        f.box(m,p+up*11.45f+f.right*3.25f,1.05f,.067f,.642f,whiteMetal);
+        m.projector(p+up*11.45f+f.right*3.25f,f.right,f.forward);
         m.finish(0,920);
     }
 }
-void undergrowth(SectorBuilder& m,const Ground& field) {
+void undergrowth(SectorBuilder& m,const Ground& field,const Sightlines& seating) {
     // Low, irregular clumps along the sunlit margin of the forest. Keep
     // the roadside clear at service buildings, the stands and the chicane.
     Random rng{0xd1b54a35};
@@ -303,7 +341,7 @@ void undergrowth(SectorBuilder& m,const Ground& field) {
                 V2 p=center+V2{rng()-.5f,rng()-.5f}*9.f;
                 float gap{};
                 field.height(p,&gap);
-                if(gap<3.6f) continue;
+                if(gap<3.6f || !seating.clear(p,3.5f)) continue;
                 float spread=1+1.5f*rng();
                 shrub(m,xz(p,field.surface(p)-.36f),spread*(.66f+1.29f*rng()),spread,rng);
             }
@@ -311,7 +349,7 @@ void undergrowth(SectorBuilder& m,const Ground& field) {
         m.finish(0,263.f);
     }
 }
-void forest(SectorBuilder& m,const Ground& field) {
+void forest(SectorBuilder& m,const Ground& field,const Sightlines& seating) {
     // Cluster candidates in world space. The 10 m masks are a density
     // estimate, not individual surveyed trees. Keep sightlines and pits open.
     constexpr U32 needles[]={0x40533D,0x3F5445,0x41583E,0x4D5C3E,0x384F39};
@@ -341,6 +379,7 @@ void forest(SectorBuilder& m,const Ground& field) {
             unsigned species=(conifer?conifers:deciduous)[int(5*rng())];
             float seed=(std::floor(rng()*24.f)*8.f+species+.5f)/31.f;
             U32 color=(conifer?needles:leaves)[int(5*rng())];
+            if(!seating.clear(p,radius*1.15f)) continue;
             Tree tree{xz(p,y-1.27f),height,radius,seed,color,close};
             if(close) border.push_back(tree);
             else rootedCrown(m,field,tree);
@@ -368,11 +407,13 @@ Scenery spa(const Track& track,const std::filesystem::path& assets) {
     grid(m,track);
     pits(m,track);
     facilities(m,track);
-    forest(m,ground);
-    undergrowth(m,ground);
+    marshalPosts(m,track);
+    Sightlines seating(track);
+    forest(m,ground,seating);
+    undergrowth(m,ground,seating);
     grassVerges(m,track,&ground);
     m.finish();
     m.mesh.validate();
-    return {std::move(m.mesh),std::move(m.batches),0,ridges,{},std::move(m.audience),std::move(terrain)};
+    return {std::move(m.mesh),std::move(m.batches),0,ridges,{},std::move(m.audience),std::move(terrain),std::move(m.lights)};
 }
 }

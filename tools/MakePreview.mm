@@ -1,8 +1,7 @@
 // Offline, deterministic capture. No window or audio output device is opened.
-#import <AVFoundation/AVFoundation.h>
-#import <CoreMedia/CoreMedia.h>
-#import <CoreVideo/CoreVideo.h>
+#include "app/MovieWriter.hpp"
 #include "app/DriveSound.hpp"
+#include "app/PitRadio.hpp"
 #include "app/Garage.hpp"
 #include "sim/LapRun.hpp"
 #include "render/Renderer.hpp"
@@ -17,107 +16,7 @@
 
 using namespace autodromo;
 namespace {
-constexpr int width=1920,height=1080,fps=60,samples=Synth::sampleRate/fps;
-static_assert(Synth::sampleRate%fps==0 && FixedClock::hz%fps==0);
-
-void check(bool ok,AVAssetWriter* writer,const char* stage) {
-    if(!ok) throw std::runtime_error(std::string(stage)+(writer.error?writer.error.localizedDescription.UTF8String:""));
-}
-template<class T> struct Reference {
-    T ref=nullptr;
-    ~Reference(){ if(ref) CFRelease(ref); }
-};
-struct Movie {
-    AVAssetWriter* writer;
-    AVAssetWriterInput* video;
-    AVAssetWriterInput* audio;
-    AVAssetWriterInputPixelBufferAdaptor* frames;
-    Reference<CMAudioFormatDescriptionRef> pcm;
-    explicit Movie(const char* path) {
-        NSError* error=nil;
-        auto url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
-        writer=[[AVAssetWriter alloc] initWithURL:url fileType:AVFileTypeMPEG4 error:&error];
-        if(!writer) throw std::runtime_error(error.localizedDescription.UTF8String);
-        // The final Metal pass has already applied the sRGB display curve.
-        // Identify the primaries, transfer and Y'CbCr conversion in the file
-        // so decoders do not have to guess from its frame dimensions.
-        NSDictionary* color=@{AVVideoColorPrimariesKey:AVVideoColorPrimaries_ITU_R_709_2,
-                              AVVideoTransferFunctionKey:AVVideoTransferFunction_IEC_sRGB,
-                              AVVideoYCbCrMatrixKey:AVVideoYCbCrMatrix_ITU_R_709_2};
-        NSDictionary* videoFormat=@{AVVideoCodecKey:AVVideoCodecTypeH264,AVVideoColorPropertiesKey:color,
-            AVVideoWidthKey:@(width),AVVideoHeightKey:@(height),
-            AVVideoCompressionPropertiesKey:@{AVVideoAverageBitRateKey:@(27'000'000),
-                AVVideoExpectedSourceFrameRateKey:@(fps),AVVideoMaxKeyFrameIntervalKey:@(fps*2),
-                AVVideoProfileLevelKey:AVVideoProfileLevelH264HighAutoLevel}};
-        video=[AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:videoFormat];
-        auto source=@{(id)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_32BGRA),
-                      (id)kCVPixelBufferWidthKey:@(width),(id)kCVPixelBufferHeightKey:@(height),
-                      (id)kCVPixelBufferIOSurfacePropertiesKey:@{}};
-        frames=[AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:video
-                                                                                sourcePixelBufferAttributes:source];
-        auto channels=@{AVFormatIDKey:@(kAudioFormatMPEG4AAC),AVSampleRateKey:@(Synth::sampleRate),
-            AVNumberOfChannelsKey:@2,AVEncoderBitRateKey:@192000};
-        AudioStreamBasicDescription format{Synth::sampleRate,kAudioFormatLinearPCM,kAudioFormatFlagsNativeFloatPacked,
-                                           8,1,8,2,32,0};
-        check(CMAudioFormatDescriptionCreate(nullptr,&format,0,nullptr,0,nullptr,nullptr,&pcm.ref)==noErr,
-              writer,"Formato PCM. ");
-        audio=[AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeAudio outputSettings:channels
-                                               sourceFormatHint:pcm.ref];
-        check([writer canAddInput:video],writer,"Configuración de video. ");
-        [writer addInput:video];
-        check([writer canAddInput:audio],writer,"Configuración de audio. ");
-        [writer addInput:audio];
-        writer.shouldOptimizeForNetworkUse=YES;
-        check([writer startWriting],writer,"Inicio de grabación. ");
-        [writer startSessionAtSourceTime:kCMTimeZero];
-    }
-    void waitFor(AVAssetWriterInput* stream,int index) {
-        auto deadline=Clock::now()+std::chrono::seconds(10);
-        while(!stream.readyForMoreMediaData) {
-            if(writer.status!=AVAssetWriterStatusWriting || Clock::now()>=deadline) {
-                std::fprintf(stderr,"Secuencia %s, fotograma %d\n",stream==video?"video":"audio",index);
-                check(false,writer,"Codificación bloqueada. ");
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    }
-    template<class Copy> void picture(int i,Copy copy) {
-        waitFor(video,i);
-        Reference<CVPixelBufferRef> pixel;
-        check(frames.pixelBufferPool && CVPixelBufferPoolCreatePixelBuffer(nullptr,frames.pixelBufferPool,&pixel.ref)==kCVReturnSuccess,
-              writer,"Reserva de píxeles. ");
-        check(CVPixelBufferLockBaseAddress(pixel.ref,0)==kCVReturnSuccess,writer,"Acceso a píxeles. ");
-        auto base=static_cast<std::byte*>(CVPixelBufferGetBaseAddress(pixel.ref));
-        auto stride=CVPixelBufferGetBytesPerRow(pixel.ref);
-        try { copy(base,stride); }
-        catch (...) {CVPixelBufferUnlockBaseAddress(pixel.ref,0);throw;}
-        CVPixelBufferUnlockBaseAddress(pixel.ref,0);
-        check([frames appendPixelBuffer:pixel.ref withPresentationTime:CMTimeMake(i,fps)],writer,"Fotograma. ");
-    }
-    void frame(Renderer& renderer,int i) {
-        picture(i,[&](std::byte* base,size_t stride) {renderer.copyFrame({base,stride*height},stride);});
-    }
-    void sound(const std::array<float,samples*2>& input,int i) {
-        waitFor(audio,i);
-        Reference<CMBlockBufferRef> buffer;
-        check(CMBlockBufferCreateWithMemoryBlock(nullptr,nullptr,sizeof(input),nullptr,nullptr,0,sizeof(input),0,&buffer.ref)==noErr,
-              writer,"Carga de audio. ");
-        check(CMBlockBufferReplaceDataBytes(input.data(),buffer.ref,0,sizeof(input))==noErr,writer,"Copia de audio. ");
-        CMSampleTimingInfo timing{CMTimeMake(1,Synth::sampleRate),CMTimeMake(i*samples,Synth::sampleRate),kCMTimeInvalid};
-        Reference<CMSampleBufferRef> block;
-        size_t bytesPerFrame=sizeof(float)*2;
-        check(CMSampleBufferCreateReady(nullptr,buffer.ref,pcm.ref,samples,1,&timing,1,&bytesPerFrame,&block.ref)==noErr,
-              writer,"Conversión de audio. ");
-        check([audio appendSampleBuffer:block.ref],writer,"Audio. ");
-    }
-    void finish(int count) {
-        [writer endSessionAtSourceTime:CMTimeMake(count,fps)];
-        auto done=dispatch_semaphore_create(0);
-        [writer finishWritingWithCompletionHandler:^{dispatch_semaphore_signal(done);}];
-        check(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC))==0 &&
-              writer.status==AVAssetWriterStatusCompleted,writer,"Final de grabación. ");
-    }
-};
+using namespace autodromo::movie;
 struct Shot {
     Request view;
     float gain{1};
@@ -126,6 +25,7 @@ struct Shot {
     std::unique_ptr<GarageView> menu;
     std::unique_ptr<RivalTrails> trails;
     std::optional<Sound> sound;
+    const char* cut=nullptr;
     Shot(const Request& request,float volume):view(request),gain(volume) {}
 };
 using Reel=std::vector<Shot>;
@@ -136,6 +36,7 @@ Request baseView(const Track& track) {
     request.selected=track.id();
     return request;
 }
+#include "Weekend.hpp"
 Reel bay(const Track& track,int duration) {
     Vehicle vehicle(track);
     auto request=baseView(track);
@@ -418,7 +319,7 @@ Reel conditions(const Track& track) {
     while(impact.ticks+3*FixedClock::hz<scout.ticks) impact.step({1});
     take(impact,trial,Light::afternoon,Camera::cabin,75,8,0,true);
     take(impact,trial,Light::afternoon,Camera::quarter,210,0,18,true);
-    for(unsigned i=0;i<FixedClock::hz && !impact.retired();++i) impact.step({});
+    for(unsigned i=0;i<6*FixedClock::hz && !impact.retired();++i) impact.step({});
     if(!impact.retired()) throw std::runtime_error("La inspección requiere una retirada");
     for(int i=0;i<180;++i) {
         auto view=baseView(track);
@@ -504,14 +405,51 @@ void recordRecovery(const char* assets,const char* output) {
     movie.finish(recovery::frames);
     std::printf("%d frames, %d samples per channel. %s\n",recovery::frames,recovery::frames*samples,output);
 }
-void record(const char* assets,const char* output,int duration,bool spa,bool weather) {
+Reel showcase(Courses& tracks) {
+    auto folder=std::filesystem::temp_directory_path()/NSUUID.UUID.UUIDString.UTF8String;
+    if(!std::filesystem::create_directory(folder)) throw std::runtime_error("Falta la carpeta temporal");
+    struct Temporary {
+        std::filesystem::path root;
+        ~Temporary() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root,ignored);
+        }
+    } scratch{folder};
+    return WeekendFilm(tracks).compose(folder);
+}
+void record(const char* assets,const char* output,int duration,bool spa,bool weather,bool weekend,bool stills,bool incident) {
     auto device=NS::TransferPtr(MTL::CreateSystemDefaultDevice());
     queryDevice(device.get()).print();
-    Track track(spa || weather?Circuit::spa:duration?Circuit::bahia:Circuit::panorama,assets);
-    auto shots=weather?conditions(track):spa?spaRace(track,assets):duration?bay(track,duration):panorama(track);
+    Courses tracks{assets};
+    auto& track=tracks.get(spa || weather || incident?Circuit::spa:duration || weekend?Circuit::bahia:Circuit::panorama);
+    auto shots=incident?WeekendFilm(tracks).incident():weekend?showcase(tracks):weather?conditions(track):spa?spaRace(track,assets):
+               duration?bay(track,duration):panorama(track);
     int count=int(shots.size());
     std::unique_ptr<Renderer> renderer;
     Light lighting=Light::day;
+    Circuit venue=track.id();
+    auto prepare=[&](const Request& shot) {
+        if(renderer && lighting==shot.selectedLight && venue==shot.selected) return;
+        renderer.reset();
+        lighting=shot.selectedLight;
+        venue=shot.selected;
+        renderer=std::make_unique<Renderer>(device.get(),tracks.at(venue),assets,0,4,lighting);
+    };
+    if(stills) {
+        if(!std::filesystem::create_directories(output)) throw std::runtime_error("No se creó la carpeta de muestras");
+        for(int start=0;start<count;) @autoreleasepool {
+            int end=start+1;
+            while(end<count && !shots[end].cut) ++end;
+            auto view=shots[(start+end)/2].view;
+            view.width=1280;view.height=720;
+            prepare(view);
+            renderer->draw(view);
+            renderer->saveFrame(std::filesystem::path(output)/(std::string(shots[start].cut)+".png"));
+            std::printf("%6.2f  %s\n",start/float(fps),shots[start].cut);
+            start=end;
+        }
+        return;
+    }
     Movie movie(output);
     // Audio and video encoders exert backpressure at different timestamps.
     // Feed independent streams from the same immutable sequence of positions.
@@ -522,7 +460,7 @@ void record(const char* assets,const char* output,int duration,bool spa,bool wea
                 const auto& view=shots[i].view;
                 std::array<float,samples> left{},right{};
                 std::array<float,samples*2> interleaved{};
-                auto sound=shots[i].sound?*shots[i].sound:driveSound(view,&track);
+                auto sound=shots[i].sound?*shots[i].sound:driveSound(view,&tracks.at(view.selected));
                 sound.gain*=shots[i].gain;
                 motor.render(left.data(),right.data(),samples,sound);
                 for(int j=0;j<samples;++j) {interleaved[2*j]=left[j]; interleaved[2*j+1]=right[j];}
@@ -533,11 +471,7 @@ void record(const char* assets,const char* output,int duration,bool spa,bool wea
     });
     for(int i=0;i<count;++i) @autoreleasepool {
         const auto& shot=shots[i].view;
-        if(!renderer || lighting!=shot.selectedLight) {
-            renderer.reset();
-            lighting=shot.selectedLight;
-            renderer=std::make_unique<Renderer>(device.get(),track,assets,0,4,lighting);
-        }
+        prepare(shot);
         renderer->draw(shot);
         movie.frame(*renderer,i);
     }
@@ -548,19 +482,21 @@ void record(const char* assets,const char* output,int duration,bool spa,bool wea
 }
 }
 int main(int argc,char** argv) {
-    if(argc!=4) {std::fprintf(stderr,"make_preview resources output.mp4 --panorama | --spa-race | --conditions | --recovery | seconds\n");return 1;}
+    if(argc!=4) {std::fprintf(stderr,"make_preview resources output.mp4 --panorama | --spa-race | --conditions | --recovery | --weekend | --weekend-stills | --impact | --impact-stills | seconds\n");return 1;}
     @autoreleasepool {
         try {
             std::string_view arg=argv[3];
             int seconds{};
-            if(arg!="--panorama" && arg!="--spa-race" && arg!="--conditions" && arg!="--recovery") {
+            bool weekend=arg=="--weekend" || arg=="--weekend-stills";
+            bool incident=arg=="--impact" || arg=="--impact-stills";
+            if(!incident && !weekend && arg!="--panorama" && arg!="--spa-race" && arg!="--conditions" && arg!="--recovery") {
                 auto result=std::from_chars(arg.data(),arg.data()+arg.size(),seconds);
                 if(result.ec!=std::errc{} || result.ptr!=arg.end() || seconds<1 || seconds>180)
                     throw std::runtime_error("Duración esperada entre 1 y 180 s");
             }
             if(std::filesystem::exists(argv[2])) throw std::runtime_error("La salida ya existe");
             if(arg=="--recovery") recordRecovery(argv[1],argv[2]);
-            else record(argv[1],argv[2],seconds,arg=="--spa-race",arg=="--conditions");
+            else record(argv[1],argv[2],seconds,arg=="--spa-race",arg=="--conditions",weekend,arg.ends_with("-stills"),incident);
             return 0;
         } catch(const std::exception& e) {std::fprintf(stderr,"Captura. %s\n",e.what());return 2;}
     }

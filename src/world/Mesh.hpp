@@ -13,6 +13,7 @@ struct Vertex {
     U32 tag, rgb; // high byte of rgb stores occlusion (0 = unoccluded)
     V3 position() const { return {x,y,z}; }
     V3 normal() const { return {nx,ny,nz}; }
+    bool undertray() const {return (tag>>16)==Body && u==float(FloorPan);}
 };
 static_assert(sizeof(Vertex)==40 && std::is_trivially_copyable_v<Vertex>);
 struct Mesh {

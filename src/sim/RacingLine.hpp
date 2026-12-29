@@ -25,7 +25,7 @@ public:
     struct Point {float offset{},bend{},distance{},crest{};};
     struct Pace {float free{},traffic{};};
     struct Capacity {
-        float tire{1},brakes{1},downforce{1};
+        float tire{1},brakes{1},downforce{1},drag{1};
         bool operator==(const Capacity&) const = default;
     };
     explicit RacingLine(const Track&);

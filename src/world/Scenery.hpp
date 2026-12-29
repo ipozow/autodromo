@@ -20,6 +20,7 @@ struct Scenery {
     std::vector<simd_uchar4> reflectance;
     Audience audience;
     TerrainCover terrain{};
+    std::vector<TrackLamp> lights{};
 };
 inline constexpr int fieldWidth=2048,fieldHeight=1536;
 Scenery buildScenery(const Track& track,const std::filesystem::path& assets={});

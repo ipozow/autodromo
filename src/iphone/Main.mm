@@ -15,10 +15,11 @@ using phone::Action;
 namespace {
 phone::Page page(Panel panel) {
     switch(panel) {
-        case Panel::driving:return phone::Page::drive;
+        case Panel::manual:case Panel::driving:return phone::Page::drive;
         case Panel::garage: // Garage touches use GarageLayout, never the driving pad.
         case Panel::pause:return phone::Page::pause;
         case Panel::times:return phone::Page::times;
+        case Panel::photo:case Panel::film: // Editors pause playback and must never enable pedals.
         case Panel::replay:return phone::Page::replay;
     }
 }
@@ -35,6 +36,7 @@ Key button(Action a) {
         case Action::light:return Key::light;
         case Action::ghost:return Key::ghost;
         case Action::confirm:return Key::garage;
+        case Action::practiceTurn:return Key::confirm;
         case Action::previous:return Key::up;
         case Action::next:return Key::down;
         case Action::play:return Key::handbrake;
@@ -203,7 +205,7 @@ std::uintptr_t identity(UITouch* touch) {
     link.paused=NO;
     if(a==Action::center) {wheel.reset();return;}
     if(a==Action::stats) {touchState.stats=!touchState.stats;return;}
-    if(a==Action::quality) {touchState.quality=(touchState.quality+1)%3;return;}
+    if(a==Action::quality) {touchState.quality=(touchState.quality+1)%4;return;}
     auto old=drive->panel();
     if(a==Action::reset && old==Panel::pause) {
         drive->key(Key::pause,true);
@@ -218,7 +220,8 @@ std::uintptr_t identity(UITouch* touch) {
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     (void)event;
     if(!active || !drive || failed || drive->change()) return;
-    if(drive->garage() || drive->view().race.complete()) {
+    auto& view=drive->view();
+    if(!drive->broadcasting() && (drive->garage() || view.finished() || view.race.pending() || view.duel.dialog())) {
         if(menuTouch || !touchState.screen) return;
         UITouch* touch=touches.anyObject;
         auto p=[touch locationInView:self.view];
@@ -232,17 +235,32 @@ std::uintptr_t identity(UITouch* touch) {
         return;
     }
     auto before=drive->panel();
-    phone::Layout layout(touchState.screen,page(before));
+    bool tv=drive->broadcasting();
+    phone::Layout layout(touchState.screen,tv?phone::Page::broadcast:page(before),view.mobileControls());
     for(UITouch* touch in touches) {
         CGPoint p=[touch locationInView:self.view];
-        [self press:contacts.begin(identity(touch),layout,float(p.x),float(p.y))];
-        if(before!=drive->panel()) break;
+        auto id=identity(touch);
+        auto action=contacts.begin(id,layout,float(p.x),float(p.y));
+        if(action==Action::timeline) {
+            menuTouch=id;
+            drive->scrub((float(p.x)-layout.left)/layout.w);
+            link.paused=NO;
+        } else if(action==Action::times && before==Panel::pause &&
+                  (view.trial.phase==TrialPhase::practice || view.race.active())) [self press:Action::replay];
+        else [self press:action];
+        if(before!=drive->panel() || tv!=drive->broadcasting()) break;
     }
 }
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
     (void)event;
     for(UITouch* touch in touches) {
         CGPoint p=[touch locationInView:self.view];
+        if(drive && drive->broadcasting() && identity(touch)==menuTouch) {
+            phone::Layout layout(touchState.screen);
+            drive->scrub((float(p.x)-layout.left)/layout.w);
+            link.paused=NO;
+            continue;
+        }
         if(drive && drive->garage()) {
             if(identity(touch)==menuTouch && drive->rotating() && touchState.screen) {
                 auto previous=[touch previousLocationInView:self.view];
@@ -304,6 +322,9 @@ std::uintptr_t identity(UITouch* touch) {
                 s.motion=available;
                 s.manual=contacts.held(Action::steer);
                 s.steer=s.manual?contacts.value(Action::steer):(available?wheel.value():0);
+                auto pulse=contacts.poll();
+                s.clutch=pulse.clutch;
+                s.shift=pulse.shift;
                 s.brake=contacts.value(Action::brake);
                 s.throttle=contacts.value(Action::throttle);
                 bool low=NSProcessInfo.processInfo.thermalState>=NSProcessInfoThermalStateSerious;
@@ -315,6 +336,9 @@ std::uintptr_t identity(UITouch* touch) {
                 drive->touchState(s);
                 Controls controls{s.throttle,s.brake,s.steer,contacts.held(Action::reverse),
                                   contacts.held(Action::handbrake)};
+                controls.pit=pulse.pit;
+                controls.shift=s.shift;
+                controls.clutch=s.clutch;
                 drive->frame((__bridge CA::MetalDrawable*)update.drawable,controls,
                              update.targetPresentationTimestamp,now,unsigned(link.preferredFrameLatency));
                 [self feedback:now];

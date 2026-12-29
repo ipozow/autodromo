@@ -239,7 +239,10 @@ void recoverDuringCut(const Track& track,const std::filesystem::path& folder,dou
         unsigned outside=0;
         bool recovered=false;
         for(int i=0;i<300*FixedClock::hz && !race.complete();++i) {
-            run.step(!late && recovered?race.scriptedInput():approachShortcut(race,run.car,late?6600:2268,late?busStopOffset:14.f,late));
+            // Rejoin on a legal line. Repeating the full Bus Stop offset
+            // can create a separate cut at the second apex (6662 m).
+            float offset=recovered?6.f:late?busStopOffset:14.f;
+            run.step(!late && recovered?race.scriptedInput():approachShortcut(race,run.car,late?6600:2268,offset,late));
             if(recovered) continue;
             auto s=run.car.contact().road.distance;
             if(!beyondTrackLimits(track,s,run.car.state())) {outside=0;continue;}
@@ -526,7 +529,7 @@ void winFromFourth(const Track& track) {
 unsigned race(const Track& track,Car model,SessionConfig rules) {
     LapRun session(track,-43,false,{},model,0,rules);
     int position=4,changes=0;
-    unsigned intervals=0,tyrePeak=0;
+    unsigned intervals=0,broadcastGaps=0,tyrePeak=0;
     RivalTrails traffic;
     std::array<TireTrail::Segment,TireTrail::maxSegments> segments;
     auto grid=startingGrid(track.id());
@@ -579,6 +582,13 @@ unsigned race(const Track& track,Car model,SessionConfig rules) {
             // behind on corrected time. Only crossings are clock-bound.
             CHECK(e.crossing>=0 && e.crossing<=std::max(0.,field.seconds+.00001));
             CHECK(e.penalty>=e.cuts && e.finish==(e.crossing?e.crossing+e.penalty:0));
+            CHECK(e.leaderGap>=0);
+            if(e.leaderGap) {
+                ++broadcastGaps;
+                CHECK(id!=field.order[0] && e.leaderGap<field.seconds+.001);
+                CHECK(field.entries[field.order[0]].progress>e.progress && !e.finish && !e.retired);
+                if(!field.order[0]) CHECK(e.interval==e.leaderGap);
+            }
             if(e.interval) {
                 ++intervals;
                 CHECK(!e.lapsApart && std::abs(e.interval)<field.seconds+.001);
@@ -593,7 +603,7 @@ unsigned race(const Track& track,Car model,SessionConfig rules) {
         rules.laps==1?"lap":"laps",field.position,e.finish,changes,
         session.race->contacts(),session.race->recoveries(),tyrePeak);
     CHECK(field.complete() && e.finish>50 && e.lap==rules.laps && e.best>0 && e.best<=e.last);
-    CHECK(changes>0 && intervals>200 && session.race->recoveries()==0);
+    CHECK(changes>0 && intervals>200 && broadcastGaps>200 && session.race->recoveries()==0);
     CHECK(session.trial.read().best==0 && session.trial.lap()==0);
     for(unsigned k=1;k<fieldSize;++k) {
         const auto& a=field.entries[field.order[k-1]];

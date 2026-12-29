@@ -15,6 +15,10 @@ using Point=metal::float2;
 #else
 using Point=V2;
 #endif
+// Free water displaced by the contact patch and mist available to the
+// air stream. The latter retains a contribution from damp aggregate.
+inline float standing(float swept) {return 1.f-.88f*swept;}
+inline float ejected(float swept) {return 1.f-.51f*swept;}
 inline Point basin(Point p) {return Point{.157f*p.x-.090f*p.y,.090f*p.x+.157f*p.y};}
 inline Point detail(Point p) {return Point{.469f*p.x+.379f*p.y,.469f*p.y-.379f*p.x}+71.5f;}
 inline float coverage(float basin,float detail,float rain) {

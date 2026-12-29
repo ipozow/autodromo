@@ -4,13 +4,25 @@
 #include <stdexcept>
 
 namespace autodromo::hud {
+// The baked atlas covers Latin-1. Consume a full UTF-8 character also
+// for controller names and external labels outside this range.
 inline unsigned next(std::string_view& s) {
-    unsigned v=static_cast<unsigned char>(s.front()); s.remove_prefix(1);
-    if(v==0xC2 && !s.empty()) { v=static_cast<unsigned char>(s.front()); s.remove_prefix(1); }
-    else if(v==0xC3 && !s.empty()) {
-        v=static_cast<unsigned char>(s.front())+64; s.remove_prefix(1);
+    if(s.empty()) return '?';
+    auto pop=[&] {auto b=static_cast<unsigned char>(s.front()); s.remove_prefix(1); return b;};
+    unsigned v=pop();
+    if(v<128) return v>=32 && v<127?v:' ';
+    if(v<194 || v>244) return '?';
+    unsigned count=v<224?1:v<240?2:3;
+    v&=63u>>count;
+    for(unsigned i=0;i<count;++i) {
+        if(s.empty() || (static_cast<unsigned char>(s.front())&192)!=128) return '?';
+        v=(v<<6)|(pop()&63);
     }
-    return v;
+    if(count==1 && v>=160 && v<256) return v;
+    if((v>=0x2010 && v<=0x2015) || v==0x2212) return '-';
+    if(v==0x2018 || v==0x2019) return 39;
+    if(v==0x201c || v==0x201d) return '"';
+    return '?';
 }
 constexpr V4 ice{.965f,.978f,.993f,1}, muted{.72f,.79f,.82f,1};
 constexpr V4 orange{1.f,.356f,.119f,1}, aqua{.29f,.925f,.823f,1}, black{.025f,.046f,.065f,.78f};

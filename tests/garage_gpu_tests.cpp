@@ -105,6 +105,14 @@ int main(int argc,char** argv) {
         menu.page=GaragePage::cars;
         menu.canResume=true;
         auto home=capture(prefix+"home");
+        for(unsigned j=0;j<hubTitles.size();++j) {
+            menu.guide=HubTab(j);
+            r.padHints=j==unsigned(HubTab::workshop);
+            auto guide=capture(prefix+"guide-"+std::to_string(j));
+            CHECK(changed(home,guide,r.width,r.height,.06f,.24f,.93f,.75f)>30000);
+        }
+        menu.guide.reset();
+        r.padHints=false;
         if(!phone) {
             menu.page=GaragePage::awards;
             auto full=capture(prefix+"awards");

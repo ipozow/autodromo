@@ -11,6 +11,8 @@ Install the [Mac prerequisites](../README.md#build-and-run) and the iOS 26 or la
 open build/iphone/Autodromo.xcodeproj
 ```
 
+For a device SDK compile check without an installed simulator runtime, use `./tools/iphone.sh check`. This leaves the source icon intact and verifies the binary and assets. Packaging still needs the asset catalog compiler.
+
 The script runs the car, track and icon generators on the Mac, compiles the shared C++23 libraries and Metal shaders for iOS, and builds an **unsigned** Release app in `build/iphone/Release-iphoneos`. It checks the Mach-O platform, architecture, device family, assets and license notices. Use `./tools/iphone.sh project` to generate the project without compiling the app. Run the script again after changing the content generators or their input data.
 
 ## Run on a phone
@@ -26,7 +28,7 @@ The project is generated. To retain local signing choices across regenerations, 
 
 Start in the [garage](garage.md). Tap **Pilotos** to create or rename a local driver with the on-screen keyboard. Tap the arrows to switch cars, drag across the car to rotate it, and tap the circuit, light, session or ghost to change the selection. **Salir a pista** starts a time trial or practice run. **Tiempos** in the garage shows stored laps and individual corner times.
 
-To race, open **Circuito** for the three route maps. Tap a map, choose **Sesión → Carrera**, and tap the bottom controls to change the length, difficulty or grid. Tap **Aceptar**, then **A parrilla**. The top display shows your position, current lap and nearby competition. The rear view and side arrows help locate other cars. At the finish, tap **Repetir carrera** or **Garaje**. See [racing](racing.md) for gap and classification rules.
+To race, open **Circuito** for the three route maps. Tap a map, choose **Sesión → Carrera**, and tap the bottom controls to change the length, difficulty or grid. Tap **Aceptar**, then **A parrilla**. The top display shows your position, current lap and nearby competition. The rear view and side arrows help locate other cars. At the finish, tap **Reiniciar**, **Repetición TV** or **Garaje**. See [racing](racing.md) for gap and classification rules.
 
 Hold the phone in landscape with the screen facing you. The first usable [Core Motion gravity sample](https://developer.apple.com/documentation/coremotion/getting-processed-device-motion-data) sets straight ahead. Tap **CENTRO** while holding the phone level to recalibrate. Turn clockwise to steer right. Tilt steering has a 1.25° dead zone. A 15° turn requests about 47% of the available steering input and 30° reaches full input in either direction. The touch bar retains its linear response.
 
@@ -35,6 +37,9 @@ Hold the phone in landscape with the screen facing you. The first usable [Core M
 | **GAS** and **FRENO** | Touch higher for more throttle or braking. Slide vertically to adjust. Lifting a finger releases that pedal. |
 | Bar below the speed readout | Drag left or right for touch steering. This overrides tilt until you lift your finger. Use it when the phone is flat or motion data is unavailable. |
 | **R** and **MANO** | Hold to reverse or apply the handbrake. |
+| **+** and **−** | Shift up or down with a sequential or manual setup. For a manual change, hold **EMB.** above the clutch mark at 72%. |
+| **Omitir** or **Boxes** | Skip qualifying and start at the back. In a strategy race the same area requests or cancels service until pit control takes over. Tap the lap time in the top left to cycle the next tyre compound. |
+| **TV** | Open the replay from the top right in a race or practice, the pause menu, or the final standings. Drag the timeline to seek. Move between highlights, switch driver or lens, change speed, pause or return to driving. |
 | Camera icon and pause | Change view or open session settings. **CONTINUAR** resumes the current run. **GARAJE** opens the garage with the selected track, lighting and mode. **NUEVA TANDA** starts a new session. |
 | **TIEMPOS** and **REPETIR** during a time trial | Compare sectors and nearby corners, then review the selected turn. **GANÉ** and **PERDÍ** find the largest gains and losses. **PISTA** returns to driving. |
 
@@ -42,7 +47,7 @@ The default session is a time trial at Mount Panorama. The default **Mejor perso
 
 ## Graphics and measurement
 
-The renderer requests 60 Hz, uses one sample per pixel and draws the HUD at display resolution. In the pause menu, **RESOLUCIÓN** selects 55%, 67% (default) or 80% per axis for the scene. The MSL filter reconstructs the image. The lowest preset disables bloom and motion blur. At serious or critical thermal pressure the app temporarily requests 30 Hz and the lowest preset. Physics keeps its fixed 240 Hz step. **RENDIMIENTO** shows presentation rate, GPU time and scale while driving.
+The renderer requests 60 Hz, uses one sample per pixel and draws the HUD at display resolution. The default **Auto** setting starts at 67% resolution per axis. It checks completed GPU work in 24-frame windows and can range from 50% to 82%. It disables bloom and motion blur below 67% and avoids increasing resolution during thermal pressure. In the pause menu, **RESOLUCIÓN** also offers fixed scales of 55%, 67% and 80% per axis. The MSL filter reconstructs the image. The lowest preset disables bloom and motion blur. At serious or critical thermal pressure the app temporarily requests 30 Hz and the lowest preset. Physics keeps its fixed 240 Hz step. **RENDIMIENTO** shows presentation rate, GPU time and scale while driving.
 
 After the [Mac release build](../README.md#build-and-run), run the mobile input and offscreen checks with a physical Mac GPU.
 

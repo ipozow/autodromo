@@ -1,3 +1,8 @@
+#include "render/Headlight.h"
+float floodPower(constant FrameData& f) {
+    if(!f.climate.w) return 0.f;
+    return 1.f-smoothstep(-.079f,.106f,f.climate.w-2.f);
+}
 bool isLamp(uint mat) {
     return mat==RearLight || mat==StopLight || mat==HeadLight || mat==ReverseLight;
 }
@@ -17,7 +22,7 @@ float lampIntegrity(float3 mount,float4 panels) {
 // dim until maximum brake pressure. Values are scene-linear radiance.
 float3 lampRadiance(uint mat,constant FrameData& f) {
     if((mat==HeadLight?f.panels.x:f.panels.y)>=.98f) return 0.f;
-    if(mat==HeadLight) return float3(.713f,.931f,1.281f);
+    if(mat==HeadLight) return float3(.713f,.931f,1.281f)*(1.f+1.48f*f.climate.z);
     if(mat==ReverseLight) return float3(.86f,.93f,1.f)*(f.gear<0?2.2f:0.f);
     float running=mat==RearLight?.139f+.057f*f.conditions.x:.0027f;
     return float3(1.f,.0055f,.0017f)*(running+2.15f*float(brakeLampsOn(f.brake)));
@@ -49,6 +54,44 @@ float3 lampSpill(float2 local,float height,float4 source,bool mist) {
     float3 white=float3(.767f,.897f,1.f)*source.z*(mist?.58f:4.35f);
     float3 red=float3(1.f,.032f,.008f)*source.w*(mist?.135f:.37f);
     return (front?white:red)*falloff;
+}
+// Low beam pattern in the moving road tangent frame. A strong hot spot
+// lives just below the cutoff, with wider side spill in the foreground.
+// Damage takes out the same optical group as the visible lens.
+float3 nightBeam(float2 p,float y,float4 lamp,float3 n,float2 axis,
+                 constant BeamScreen& screen,uint receiver) {
+    float d=p.y-2.04f;
+    if(d<=0.f || d>116.f || !lamp.z) return 0.f;
+    float h=y-lamp.x-p.y*lamp.y-.578f;
+    float cutoff=.073f+d*.0087f+.15f*smoothstep(.1f,3.2f,p.x);
+    float vertical=(1.f-smoothstep(cutoff-.075f-d*.004f,cutoff+.098f+d*.023f,h))*
+                     smoothstep(-1.1f-.34f*d,-.48f-.096f*d,h);
+    float x=abs(p.x)-.67f;
+    float width=1.2f+.238f*d;
+    float side=1.f-smoothstep(.16f,1.88f,abs(x)/width);
+    float hotspot=1.f-smoothstep(.025f,.21f,abs(x)/(d+5.f));
+    float face=saturate(.32f-.68f*dot(n.xz,axis)+.47f*n.y);
+    float range=1.f-smoothstep(55.f,116.f,d);
+    float power=(.45f*side+hotspot*.73f)*vertical*face*range/(1.f+.00171f*d*d);
+    if(power>0.f && screen.mask) power*=beamVisibility(screen,receiver,p.x,d,h);
+    return float3(.848f,.942f,1.f)*power*lamp.z*smoothstep(0.f,1.62f,d);
+}
+float3 roadNight(float3 p,float3 n,constant FrameData& f) {
+    float2 offset=p.xz-f.vehicle.xz;
+    float2 local=float2(dot(offset,float2(-f.forward.z,f.forward.x)),dot(offset,f.forward.xz));
+    uint receiver=vehicleSurface?f.beams[0].source:RivalCapacity+1;
+    float3 light=nightBeam(local,p.y,f.lamps[0],n,f.forward.xz,f.beams[0],receiver);
+    if(f.race.w>0) for(uint i=0;i<RivalCapacity;++i) {
+        float4 car=f.traffic[i];
+        float2 delta=p.xz-car.xy;
+        float dist2=dot(delta,delta);
+        if(dist2>1.f && dist2<5100.f) {
+            float2 q=float2(dot(delta,float2(-car.w,car.z)),dot(delta,car.zw));
+            light+=nightBeam(q,p.y,f.lamps[i+1],n,car.zw,f.beams[i+1],receiver)*(1.f-smoothstep(1500.f,5100.f,dist2));
+            if(q.y<-2.f && dist2<28.f) light+=lampSpill(q,p.y,f.lamps[i+1],false)*2.7f;
+        }
+    }
+    return light;
 }
 float3 sprayLight(float3 p,constant FrameData& f) {
     float2 offset=p.xz-f.vehicle.xz;

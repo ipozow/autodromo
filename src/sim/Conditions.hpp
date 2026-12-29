@@ -3,8 +3,8 @@
 #include <cmath>
 
 namespace autodromo {
-// Stable values in driver settings and lap history. Each event keeps its
-// starting conditions to the finish so every driver sees the same surface.
+// Stable values in driver settings and lap history. Timed laps use a
+// fixed surface. Racing and practice can instead use a moving front.
 enum class Weather : unsigned { dry, rain, storm };
 inline constexpr const char* weatherTitle(Weather value) {
     return value==Weather::storm?"Tormenta":value==Weather::rain?"Lluvia":"Seco";

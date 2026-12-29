@@ -1,6 +1,7 @@
 #pragma once
 #include "Pipelines.hpp"
 #include "Irradiance.h"
+#include "Bindings.hpp"
 #include <vector>
 
 namespace autodromo {
@@ -17,7 +18,7 @@ inline Owned<MTL::Texture> mipView(MTL::Texture* map,unsigned first,unsigned cou
 class MaterialLevels {
     std::vector<Owned<MTL::Texture>> levels_;
 public:
-    void encode(MTL4::ComputeCommandEncoder* enc,MTL4::ArgumentTable* table,
+    void encode(api::ComputeCommandEncoder* enc,Bindings* table,
                 const Pipelines& pipes,MTL::Texture* map) {
         for(unsigned i=0;i<map->mipmapLevelCount();++i) {
             levels_.push_back(mipView(map,i,1));
@@ -26,11 +27,11 @@ public:
             auto* src=levels_[levels_.size()-2].get();
             if(src->width()!=2*dst->width() || src->height()<2)
                 throw std::runtime_error("Tamaño de textura incompatible con el filtro de materiales");
-            table->setTexture(src->gpuResourceID(),0);
-            table->setTexture(dst->gpuResourceID(),1);
+            table->setTexture(gpuTexture(src),0);
+            table->setTexture(gpuTexture(dst),1);
             enc->setComputePipelineState((src->height()%2?pipes.oddRows:pipes.reduce).get());
-            enc->setArgumentTable(table);
-            if(i>1) enc->barrierAfterEncoderStages(MTL::StageDispatch,MTL::StageDispatch,MTL4::VisibilityOptionDevice);
+            applyBindings(enc,table);
+            if(i>1) dispatchBarrier(enc);
             enc->dispatchThreads(MTL::Size(dst->width(),dst->height(),1),MTL::Size(16,16,1));
         }
     }
@@ -48,13 +49,13 @@ public:
         source_=mipView(map,0,1);
         destination_=mipView(map,1,ProbeLevels-1);
     }
-    void encode(MTL4::ComputeCommandEncoder* enc,MTL4::ArgumentTable* table,const Pipelines& pipes) const {
+    void encode(api::ComputeCommandEncoder* enc,Bindings* table,const Pipelines& pipes) const {
         static_assert(ProbeExtent==256 && ProbeLevels==6);
-        enc->barrierAfterQueueStages(MTL::StageFragment,MTL::StageDispatch,MTL4::VisibilityOptionDevice);
-        table->setTexture(source_->gpuResourceID(),0);
-        table->setTexture(destination_->gpuResourceID(),1);
+        queueBarrier(enc,MTL::StageFragment,MTL::StageDispatch);
+        table->setTexture(gpuTexture(source_.get()),0);
+        table->setTexture(gpuTexture(destination_.get()),1);
         enc->setComputePipelineState(pipes.mip.get());
-        enc->setArgumentTable(table);
+        applyBindings(enc,table);
         enc->dispatchThreadgroups(MTL::Size(ProbeExtent/32,ProbeExtent/32,6),MTL::Size(256,1,1));
     }
 };

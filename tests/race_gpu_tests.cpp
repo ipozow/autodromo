@@ -107,13 +107,24 @@ int main(int argc,char** argv) {
     auto expired=capture(nullptr);
     CHECK(changes(expired,total)>800 && sample.trackCuts==2 && sample.penalty==2.3);
     r.race=run.field();
+    // A disabled receiver must restore the same frame without a status strip.
+    auto quiet=capture(nullptr);
+    r.radio={Call::right,1,.5f};
+    CHECK(changes(quiet,capture("spa-radio"))>6500);
+    r.teamRadio=false;
+    CHECK(changes(quiet,capture(nullptr))<200);
+    r.radio={};
+    r.teamRadio=true;
     r.touch.screen={844,390,47,0,47,21};
     r.width=2532;r.height=1170;r.scale=.67f;r.preferMSL=true;
     advance(0);
     capture("phone-race");
     CHECK(sample.rivalsMain && sample.rivalsRear && !sample.metalFX && sample.width<r.width);
     advance(25.4);
-    capture("phone-eau");
+    auto phone=capture("phone-eau");
+    r.radio={Call::energy,2,.75f};
+    CHECK(changes(phone,capture("phone-radio"))>3600);
+    r.radio={};
     CHECK(sample.rivalsMain && sample.racePhase==unsigned(RacePhase::racing));
     advance(260);
     CHECK(r.race.complete());
@@ -178,5 +189,59 @@ int main(int argc,char** argv) {
     r.session.weather=Weather::storm;
     CHECK(!changes(overcast,capture(nullptr)));
     CHECK(lightDelta(renderer.readIrradiance(),cube)<.0001f);
+    // Through the tinted rear window at 1080p the passenger draw
+    // should save interior geometry without replacing visible bodywork.
+    r.race.participants=1;
+    auto passenger=capture(nullptr);
+    unsigned outside=sample.mainTriangles;
+    r.fullGrid=true;
+    auto standard=capture(nullptr);
+    std::printf("Cockpit from behind | %u -> %u main tris | %u pixels above threshold\n",
+                sample.mainTriangles,outside,changes(passenger,standard));
+    CHECK(sample.mainTriangles>outside+60000 && changes(passenger,standard)<r.width*r.height/1000);
+    auto saved=r;
+    r.fullGrid=false;
+    r.scale=.75f;
+    r.useFX=false;
+    for(Camera camera:{Camera::chase,Camera::front}) {
+        r.camera=camera;
+        r.adaptive=false;
+        auto full=capture(camera==Camera::chase?"pursuit-full":"nose-full");
+        unsigned count=sample.mainTriangles;
+        r.adaptive=true;
+        auto compact=capture(camera==Camera::chase?"pursuit-compact":"nose-compact");
+        std::printf("Adaptive body | %u -> %u main tris | %u pixels above threshold\n",
+                    count,sample.mainTriangles,changes(compact,full));
+        CHECK(sample.mainTriangles+20000<count && changes(compact,full)<r.width*r.height/1500);
+        r.pose.damage.left=.3f;
+        capture(nullptr);
+        CHECK(sample.mainTriangles==count);
+        r.pose.damage.left=0;
+    }
+    r=saved;
+    // Direct pursuit at around 120 px/m. Full lamps, glass, helmet
+    // and wipers survive the transition to the close traffic mesh.
+    r.race.participants=2;
+    r.camera=Camera::front;
+    auto& behind=r.race.opponents[0];
+    auto axis=direction(r.pose.heading);
+    auto contact=track.project(r.pose.position-5.45f*axis+2.23f*rightOf(axis));
+    Vehicle rival(track,r.race.entries[1].model);
+    rival.reset(contact.road.distance,contact.offset);
+    behind=rival.state();
+    behind.speed=r.pose.speed;
+    auto detailed=capture("spa-close-full");
+    unsigned heavy=sample.rivalTriangles;
+    CHECK(sample.rivalsMain==1);
+    r.fullGrid=false;
+    auto nearby=capture("spa-close");
+    std::printf("Close pursuit | %u -> %u competitor triangles | %u pixels above threshold\n",
+                heavy,sample.rivalTriangles,changes(nearby,detailed));
+    CHECK(sample.rivalsMain==1 && sample.rivalTriangles<heavy*.74f && sample.rivalTriangles>heavy*.35f);
+    CHECK(changes(nearby,detailed)<r.width*r.height/300);
+    behind.tumble.active=true;
+    behind.tumble.orientation=simd_quaternion(1.73f,xz(axis));
+    capture(nullptr);
+    CHECK(sample.rivalsMain==1 && sample.rivalTriangles==heavy);
     std::puts("Race scene, lights, rear traffic, local reflections, LOD, phone layout, mixed field, tyre marks and results passed.");
 }

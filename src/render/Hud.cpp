@@ -2,6 +2,7 @@
 #include "RaceHud.hpp"
 #include "ClockDisplay.hpp"
 #include "CornerPlan.hpp"
+#include "DrillLayout.hpp"
 #include <CoreText/CoreText.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <cstdio>
@@ -65,6 +66,7 @@ void map(Painter& ui,const Track& track,const Request& request,float h) {
     }
     if(request.race.active()) {
         for(unsigned id=1;id<fieldSize;++id) {
+            if(!request.race.onTrack(id)) continue;
             auto p=point(request.race.opponents[id-1].position);
             ui.circle(p,5.9f,ink);
             ui.circle(p,4.3f,driverColor(id));
@@ -160,7 +162,7 @@ void timings(Painter& ui,const Track& track,const Request& req,float w,float h) 
     ui.text(t.best?d.stamp(t.best,true):"-",x+side-13,y+134,14.2f,t.best?aqua:muted,0,1);
     ui.rect(x+14,y+142,side-27,1,V4{1,1,1,.17f});
     ui.text(req.padHints?"Y   FANTASMA":"G   FANTASMA",x+14,y+158,9.6f,muted,.62f);
-    ui.text(recording?"PRÓXIMA VUELTA":nameOf(t.mode),x+side-13,y+158,9.6f,t.mode==GhostMode::hidden?muted:cyan,.32f,1);
+    ui.text(recording?"PRÓXIMA VUELTA":t.instructor?"INSTRUCTOR":t.rival[0]?t.rival.data():nameOf(t.mode),x+side-13,y+158,9.6f,t.mode==GhostMode::hidden?muted:cyan,.32f,1);
     if(t.corner && t.corner<=track.turns().size() && !req.details) {
         auto name=track.turns()[t.corner-1].name;
         float left=w-260;
@@ -176,7 +178,7 @@ void timings(Painter& ui,const Track& track,const Request& req,float w,float h) 
             double gap=shownGap(t.cornerTime,other);
             auto size=[](double sec){return sec>=599.9995?11.2f:sec>=59.9995?12.6f:16.3f;};
             ui.text("TU CURVA",left+13,top+35,9.2f,muted,.51f);
-            ui.text(t.mode==GhostMode::best?"RÉCORD":"ANTERIOR",left+117,top+35,9.2f,cyan,.49f,.5f);
+            ui.text(t.source(t.mode==GhostMode::best?"RÉCORD":"ANTERIOR"),left+117,top+35,9.2f,cyan,.49f,.5f);
             ui.text("DIF.",w-40,top+35,9.2f,muted,.51f,1);
             ui.text(d.stamp(t.cornerTime),left+13,top+54,size(t.cornerTime),ice,-.3f);
             ui.text(d.stamp(other),left+117,top+54,size(other),cyan,-.3f,.5f);
@@ -266,7 +268,7 @@ void timings(Painter& ui,const Track& track,const Request& req,float w,float h) 
         std::snprintf(temp,sizeof temp,"%s    %s",d.stamp(splitsNow[i]),t.reference?text.change(diff):"");
         notification(label,temp,t.reference?difference(diff):aqua);
     }
-    if(!req.showScale && t.hasGhost && t.ghostDistance+3<t.distance && !t.wrongWay && req.camera==Camera::cabin) {
+    if(!req.showScale && !req.showRadio && t.hasGhost && t.ghostDistance+3<t.distance && !t.wrongWay && req.camera==Camera::cabin) {
         float gap=t.distance-t.ghostDistance;
         if(gap<200) {
             float cx=w*.5f;
@@ -288,6 +290,10 @@ void splitSheet(Painter& ui,const Track& track,const Request& request,float w,fl
     emblem(ui,x+25,y+21,21,orange);
     ui.text(t.completed?"RESULTADO DE VUELTA":"TIEMPOS",x+74,y+43,22,ice,.93f);
     ui.text(track.name(),x+890,y+39,14,ice,.92f,1);
+    if(t.corner && t.phase==TrialPhase::timed) {
+        ui.rect(x+355,y+13,211,35,aqua);
+        ui.text(request.padHints?"RB    ENTRENAR CURVA":"INTRO    ENTRENAR CURVA",x+460,y+35,12.7f,black,.29f,.5f,1);
+    }
     ui.rect(x+25,y+59,866,1,faint);
     char line[64];
     std::snprintf(line,sizeof line,"VUELTA  %02u",t.lap);
@@ -309,7 +315,7 @@ void splitSheet(Painter& ui,const Track& track,const Request& request,float w,fl
     ui.rect(x+27,y+215,261,1,faint);
     ui.text("SEC.",x+28,y+243,10.5f,muted,.6f);
     ui.text(t.completed?"TIEMPO":"ACTUAL",x+124,y+243,10.5f,muted,.6f,1);
-    ui.text(pb?"RÉCORD":"ANTERIOR",x+209,y+243,10.5f,muted,.6f,1);
+    ui.text(t.source(pb?"RÉCORD":"ANTERIOR"),x+209,y+243,10.5f,muted,.6f,1);
     ui.text("DIF. (s)",x+287,y+243,10.5f,muted,.6f,1);
     SectorClock splitsNow(t.sectorTimes),splitsThen(pb?t.bestTimes:t.lastTimes);
     for(unsigned i=0;i<3;++i) {
@@ -356,7 +362,7 @@ void splitSheet(Painter& ui,const Track& track,const Request& request,float w,fl
     auto left=x+335;
     auto title=[&](const char* label,float dx) {ui.text(label,left+dx,y+89,10.7f,muted,.44f,dx?1:0);};
     title("CURVA",0); title(t.completed?"TIEMPO":"ACTUAL",293); title("ANTERIOR",379);
-    title(t.completed?"RÉC. PREV.":"MEJOR V.",463); title("DIF. (s)",551);
+    title(t.source(t.completed?"RÉC. PREV.":"MEJOR V."),463); title("DIF. (s)",551);
     double extent=.01;
     const auto& compare=pb?t.bestCorners:t.lastCorners;
     for(unsigned i=0;i<turns.size();++i)
@@ -386,7 +392,7 @@ void splitSheet(Painter& ui,const Track& track,const Request& request,float w,fl
     bool pad=request.padHints;
     TurnHighlights peaks(t);
     if(peaks.gained.turn || peaks.lost.turn) {
-        ui.text(pb?"REF.   RÉCORD":"REF.   ANTERIOR",left,y+531,10.5f,cyan,.43f);
+        ui.text(t.instructor?"REF.   GUÍA":t.rival[0]?"REF.   RIVAL":pb?"REF.   RÉCORD":"REF.   ANTERIOR",left,y+531,10.5f,cyan,.43f);
         auto jump=[&](TurnHighlights::Result point,bool faster) {
             if(!point.turn) return;
             const char* key=faster?(pad?"IZQ.":"A"):(pad?"DER.":"D");
@@ -425,7 +431,7 @@ void traces(Painter& ui,const TurnTrace& data,const TrialView& trial,float w,boo
     char text[64];
     ui.rect(x,top,230,345,ink);
     ui.text("TU VUELTA",left,top+21,10.3f,ice,.54f);
-    if(compare) ui.text(trial.mode==GhostMode::best?"RÉCORD":"ANTERIOR",right,top+21,10.3f,cyan,.49f,1);
+    if(compare) ui.text(trial.source(trial.mode==GhostMode::best?"RÉCORD":"ANTERIOR"),right,top+21,10.3f,cyan,.49f,1);
     ui.rect(left,top+31,span,1,faint);
     auto graph=[&](int row,const char* channel,float Point::*field,const char* unit,float min,float max) {
         float y=top+52+row*66;
@@ -525,22 +531,17 @@ void timeTrace(Painter& ui,const TurnTrace& data,const TrialView& timing) {
     ui.text("DEL VÉRTICE A LA SALIDA",x+14,y+155,10.5f,muted,.47f);
     ui.text(number.change(exitGap),right,y+156,13.5f,difference(exitGap),.1f,1);
 }
-void drivingLines(Painter& ui,const Track& track,const TurnTrace& trace,const TrialView& t) {
+void traceMap(Painter& ui,const Track& track,const TurnTrace& trace,V2 origin,bool compare,
+              float carDistance,std::optional<float> targetDistance,const TurnTrace::Split* zone=nullptr) {
     using Point=CornerPlan::Point;
-    const bool compare=t.reference>0;
-    const float x=reviewLeft-294,y=compare?347:173;
-    const auto origin=V2{x+20,y+32};
     const CornerPlan map(track,trace,compare);
-    ui.rect(x,y,294,compare?211:191,ink);
-    ui.text("TRAZADAS",x+14,y+21,10.7f,ice,.67f);
-    char text[48];
-    std::snprintf(text,sizeof text,"%.0f m",trace.length);
-    ui.text(text,x+280,y+21,10.5f,muted,.35f,1);
-    ui.rect(x+14,y+27,266,97,V4{.67f,.78f,.88f,.058f});
     for(unsigned i=1;i<map.count;++i) {
         auto& a=map.samples[i-1];
         auto& b=map.samples[i];
-        ui.quad(origin+a.left,origin+a.right,origin+b.right,origin+b.left,V4{.25f,.294f,.33f,1});
+        V4 color{.25f,.294f,.33f,1};
+        if(zone && i>zone->first && i<=zone->last)
+            color=simd_mix(color,difference(zone->change),.46f);
+        ui.quad(origin+a.left,origin+a.right,origin+b.right,origin+b.left,color);
     }
     auto path=[&](V2 Point::*field,float width,V4 color) {
         auto last=origin+map.samples.front().*field;
@@ -562,9 +563,20 @@ void drivingLines(Painter& ui,const Track& track,const TurnTrace& trace,const Tr
         ui.circle(center,radius+1.2f,black);
         ui.circle(center,radius,color);
     };
-    if(compare && t.hasGhost) marker(t.ghostDistance,&Point::reference,cyan,4.4f);
-    marker(t.distance,&Point::own,ice,2.93f);
-
+    if(compare && targetDistance) marker(*targetDistance,&Point::reference,cyan,4.4f);
+    marker(carDistance,&Point::own,ice,2.93f);
+}
+void drivingLines(Painter& ui,const Track& track,const TurnTrace& trace,const TrialView& t) {
+    const bool compare=t.reference>0;
+    const float x=reviewLeft-294,y=compare?347:173;
+    const auto origin=V2{x+20,y+32};
+    ui.rect(x,y,294,compare?211:191,ink);
+    ui.text("TRAZADAS",x+14,y+21,10.7f,ice,.67f);
+    char text[48];
+    std::snprintf(text,sizeof text,"%.0f m",trace.length);
+    ui.text(text,x+280,y+21,10.5f,muted,.35f,1);
+    ui.rect(x+14,y+27,266,97,V4{.67f,.78f,.88f,.058f});
+    traceMap(ui,track,trace,origin,compare,t.distance,t.hasGhost?std::optional{t.ghostDistance}:std::nullopt);
     ui.text("KM/H",x+14,y+143,10,muted,.51f);
     ui.text("ENTRADA",x+134,y+143,9.9f,muted,.21f,1);
     ui.text("VÉRTICE",x+209,y+143,9.9f,orange,.21f,1);
@@ -582,12 +594,175 @@ void drivingLines(Painter& ui,const Track& track,const TurnTrace& trace,const Tr
     };
     speeds(y+173,"TÚ",ice,trace.lap,trace.apexKmh);
     if(compare)
-        speeds(y+195,t.mode==GhostMode::best?"RÉCORD":"ANTERIOR",cyan,trace.reference,trace.referenceApexKmh);
+        speeds(y+195,t.source(t.mode==GhostMode::best?"RÉCORD":"ANTERIOR"),cyan,trace.reference,trace.referenceApexKmh);
+}
+void coach(Painter& ui,const Advice& note,float width) {
+    if(note.own.duration<=0 || width<884) return;
+    char headline[128],action[144],detail[148];
+    const float w=std::min(450.f,width-570),x=.5f*(width+84-w),y=25;
+    auto tone=note.compared?difference(note.delta):aqua;
+    if(note.compared) {
+        double total=shownGap(note.own.duration,note.reference.duration);
+        std::snprintf(headline,sizeof headline,"ENTRENADOR    /    %+.3f s",total);
+        std::snprintf(detail,sizeof detail,"Entrada  %+.3f s      Salida  %+.3f s",note.entryDelta,shownGap(total,note.entryDelta));
+    } else {
+        std::snprintf(headline,sizeof headline,"ENTRENADOR    /    PRIMERA REFERENCIA");
+        std::snprintf(detail,sizeof detail,"Vértice  %.0f km/h      Salida  %.0f km/h",note.own.apexKmh,note.own.exitKmh);
+    }
+    switch(note.cue) {
+        case Cue::brakeEarlier:case Cue::brakeLater:
+            std::snprintf(action,sizeof action,"Prueba a frenar %.0f m %s",note.adjustment,
+                          note.cue==Cue::brakeEarlier?"antes":"más tarde");
+            break;
+        case Cue::adjustLine:
+            std::snprintf(action,sizeof action,"Vértice  /  %.1f m a la %s",std::abs(note.adjustment),note.adjustment>0?"derecha":"izquierda");
+            break;
+        case Cue::release:
+            std::snprintf(action,sizeof action,"Soltar antes el freno    /    %.0f km/h en el vértice",note.reference.apexKmh);
+            break;
+        case Cue::accelerate:
+            std::snprintf(action,sizeof action,"Prueba a dar gas %.0f m antes",note.adjustment);
+            break;
+        case Cue::repeat:std::snprintf(action,sizeof action,"Conserva esta trazada");break;
+        case Cue::exit:
+            std::snprintf(action,sizeof action,"Abre la salida para enderezar antes");break;
+        default:
+            if(note.own.brakeBefore>=0) std::snprintf(action,sizeof action,"Frenaste a %.0f m del vértice",note.own.brakeBefore);
+            else std::snprintf(action,sizeof action,"Traza un arco progresivo hasta la salida");
+    }
+    ui.rect(x,y,w,90,ink);
+    ui.rect(x,y,w,2,tone);
+    auto label=[&](const char* text,float top,float size,V4 color,float spacing) {
+        float fit=std::min(1.f,(w-28)/std::max(1.f,ui.measure(text,size,spacing)));
+        ui.text(text,x+14,y+top,size*fit,color,spacing*fit);
+    };
+    label(headline,23,11.8f,tone,.94f);
+    label(action,50,17.f,ice,.06f);
+    label(detail,74,13.5f,muted,.18f);
+}
+void drivingAdvice(char (&line)[88],const Advice& advice) {
+    switch(advice.cue) {
+            case Cue::brakeEarlier:case Cue::brakeLater:
+                std::snprintf(line,sizeof line,"Frena %.0f m %s",advice.adjustment,
+                              advice.cue==Cue::brakeLater?"más tarde":"antes");break;
+            case Cue::adjustLine:
+                std::snprintf(line,sizeof line,"Vértice %.1f m a la %s",std::abs(advice.adjustment),
+                              advice.adjustment>0?"derecha":"izquierda");break;
+            case Cue::accelerate:
+                std::snprintf(line,sizeof line,"Acelera %.0f m antes",advice.adjustment);break;
+            case Cue::release:std::snprintf(line,sizeof line,"Suelta antes el freno");break;
+            case Cue::repeat:std::snprintf(line,sizeof line,"Buena trazada");break;
+            default:std::snprintf(line,sizeof line,"Abre la salida de curva");
+        }
+}
+#include "RehearsalHud.hpp"
+bool teamMessage(Painter& ui,const Request& r,float cx,float bottom,float scale=1) {
+    auto& note=r.radio;
+    if(!r.teamRadio || !note.visible() || r.paused || r.tv.active || !r.race.active() || r.race.wrongWay) return false;
+    char buf[88];
+    auto& pit=r.race.entries[0];
+    const char* text=nullptr;
+    switch(note.call) {
+        case Call::left:text="Rival a la izquierda";break;
+        case Call::right:text="Rival a la derecha";break;
+        case Call::between:text="Rivales a ambos lados";break;
+        case Call::clear:text="Laterales libres";break;
+        case Call::caution:text="Amarilla local    /    80 km/h";break;
+        case Call::green:text="Pista libre";break;
+        case Call::box:
+            std::snprintf(buf,sizeof buf,"A boxes esta vuelta    /    %s",compoundName(pit.fitting));
+            text=buf;break;
+        case Call::flat:text="Pinchazo    /    Revisa los neumáticos";break;
+        case Call::wear:
+            std::snprintf(buf,sizeof buf,"Desgaste del %.0f%%    /    Revisa la parada",r.pose.worstWear()*100);
+            text=buf;break;
+        case Call::save:text=spec(r.car).electric()?"Ahorra batería hasta la meta":"Ahorra combustible hasta la meta";break;
+        case Call::energy:
+            std::snprintf(buf,sizeof buf,"Autonomía %.1f km    /    Adelanta la parada",r.race.range.metres*.001f);
+            text=buf;break;
+        case Call::wet:text="Más agua en pista en 35 s";break;
+        case Call::drying:text="Pista más seca en 35 s";break;
+        case Call::finalLap:
+            std::snprintf(buf,sizeof buf,"Última vuelta    /    Posición %u",r.race.position);
+            text=buf;break;
+        case Call::penalty:
+            std::snprintf(buf,sizeof buf,"Penalización total    /    +%.1f s",pit.penalty);
+            text=buf;break;
+        case Call::release:text="Salida de boxes    /    Tienes el control";break;
+        default:return false;
+    }
+    float fade=saturate((note.duration()-note.age)*5.5f);
+    V4 tint=note.urgent()?V4{1,.78f,.18f,1}:note.side()?orange:aqua;
+    tint.w=fade;
+    float font=std::min(17.f,17.f*316.f/std::max(1.f,ui.measure(text,17.f,0)));
+    float w=std::max(276.f,ui.measure(text,font,0)+85.f);
+    float left=cx-scale*w*.5f,y=bottom-scale*23;
+    ui.rect(left,y-23*scale,w*scale,46*scale,{.025f,.047f,.068f,.94f*fade});
+    ui.rect(left+(note.pan()>0?w-4:0)*scale,y-23*scale,4*scale,46*scale,tint);
+    if(note.call==Call::between) ui.rect(left+(w-4)*scale,y-23*scale,4*scale,46*scale,tint);
+    for(int i=-2;i<=2;++i) {
+        float h=(2+(3-std::abs(i))*(2.6f+1.7f*std::sin(note.age*23+i*2)))*scale;
+        ui.rect(left+(28+4*i)*scale,y-h,2.2f*scale,2*h,tint);
+    }
+    ui.text(text,left+(w+33)*.5f*scale,y+5.6f*scale,font*scale,V4{ice.x,ice.y,ice.z,fade},0,.5f);
+    return true;
+}
+void training(Painter& ui,const Request& req,float w,float h) {
+    const auto& session=req.session;
+    const auto& lap=req.trial;
+    if(!session.timed() || req.paused || req.details || w<860.f) return;
+    if(session.event.againstClock()) {
+        const auto goal=objective(session.event);
+        Display clock;
+        const float top=279;
+        bool finished=lap.justFinished && lap.elapsed<12;
+        auto medal=goal.grade(lap.last);
+        bool success=finished && medal!=Medal::none;
+        ui.rect(27,top,256,56,ink);
+        ui.rect(27,top,3,56,finished?(success?gain:loss):aqua);
+        bool first=success && lap.reward.credits>lapReward().credits;
+        char earned[64];
+        if(first && session.event.kind==EventKind::school)
+            std::snprintf(earned,sizeof earned,"LICENCIA %c    /    +%u CR",'C'-int(session.event.round),goal.bonus);
+        else if(first) std::snprintf(earned,sizeof earned,"OBJETIVO    /    +%u CR",goal.bonus);
+        else if(success) std::snprintf(earned,sizeof earned,"OBJETIVO LOGRADO");
+        ui.text(success?earned:finished?"VUELVE A INTENTARLO":goal.title,
+                41,top+20,13.5f,success?gain:ice,.1f);
+        ui.text(success?medalName(medal):"OBJETIVO",41,top+43,11.2f,success?ice:muted,.68f);
+        ui.text(clock.stamp(success?lap.last:goal.target,true),269,top+43,16.4f,aqua,.12f,1);
+        if((req.time<15.f || lap.phase==TrialPhase::approach) && !lap.brakeTurn && !req.showScale && !req.showRadio) {
+            float length=std::min(540.f,w-580.f);
+            float size=std::min(15.f,15.f*(length-22.f)/ui.measure(goal.tip,15.f));
+            ui.rect((w-length)*.5f,h-69,length,42,ink);
+            ui.text(goal.tip,w*.5f,h-43,size,ice,0,.5f);
+        }
+    }
+    if(lap.brakeTurn && !lap.wrongWay && lap.phase==TrialPhase::timed && !req.showScale && !req.showRadio) {
+        char text[96];
+        bool now=lap.brakeIn<std::max(4.f,req.pose.speed*.13f);
+        std::snprintf(text,sizeof text,"C%02u    /    FRENADA A %.0f m",lap.brakeTurn,lap.brakeIn);
+        float x=w*.5f-133;
+        ui.rect(x,h-71,266,44,ink);
+        ui.rect(x,h-30,266*saturate(1-lap.brakeIn/145.f),3,now?orange:aqua);
+        ui.text(now?"FRENA":text,w*.5f,h-44,16.4f,now?orange:ice,.45f,.5f,1);
+    } else if(lap.debrief.compared && !req.showScale && !req.showRadio && (!session.event.againstClock() || req.time>=15.f)) {
+        const auto& advice=lap.debrief;
+        char line[88];
+        drivingAdvice(line,advice);
+        auto tone=difference(advice.delta);
+        char gap[48];
+        std::snprintf(gap,sizeof gap,"C%02u    %+.3f s",lap.corner,advice.delta);
+        ui.rect(w*.5f-195,h-71,390,44,ink);
+        ui.rect(w*.5f-195,h-71,3,44,tone);
+        ui.text(gap,w*.5f-178,h-44,14.5f,tone,.22f);
+        ui.text(line,w*.5f+177,h-44,15.5f,ice,.1f,1);
+    }
 }
 void replayHUD(Painter& ui,const Track& track,const Request& r,float w,float h) {
     auto& c=r.clip;
     auto& t=r.trial;
     auto name=track.turns()[c.turn-1].name;
+    coach(ui,c.advice,w);
     Display time;
     char temp[88];
     float x=27,y=25;
@@ -601,7 +776,7 @@ void replayHUD(Painter& ui,const Track& track,const Request& r,float w,float h) 
     ui.text("TU VUELTA",x+14,y+82,10.7f,muted,.48f);
     ui.text(time.stamp(c.turnTime),x+157,y+82,16,ice,.11f,1);
     if(c.comparison) {
-        ui.text(t.mode==GhostMode::best?"RÉCORD":"ANTERIOR",x+14,y+106,10.7f,cyan,.48f);
+        ui.text(t.source(t.mode==GhostMode::best?"RÉCORD":"ANTERIOR"),x+14,y+106,10.7f,cyan,.48f);
         ui.text(time.stamp(c.comparison),x+157,y+106,16,cyan,.11f,1);
         double d=shownGap(c.turnTime,c.comparison);
         ui.text(time.change(d),x+280,y+97,21,difference(d),-.27f,1,1);
@@ -638,7 +813,7 @@ void replayHUD(Painter& ui,const Track& track,const Request& r,float w,float h) 
     std::snprintf(temp,sizeof temp,"%s   %05.2f s",c.still?"PAUSA":"TIEMPO",c.position);
     ui.text(temp,center-340,h-86,12,ice,.32f);
     std::snprintf(temp,sizeof temp,"%3.0f KM/H   /   %c",r.pose.kmh(),
-                  r.pose.gear<0?'R':spec(r.car).electric()?'D':char('0'+r.pose.gear));
+                  r.pose.gear<0?'R':!r.pose.gear?'N':spec(r.car).electric()?'D':char('0'+r.pose.gear));
     ui.text(temp,center-182,h-86,12.2f,ice,.1f);
     ui.rect(center-65,h-95,73,3.5f,faint);
     ui.rect(center-65,h-88,73,3.5f,faint);
@@ -671,7 +846,7 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
     const auto& t=r.trial;
     phone::Page page=r.clip.turn?phone::Page::replay:r.sheet?phone::Page::times:
                      r.paused?phone::Page::pause:phone::Page::drive;
-    phone::Layout l(scr,page);
+    phone::Layout l(scr,page,r.mobileControls());
     float cx=l.left+.5f*l.w,base=l.top+l.h;
     char buf[96];
     Display clock;
@@ -684,7 +859,7 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
     };
     if(page==phone::Page::drive) {
         if(r.race.active()) mobileRaceHud(ui,r,l);
-        else {
+        else if(!r.lesson.turn) {
             auto lap=l.box(times),corner=l.box(replay);
             panel(lap,ink,aqua);
             if(t.phase==TrialPhase::timed) {
@@ -707,8 +882,19 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
                                 difference(t.cornerDelta),0,1);
             } else {
                 ui.text(spec(r.car).title,corner.x+9,corner.y+21,14,ice,.7f);
-                ui.text(t.best?"RÉCORD":"SESIÓN LOCAL",corner.x+9,corner.y+39,10,muted,.35f);
+                ui.text(t.phase==TrialPhase::practice?"REPETICIÓN TV":t.best?"RÉCORD":"SESIÓN LOCAL",
+                        corner.x+9,corner.y+39,10,t.phase==TrialPhase::practice?aqua:muted,.35f);
                 if(t.best) ui.text(clock.stamp(t.best,true),corner.x+corner.w-8,corner.y+39,11,aqua,0,1);
+            }
+            if(r.session.event.againstClock()) {
+                const auto goal=objective(r.session.event);
+                bool finished=t.justFinished && t.elapsed<12;
+                auto medal=goal.grade(t.last);
+                bool success=finished && medal!=Medal::none;
+                const char* status=finished?(success?medalName(medal):"REINTENTA"):"OBJETIVO";
+                ui.rect(lap.x,lap.y+54,lap.w,24,ink);
+                ui.text(status,lap.x+8,lap.y+70,10,finished && !success?orange:aqua,.36f);
+                ui.text(clock.stamp(success?t.last:goal.target,true),lap.x+lap.w-8,lap.y+70,11.5f,ice,0,1);
             }
             if(showCorner(r)) {
                 float width=std::min(160.f,l.w*.21f);
@@ -746,6 +932,24 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
             panel(b,black,faint);
             title(b,k==reverse?"R":"MANO",ice,k==reverse?16:10);
         }
+        if(l.box(upshift).w) {
+            bool red=r.pose.rpm>spec(r.car).shiftRPM;
+            for(auto k:{upshift,downshift}) {
+                auto b=l.box(k);
+                bool up=k==upshift,held=up?s.shift>0:s.shift<0;
+                panel(b,held?aqua:black,up && red?orange:aqua);
+                title(b,up?"+":"-",held?ink:up && red?orange:ice,23);
+            }
+            if(auto b=l.box(clutch);b.w) {
+                panel(b,black,s.clutch>=.72f?aqua:muted);
+                float fill=s.clutch*(b.h-6);
+                ui.rect(b.x+3,b.y+b.h-3-fill,b.w-6,fill,{.04f,.6f,.56f,.67f});
+                ui.rect(b.x+5,b.y+b.h-.72f*b.h*.82f,b.w-10,1,aqua);
+                title(b,"EMB.",ice,10.6f);
+                std::snprintf(buf,sizeof buf,"%.0f%%",s.clutch*100);
+                ui.text(buf,b.x+b.w*.5f,b.y+b.h-10,10,aqua,.2f,.5f);
+            }
+        }
         auto rail=l.box(steer);
         panel(rail,ink,faint);
         float extent=rail.w*.5f-12;
@@ -757,14 +961,18 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
         std::snprintf(buf,sizeof buf,"%03d",int(std::lround(r.pose.kmh())));
         ui.text(buf,cx-22,y+23,21,ice,-.25f,1,1);
         ui.text("KM/H",cx-16,y+22,10,muted,.15f);
-        std::snprintf(buf,sizeof buf,"%c",r.pose.gear<0?'R':char('0'+r.pose.gear));
+        std::snprintf(buf,sizeof buf,"%c",r.pose.gear<0?'R':!r.pose.gear?'N':spec(r.car).electric()?'D':char('0'+r.pose.gear));
         ui.text(buf,cx+48,y+23,19,aqua,0,.5f,1);
         if(!s.motion && !s.manual) {
             ui.rect(cx-86,y-23,172,20,ink);
             ui.text("DESLIZA PARA GIRAR",cx,y-9,10,ice,.5f,.5f);
             y-=23;
         }
-        if(t.storage==RecordStatus::failed || (t.last && t.elapsed<4.9 && !t.wrongWay)) {
+        if(teamMessage(ui,r,cx,y-3,.60f)) y-=31;
+        if(r.lesson.turn) {
+            phoneDrill(ui,r,l,y);
+            y-=30;
+        } else if(t.storage==RecordStatus::failed || (t.last && t.elapsed<4.9 && !t.wrongWay)) {
             bool error=t.storage==RecordStatus::failed;
             const char* note=error?"ERROR AL GUARDAR":t.storage==RecordStatus::saving?"GUARDANDO":
                 t.storage==RecordStatus::saved?(t.improved?"RÉCORD GUARDADO":"VUELTA GUARDADA"):"VUELTA";
@@ -773,11 +981,26 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
             ui.text(buf,cx,y-12,11.5f,error?hud::loss:aqua,.2f,.5f);
             y-=28;
         }
-        if(s.stats || s.limited || t.wrongWay || r.audioUnavailable) {
+        else if(t.brakeTurn && t.phase==TrialPhase::timed && !t.wrongWay) {
+            bool now=t.brakeIn<std::max(4.f,r.pose.speed*.13f);
+            std::snprintf(buf,sizeof buf,"C%02u   /   FRENA EN %.0f m",t.brakeTurn,t.brakeIn);
+            ui.rect(cx-98,y-29,196,25,ink);
+            ui.rect(cx-98,y-6,196*saturate(1-t.brakeIn/145.f),2,now?orange:aqua);
+            ui.text(now?"FRENA":buf,cx,y-13,11.7f,now?orange:ice,.23f,.5f);
+            y-=29;
+        } else if(t.debrief.compared && !t.wrongWay) {
+            char note[88]{};
+            drivingAdvice(note,t.debrief);
+            std::snprintf(buf,sizeof buf,"%+.3f s    /    %s",t.debrief.delta,note);
+            ui.rect(cx-128,y-27,256,23,ink);
+            ui.text(buf,cx,y-12,std::min(11.f,245.f/ui.measure(buf,1,0)),ice,.02f,.5f);
+            y-=27;
+        }
+        if(s.stats || s.limited || t.wrongWay || r.race.wrongWay || r.audioUnavailable) {
             float fps=r.displayed?r.displayed->fps:0;
             std::snprintf(buf,sizeof buf,"%.0f FPS   /   GPU %.1f ms   /   %.0f%%",fps,metrics.latest.gpuMs,r.scale*100);
             ui.rect(cx-107,y-23,214,20,ink);
-            ui.text(t.wrongWay?"SENTIDO CONTRARIO":s.limited?"TEMPERATURA   /   30 FPS MÁX.":
+            ui.text(t.wrongWay || r.race.wrongWay?"SENTIDO CONTRARIO":s.limited?"TEMPERATURA   /   30 FPS MÁX.":
                     r.audioUnavailable?"SIN AUDIO":buf,cx,y-9,10,ice,.25f,.5f);
         }
         return;
@@ -796,11 +1019,11 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
             ui.text(value,b.x+10,b.y+b.h*.77f,13,ice,.07f);
         };
         tile(phone::Action::track,"PISTA",circuitInfo(r.selected).title,aqua);
-        tile(light,"LUZ",r.selectedLight==Light::day?"Día":r.selectedLight==Light::afternoon?"Tarde":"Atardecer",aqua);
+        tile(light,"LUZ",lightName(r.selectedLight),aqua);
         tile(mode,"SESIÓN",r.session.title(),aqua);
         if(r.session.racing()) tile(ghost,"DIFICULTAD",r.session.difficulty());
         else tile(ghost,"FANTASMA",r.ghostMode==GhostMode::hidden?"Oculto":r.ghostMode==GhostMode::previous?"Vuelta anterior":"Mejor personal");
-        tile(quality,"RESOLUCIÓN",s.limited?"55%  /  Temperatura":s.quality==0?"55%  /  Ahorro":s.quality==1?"67%  /  Normal":"80%  /  Alta");
+        tile(quality,"RESOLUCIÓN",s.limited?"55%  /  Temperatura":s.quality==0?"55%  /  Ahorro":s.quality==1?"67%  /  Normal":s.quality==2?"80%  /  Alta":"Auto  /  60 FPS");
         if(r.session.racing()) {
             std::snprintf(buf,sizeof buf,"%u %s",r.session.laps,r.session.laps==1?"vuelta":"vueltas");
             tile(inset,"DISTANCIA",buf,aqua);
@@ -808,7 +1031,7 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
         tile(mute,"SONIDO",r.audioUnavailable?"No disponible":r.muted?"Silenciado":"Activado");
         tile(stats,"RENDIMIENTO",s.stats?"Visible":"Oculto");
         tile(reset,"VOLVER A PISTA",r.race.active()?"Recolocar auto":"Anular vuelta",orange);
-        tile(times,"ANÁLISIS",t.phase==TrialPhase::practice?"Sin tiempos":"Ver tiempos");
+        tile(times,"ANÁLISIS",t.phase==TrialPhase::practice || r.race.active()?"Repetición TV":"Ver tiempos");
         tile(center,"VOLANTE",s.motion?"Centrar ahora":"Control táctil");
         constexpr const char* lenses[]{"Persecución","Cabina","Tres cuartos","Capó","Frontal","Pista"};
         tile(camera,"CÁMARA",lenses[unsigned(r.camera)]);
@@ -895,6 +1118,7 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
                 case phone::Action::gain:return "GANÉ";
                 case phone::Action::loss:return "PERDÍ";
                 case switchLap:return "VUELTA";
+                case practiceTurn:return t.corner || r.clip.turn?"ENSAYAR":"-";
                 case ghost:return "REF.";
                 case play:return !r.clip.turn?"REPETIR":r.clip.still?"SEGUIR":"PAUSA";
                 case pause:return "PISTA";
@@ -913,7 +1137,7 @@ void phoneHUD(Painter& ui,const Request& r,const Track& circuit,const Metrics& m
 
 void scaleLabel(Painter& ui,const Request& r,float x,float y) {
     char line[96];
-    const char* method=r.scale==1?"NATIVA":(r.preferMSL || !r.useFX)?"MSL":"AUTO";
+    const char* method=r.adaptive?"AUTO 60":r.scale==1?"NATIVA":(r.preferMSL || !r.useFX)?"MSL":"AUTO";
     std::snprintf(line,sizeof line,"%s    %ld%%    /    %ld × %ld",method,std::lround(r.scale*100),
                   std::lround(r.scale*r.width),std::lround(r.scale*r.height));
     ui.text(line,x,y,11.5f,aqua,.48f,.5f);
@@ -946,9 +1170,8 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
     };
     item(211,pad?"LB   MODALIDAD":"L   MODALIDAD",r.session.title(),ice);
     if(r.session.racing()) item(234,pad?"Y   DIFICULTAD":"G   DIFICULTAD",r.session.difficulty(),cyan);
-    else item(234,pad?"Y   FANTASMA":"G   FANTASMA",r.session.timed()?nameOf(r.ghostMode):"-",r.session.timed()?cyan:muted);
-    constexpr const char* lights[]={"Día","Tarde","Atardecer"};
-    item(257,pad?"RB   LUZ":"K   LUZ",lights[unsigned(r.selectedLight)],ice);
+    else item(234,pad?"Y   FANTASMA":"G   FANTASMA",r.session.timed()?r.trial.source(nameOf(r.ghostMode)):"-",r.session.timed()?cyan:muted);
+    item(257,pad?"RB   LUZ":"K   LUZ",lightName(r.selectedLight),ice);
     if(r.session.racing()) {
         char length[42];
         std::snprintf(length,sizeof length,"%u %s",r.session.laps,r.session.laps==1?"vuelta":"vueltas");
@@ -975,7 +1198,7 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
         line("IZQUIERDA",r.race.active()?"Recolocar auto":"Recolocar y anular vuelta");
         if(r.race.active()) {
             line("ARRIBA","Garaje en pausa");line("ABAJO","Datos de conducción");
-            line("MENÚ","Pausa");line("A","Repetir al terminar");
+            line("MENÚ","Pausa");line("ARRIBA EN PISTA","Repetición TV");
         } else {
             line("ARRIBA / X","Repetir y ver tiempos");
             line("DERECHA",r.autoReplay?"Ocultar miniaturas":"Mostrar miniaturas");
@@ -986,13 +1209,13 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
         line("X / ESPACIO","Reversa y freno de mano");line("C / V","Cámara y mirar atrás");
         line("R",r.trial.phase==TrialPhase::timed?"Recolocar y anular vuelta":"Recolocar coche");
         if(r.race.active()) {
-            line("B","Volver al garaje");line("ENTER","Repetir al terminar");
+            line("B","Volver al garaje");line("E","Repetición TV");
         } else {
             line("E / F","Repetir y ver tiempos");
             line("I",r.autoReplay?"Ocultar miniaturas":"Mostrar miniaturas");
         }
         line("T / H / M","Datos, interfaz y silencio");line("1 / 2 / 3","Escala 67%, 80% y 100%");
-        line("4","Rendimiento al 80% con MSL");
+        line("0 / 4","Auto 60 FPS / MSL al 80%");
     }
     ui.rect(x+410,y+316,287,38,V4{.16f,.23f,.32f,.44f});
     ui.text(pad?"ABAJO    INSPECCIONAR AUTO":"J    INSPECCIONAR AUTO",x+553,y+340,12.8f,
@@ -1000,6 +1223,7 @@ void pauseMenu(Painter& ui,const Track& track,const Request& r,float w,float h) 
     ui.rect(x+26,y+365,671,1,faint);
     ui.text(pad?"MENÚ   CONTINUAR":"P   CONTINUAR",x+28,y+400,15.6f,orange,1.f);
     if(r.trial.phase!=TrialPhase::practice) ui.text(pad?"X   TIEMPOS POR CURVA":"F   TIEMPOS POR CURVA",x+369,y+399,12.3f,aqua,.76f,.5f);
+    else ui.text(pad?(r.session.racing()?"ARRIBA EN PISTA   TV":"Y   REPETICIÓN TV"):"E   REPETICIÓN TV",x+369,y+399,12.3f,aqua,.76f,.5f);
     if(r.driver[0]) {
         ui.rect(x+523,y+373,175,42,black);
         ui.text(pad?"ARRIBA   GARAJE":"B   GARAJE",x+610,y+399,13.1f,ice,.95f,.5f);
@@ -1016,10 +1240,11 @@ void exteriorGauges(Painter& ui,const Request& request,float w,float h) {
     ui.text(temp,x+158,y+74,64,ice,-1.7f,1,1);
     ui.text("KM/H",x+155,y+95,11,muted,1.9f,1);
     ui.rect(x+173,y+31,1,58,V4{1,1,1,.28f});
-    std::snprintf(temp,sizeof temp,"%c",p.gear<0?'R':electric?'D':char('0'+p.gear));
+    std::snprintf(temp,sizeof temp,"%c",p.gear<0?'R':!p.gear?'N':electric?'D':char('0'+p.gear));
     ui.text(temp,x+202,y+72,38,electric?aqua:orange,.2f,.5f,1);
     if(electric) std::snprintf(temp,sizeof temp,"%.0f%%",100*p.battery);
-    ui.text(electric?temp:"AUTO",x+202,y+90,10,muted,.75f,.5f);
+    auto mode=request.session.setup.transmission;
+    ui.text(electric?temp:mode==Transmission::automatic?"AUTO":mode==Transmission::clutch?"MAN":"SEC",x+202,y+90,10,muted,.75f,.5f);
     for(int i=0;i<28;++i) {
         float start=x+32+i*6.84f;
         V4 color=i<25?aqua:orange;
@@ -1058,13 +1283,25 @@ void drive(Painter& ui,const Request& request,float w,float h) {
         ui.text(text,x+160,base+23,14.1f,electric?aqua:ice,.21f,1);
         ui.text(electric?"CARGA":"RPM",x+160,base+34,8.2f,muted,.6f,1);
         ui.rect(x+171,base+10,1,25,faint);
-        text[0]=p.gear<0?'R':electric?'D':char('0'+p.gear);
+        text[0]=p.gear<0?'R':!p.gear?'N':electric?'D':char('0'+p.gear);
         text[1]=0;
         ui.text(text,x+193,base+31,23,electric?aqua:orange,.24f,.5f,1);
         ui.rect(x,base+43,216,3,faint);
         ui.rect(x,base+43,216*p.throttle,3,aqua);
         ui.rect(x,base+40,216*p.brake,3,orange);
     } else exteriorGauges(ui,request,w,h);
+    if(!request.clip.duration && !request.touch.screen) {
+        char status[72];
+        const bool electric=spec(request.car).electric();
+        const auto wear=p.worstWear();
+        if(!request.race.active() && p.depleted(request.car)) std::snprintf(status,sizeof status,electric?"BATERÍA AGOTADA":"SIN COMBUSTIBLE");
+        else if(electric) std::snprintf(status,sizeof status,"%.0f kW    /    GOMA %.0f%%",p.powerKW,(1-wear)*100);
+        else std::snprintf(status,sizeof status,"%.1f L    /    GOMA %.0f%%",p.fuelL,(1-wear)*100);
+        base-=26;
+        ui.rect(w-242,base,215,23,black);
+        ui.text(status,w-134,base+15,11,wear>.75f || (electric?p.battery<.12f:p.fuelL<4)?orange:muted,.54f,.5f);
+        if(p.clutch>0) ui.rect(w-242,base+21,215*p.clutch,2,aqua);
+    }
     const auto& a=request.session.aids;
     if(a.active() || a.line) {
         base-=27;
@@ -1151,7 +1388,7 @@ void drive(Painter& ui,const Request& request,float w,float h) {
 void contactTelemetry(Painter& ui,const Pose& p,Car car,float y) {
     constexpr float x=27, width=226;
     constexpr V4 grid{.59f,.72f,.78f,.46f};
-    ui.rect(x,y,width,177,black);
+    ui.rect(x,y,width,254,black);
     ui.text("CARGA POR RUEDA",x+13,y+21,11,muted,.85f);
     ui.text("kN",x+width-13,y+21,12,ice,.4f,1);
     auto center=V2{x+width*.5f,y+87};
@@ -1182,6 +1419,14 @@ void contactTelemetry(Painter& ui,const Pose& p,Car car,float y) {
     ui.text(data,x+13,y+163,11,muted,.25f);
     std::snprintf(data,sizeof data,"LAT  %+.2f g",p.lateralG);
     ui.text(data,x+width-13,y+163,11,muted,.25f,1);
+    ui.rect(x+13,y+174,width-26,1,grid);
+    ui.text("kPa      /      GOMA      /      AGARRE",x+13,y+191,10,muted,.54f);
+    for(int i=0;i<4;++i) {
+        const auto& wheel=p.wheels[i];
+        float left=x+13+(i%2)*103, pos=y+214+22*(i/2);
+        std::snprintf(data,sizeof data,"%.0f   %.0f%%   %.2f",wheel.kPa,100*(1-wheel.wear),wheel.friction);
+        ui.text(data,left,pos,10.6f,wheel.wear>.7f || wheel.kPa<170 || wheel.kPa>275?orange:ice,.08f);
+    }
 }
 void readings(Painter& ui,const Metrics& metrics,const Request& request,float w,float h) {
     const Cadence& m=request.displayed?*request.displayed:metrics.submitted;
@@ -1190,10 +1435,16 @@ void readings(Painter& ui,const Metrics& metrics,const Request& request,float w,
     char temp[128];
     bool tall=request.details && h>=500;
     float x=right-(tall?265.f:request.displayed?144.f:167.f);
-    ui.rect(x,25,right-x,tall?(s.latency?319.f:298.f):35.f,black);
+    const bool budgetRow=tall && h>=543;
+    ui.rect(x,25,right-x,tall?(s.latency?319.f:298.f)+(budgetRow?21.f:0.f):35.f,black);
     float pos=48;
     std::snprintf(temp,sizeof temp,request.displayed?"%3.0f FPS":"%3.0f ENV/S",m.fps);
-    ui.text(m.n>=8?temp:"METAL 4",x+12,pos,14,ice,.38f);
+#ifdef AUTODROMO_METAL3
+    constexpr auto api="METAL 3";
+#else
+    constexpr auto api="METAL 4";
+#endif
+    ui.text(m.n>=8?temp:api,x+12,pos,14,ice,.38f);
     if(tall) {
         std::snprintf(temp,sizeof temp,"%.2f ms",m.lastMs);
         ui.text(m.n?temp:"N/D",right-12,pos,14,aqua,.3f,1);
@@ -1202,15 +1453,19 @@ void readings(Painter& ui,const Metrics& metrics,const Request& request,float w,
     float chartH=tall?36:14;
     ui.rect(chartX,chartY-chartH*.5f,chartW,.65f,V4{1,1,1,.38f});
     for(unsigned i=1;i<m.n;++i) {
+        auto interval=[&](unsigned k) {return m.intervals[(m.cursor+Cadence::window-m.n+k)%Cadence::window];};
         auto point=[&](unsigned k) {
-            float t=m.intervals[(m.cursor+Cadence::window-m.n+k)%Cadence::window];
-            return V2{chartX+chartW*k/(m.n-1),chartY-chartH*saturate(t/33.3333f)};
+            return V2{chartX+chartW*k/(m.n-1),chartY-chartH*saturate(interval(k)/(2*Cadence::budget))};
         };
-        ui.line(point(i-1),point(i),1.4f,aqua);
+        V2 a=point(i-1),b=point(i);
+        bool late=interval(i)>Cadence::budget;
+        ui.line(a,b,1.4f,late?orange:aqua);
+        if(late && tall) ui.circle(b,1.7f,orange);
     }
     if(!tall) return;
     if(w>=650) contactTelemetry(ui,request.pose,request.car,
-        request.hud?(request.trial.phase!=TrialPhase::practice?281.f:(request.muted || request.audioUnavailable?113.f:91.f)):25.f);
+        request.hud?(request.race.active()?(request.race.qualifying()?262.f:173.f):
+                     request.trial.phase!=TrialPhase::practice?281.f:(request.muted || request.audioUnavailable?113.f:91.f)):25.f);
     pos=119;
     auto row=[&](const char* key,const char* value) {
         ui.text(key,x+12,pos,12,muted,.54f);
@@ -1218,6 +1473,10 @@ void readings(Painter& ui,const Metrics& metrics,const Request& request,float w,
         pos+=21.f;
     };
     std::snprintf(temp,sizeof temp,"%.2f / %.2f ms",m.p95,m.p99); row("P95 / P99",m.n?temp:"N/D");
+    if(budgetRow) {
+        std::snprintf(temp,sizeof temp,"%u / %u    %.2f ms",m.overBudget,m.n,m.worstMs);
+        row(">16,67 MS / PICO",m.n?temp:"N/D");
+    }
     std::snprintf(temp,sizeof temp,"%.2f ms",s.cpuMs); row("CPU METAL",temp);
     std::snprintf(temp,sizeof temp,"%.2f ms",s.gpuMs); row("GPU",s.gpuMs<0?"N/D":temp);
     std::snprintf(temp,sizeof temp,"%.3f ms",s.physicsMs); row("FÍSICA · 240 Hz",temp);
@@ -1238,8 +1497,8 @@ Atlas Atlas::build() {
         float em=face?128.f:52.f;
         auto font=CTFontCreateWithName(face?CFSTR("AvenirNext-BoldItalic"):CFSTR("AvenirNext-DemiBold"),em,nullptr);
         for(UniChar c=32;c<256;++c) {
-            constexpr std::u16string_view headline=u" :.+-/%ÁÉÍÓÚÜÑ";
-            if((c>126 && c<160) || (face && (c<'0' || c>'9') && (c<'A' || c>'Z') &&
+            constexpr std::u16string_view headline=u" :.,+-/%°ºª#?±ÁÉÍÓÚÜÑáéíóúüñ";
+            if((c>126 && c<160) || (face && (c<'0' || c>'9') && (c<'A' || c>'Z') && (c<'a' || c>'z') &&
                                     headline.find(c)==headline.npos)) continue;
             CGGlyph g;
             if(!CTFontGetGlyphsForCharacters(font,&c,&g,1)) continue;
@@ -1292,7 +1551,7 @@ Mask Atlas::instruments() {
         CGContextRestoreGState(sheet.cg);
         CFRelease(font);
     };
-    constexpr std::u16string_view digits=u"0123456789:.+-VS",dash=u"0123456789DR+-/%";
+    constexpr std::u16string_view digits=u"0123456789:.+-VS",dash=u"0123456789DRN-/%";
     for(unsigned i=0;i<digits.size();++i) {
         draw(digits.substr(i,1),32+i*64,80,87,50,CFSTR("AvenirNext-DemiBold"));
         draw(dash.substr(i,1),32+i*64,273,92,55,CFSTR("AvenirNext-Bold"));
@@ -1306,9 +1565,9 @@ Mask Atlas::instruments() {
     return std::move(sheet.mask);
 }
 Mask Atlas::banner(bool mount,Car model,bool spa) {
-    Canvas sheet(2048,960);
+    Canvas sheet(2048,1120);
     auto font=CTFontCreateWithName(CFSTR("AvenirNext-HeavyItalic"),spa?98:103,nullptr);
-    CGContextTranslateCTM(sheet.cg,0,800);
+    CGContextTranslateCTM(sheet.cg,0,960);
     std::u16string_view name=spa?u"SPA-FRANCORCHAMPS":mount?u"MOUNT PANORAMA":u"BAHÍA CLARA";
     float x=0;
     std::array<CGGlyph,32> glyphs{};
@@ -1394,11 +1653,44 @@ Mask Atlas::banner(bool mount,Car model,bool spa) {
         CFRelease(type);
         ++tile;
     }
+    // Seventh strip. The same filtered outlines print on the door and
+    // bonnet, including the close-ups in the garage and in pit service.
+    CGContextTranslateCTM(sheet.cg,0,-160);
+    auto decal=[&](std::u16string_view label,float center,float height,float width) {
+        auto type=CTFontCreateWithName(CFSTR("AvenirNext-HeavyItalic"),height,nullptr);
+        CGFloat pen=0;
+        for(unsigned j=0;j<label.size();++j) {
+            UniChar ch=label[j];
+            CTFontGetGlyphsForCharacters(type,&ch,&glyphs[j],1);
+            points[j]=CGPointMake(pen,0);
+            CGSize advance;
+            CTFontGetAdvancesForGlyphs(type,kCTFontOrientationHorizontal,&glyphs[j],&advance,1);
+            pen+=advance.width;
+        }
+        CGRect bounds=CTFontGetBoundingRectsForGlyphs(type,kCTFontOrientationHorizontal,glyphs.data(),nullptr,1);
+        auto last=CTFontGetBoundingRectsForGlyphs(type,kCTFontOrientationHorizontal,glyphs.data()+label.size()-1,nullptr,1);
+        CGFloat left=bounds.origin.x,right=points[label.size()-1].x+CGRectGetMaxX(last);
+        CGContextSaveGState(sheet.cg);
+        CGContextTranslateCTM(sheet.cg,center,80.-.5*CTFontGetCapHeight(type));
+        CGContextScaleCTM(sheet.cg,width/(right-left),1);
+        CGContextTranslateCTM(sheet.cg,-.5*(right+left),0);
+        CTFontDrawGlyphs(type,glyphs.data(),points.data(),label.size(),sheet.cg);
+        CGContextRestoreGState(sheet.cg);
+        CFRelease(type);
+    };
+    constexpr std::u16string_view numbers=u"0123456789";
+    for(unsigned n=0;n<10;++n) decal(numbers.substr(n,1),48+n*96,152,n==1?59:83);
+    unsigned team=0;
+    for(auto brand:{u"SURCO",u"CUMBRE",u"ATRIA"}) decal(brand,1140+360*team++,95,316);
     return std::move(sheet.mask);
 }
 unsigned drawHUD(std::span<OverlayVertex> vertices,const Atlas& atlas,const Track& track,
                  const Request& request,const Metrics& metrics) {
+    if(request.podium()) return request.hud?podiumHud(vertices,atlas,request,track):0;
+    if(request.tv.active) return broadcastHud(vertices,atlas,request,track);
     if(request.garage) return drawGarage(vertices,atlas,request);
+    if(request.service() && !request.paused) return request.hud?serviceHud(vertices,atlas,request):0;
+    if(request.duel.dialog()) return duelDialog(vertices,atlas,request);
     if(request.inspecting) return inspection(vertices,atlas,request);
     if(request.race.pending() || (request.finished() && (request.hud || request.paused || request.touch.screen)))
         return results(vertices,atlas,request,track);
@@ -1418,26 +1710,37 @@ unsigned drawHUD(std::span<OverlayVertex> vertices,const Atlas& atlas,const Trac
         splitSheet(ui,track,request,w,h);
         return ui.count;
     }
-    if(request.hud) {
+    if(request.hud || request.lesson.frozen() || (request.duel.active && (request.duel.delayed || request.race.countdown()))) {
         ui.quad(V2{27,25},V2{296,25},V2{283,80},V2{27,80},black);
         emblem(ui,42,42,21,orange);
         ui.text(track.name(),88,49,track.spa()?14.75f:16.6f,ice,track.spa()?.71f:1.04f);
         char label[64];
-        std::snprintf(label,sizeof label,"%s  /  %s  /  %s",spec(request.car).title,circuitInfo(track.id()).lengthLabel,weatherTitle(request.session.weather));
+        std::snprintf(label,sizeof label,"%s  /  %s  /  %s",spec(request.car).title,circuitInfo(track.id()).lengthLabel,request.session.changing()?(request.climate().rain>.78f?"Tormenta":request.climate().rain>.02f?"Lluvia":request.climate().film>.055f?"Húmedo":"Seco"):weatherTitle(request.session.weather));
         ui.text(label,89,67,10,muted,.81f);
-        map(ui,track,request,h);
+        if(!request.details || h>755) map(ui,track,request,h);
         if(request.race.active()) raceHud(ui,request,w,h);
-        else timings(ui,track,request,w,h);
+        else if(!request.lesson.turn) timings(ui,track,request,w,h);
         drive(ui,request,w,h);
+        if(request.lesson.turn) {
+            drillHud(ui,track,request,w,h);
+            if(request.performance || request.details) readings(ui,metrics,request,w,h);
+            return ui.count;
+        }
+        training(ui,request,w,h);
         if(request.showScale && !request.paused && w>888) {
             ui.rect(w*.5f-141,h-59,282,32,black);
             scaleLabel(ui,request,w*.5f,h-38);
-        } else if(request.hints && !request.trial.hasGhost && request.time<12.f && !request.paused && w>888) {
+        } else if(request.showRadio && !request.paused && w>888) {
+            ui.rect(w*.5f-135,h-61,270,36,ink);
+            ui.text(request.teamRadio?"RADIO DE BOXES    /    ACTIVADA":"RADIO DE BOXES    /    DESACTIVADA",
+                    w*.5f,h-38,12.4f,request.teamRadio?aqua:muted,.38f,.5f);
+        } else if(w>888 && !teamMessage(ui,request,w*.5f,h-26) && request.hints && !request.duel.active && !request.session.event.againstClock() && !request.trial.brakeTurn && !request.trial.hasGhost && request.time<12.f && !request.paused) {
             ui.rect(w*.5f-190,h-59,380,32,black);
             ui.text(request.padHints?"RT / LT   PEDALES     RB   CÁMARA     MENÚ   PAUSA":"WASD   CONDUCIR     C   CÁMARA     T   DATOS     P   PAUSA",w*.5f,h-38,11,ice,.38f,.5f);
         }
         if(request.muted || request.audioUnavailable)
-            ui.text(request.audioUnavailable?"AUDIO NO DISPONIBLE":"SIN AUDIO",31,request.race.active()?384:request.trial.phase!=TrialPhase::practice?268:101,11,ice,.46f);
+            ui.text(request.audioUnavailable?"AUDIO NO DISPONIBLE":"SIN AUDIO",31,request.race.active()?
+                    (request.details?(request.race.qualifying()?532:443):384):request.trial.phase!=TrialPhase::practice?268:101,11,ice,.46f);
     }
     if((request.hud && request.performance) || request.details) readings(ui,metrics,request,w,h);
     if(request.paused) pauseMenu(ui,track,request,w,h);

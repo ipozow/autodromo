@@ -10,6 +10,27 @@ Use `./tools/check_metal.sh out/local-check` on a trusted checkout to build the 
 
 The [iPhone checks](iphone.md#graphics-and-measurement) include a CPU test for tilt, touch and safe areas (`input.phone`) and an offscreen Mac GPU test for the mobile HUD, timing and replay (`metal4.phone`). Physical iPhone tests are separate.
 
+## 0.7 checks
+
+Use the `compat` preset on a Mac running macOS 15. Use `release` on macOS 26 for Metal 4. Test names prefixed `metal4.` are retained for both render backends. Check the device log for the actual API.
+
+```sh
+cmake --preset compat
+cmake --build --preset compat
+ctest --preset compat -LE gpu --output-on-failure
+ctest --preset compat -L gpu --output-on-failure
+build/compat/targets_tests assets --all
+cmake --build --preset compat --target stint_sweep
+build/compat/stint_sweep assets > build/stints.csv
+python3 tools/fps.py --out build/budget --paced --adaptive
+```
+
+Use the six scenes in [the frame-budget check](../tools/fps.py). The short run starts one Spa session in the rain and a second at 95 s, when sunlight returns over a film of water. A longer test with `--frames 4500` covers 75 s in each scene. For presentation times repeat with `--display` instead of `--paced` on a 1920 × 1080 panel. The optional `--latency 1` or `--latency 2` controls the display request. Compare the actual rate, longest run of late frames, resolution changes, and the callback-to-presentation times. A forced queue preference does not change the 16.67 ms pass threshold.
+
+The [season check](../tests/season_tests.cpp) opens a new temporary record book, takes three licence tests and completes both calendars using actual throttle, brake and steering inputs. It reopens the profile before each event, buys the Bruma and a power kit, changes the paint, signs contracts, verifies payments and checks that the next objective is the weekly event. The [workshop suite](../tests/workshop_tests.cpp) separately exercises old schemas, repeated writes, countback, purchases and season history.
+
+The [stint sweep](../tools/Stints.cpp) drives six cars through three- and five-lap races. The full matrix covers 96 cases across four cars, three tracks and four weather schedules. `--quick` checks the twelve moving-front cases with the longer race. Run [league checks](league.md#operator-notes) with a temporary loopback host. The [telemetry guide](telemetry-reference.md) describes independent physical measurements and limitations. Use [performance.md](performance.md) to distinguish offscreen completion, GPU service and display timestamps.
+
 ## Development builds
 
 ```sh
@@ -46,7 +67,7 @@ After a release build, `ctest --preset release -LE gpu` selects CPU tests and `c
 | metal4.conditions | Light and rain, wipers, spray, guide, attached shadows, heat, dents, inspection, provisional results and saved payments |
 | input.garage | Profiles, naming, selection, history, input navigation and safe-area hit tests |
 | metal4.garage | Car selection and rotation, desktop and mobile garage pages with API and shader validation |
-| app.garage_events, app.session_events | 42 steps with AppKit key and mouse events, 21 gamepad actions, private Metal targets and disposable records |
+| app.garage_events, app.session_events | 48 steps with AppKit key and mouse events, handbook navigation, 21 gamepad actions, private Metal targets and disposable records |
 | dynamics.panorama, trial | Track geometry, projection, grade, interpolated crossings, sectors, corner timing, seeking, record integrity and save failures |
 | dynamics.keyboard, worker | Interleaved arrow and WASD presses, sub-tick steering taps, reversal, throttle modulation, stick range, scripted laps, automatic replays, pause and resume |
 | audio.synthesis | Count-in cues, surrounding engines, surface response, stereo motion, Doppler and continuity across 137-sample blocks |
@@ -81,6 +102,8 @@ build/release/keyboard_tests assets --sweep
 The first command compares 288 time trials, including identical input with and without the projected guide. The next three commands cover 648 races. The final two commands run 36 fleet laps and 250 paired steering comparisons. The optional `--fleet-stress` diagnostic includes a known loss of control by the automated driver. See [additional stress case](dynamics.md#additional-stress-case).
 
 ### Race and time-trial telemetry
+
+Use the [five-lap weekend](performance.md#measure-a-complete-race) for a session with a moving front, qualifying and a stop. The lap summary in `tools/medir.py --race` lists tyres, maximum water film, peak wheel wear and remaining fuel or battery. A local yellow or pit service is marked if the player experienced it during that lap.
 
 Use the [two end-to-end commands](performance.md#full-race-and-personal-ghost) to collect a full classification and a ghost comparison. With `--race`, the analyzer verifies the complete grid, race and finish sequence. It takes position, crossing, penalties and official time from the final classification. It measures driving performance over the active racing frames, excluding time spent waiting for a decision after the line. A recovery or a track cut can leave the last lap quicker than the best eligible lap or leave the driver without any eligible lap.
 
@@ -218,7 +241,11 @@ cmake --build --preset release --target make_preview
 ./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Spa.mp4 --spa-race
 ./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Conditions.mp4 --conditions
 ./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Recovery.mp4 --recovery
+./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Weekend.mp4 --weekend
+./build/release/make_preview build/release/Autodromo.app/Contents/Resources build/Impact.mp4 --impact
 ```
+
+The [weekend edit](../tools/Weekend.hpp) combines race, pit lane, wet conditions, garage and podium shots. Use `--weekend-stills` or `--impact-stills` with an output directory to inspect the cuts. The impact edit follows a severe lateral collision through free rotation and inspection.
 
 The [recovery clip](../tools/Recovery.hpp) compares two Filo V8 runs on the wet Bahía Clara straight. Both start 65 m before the line and 4.5 m left of center. The left wheels cross the wet kerb as the driver steers right at 120 km/h. After 152 steps (633 ms) both drivers release the throttle and right arrow. The second presses left 100 ms later for 350 ms. All four assistance switches are off. The first cut is real time. The second shows one 240 Hz sample per video frame at 60 fps and holds the comparison at 600 ms. The line plot shows absolute chassis sideslip, computed from longitudinal and lateral velocity. The steering keys are the actual digital inputs. Each stereo channel carries the corresponding car with pitch preserved at the sampled RPM. The renderer supplies both views. The capture tool adds the explanatory graphics offline.
 
@@ -235,11 +262,11 @@ cmake --build --preset release
 python3 tools/verificar_entrega.py out/local
 ```
 
-Use an empty destination. The packager installs the bundle, checks arm64, verifies the ad hoc signature and checks the asset digests and notices. It produces `Autodromo-arm64.zip`, `Autodromo-fuentes.zip` and a local `SHA256SUMS` that also covers unpacked resources. The public download manifest covers downloadable archives only. The local app has no Developer ID notarization.
+Use a fresh destination. To package an existing compatibility build run `AUTODROMO_PRESET=compat ./tools/empaquetar.sh out/local`. The packager installs the bundle, checks arm64, verifies the ad hoc signature and checks the asset digests and notices. It produces `Autodromo-arm64.zip`, `Autodromo-fuentes.zip`, the standalone `Autodromo-Liga.zip` and a local `SHA256SUMS` that also covers unpacked resources. The public download manifest covers downloadable archives only. The local app has no Developer ID notarization.
 
 In a Git checkout the source packager reads the working contents of tracked files. Review and stage intended additions first. It includes community files and licenses. Build products and full measurement records stay out. An offline extraction can reconstruct the archive using a restricted source file list.
 
-The verification script checks both ZIPs, installs into a temporary path with spaces, rebuilds the app and both optional video exporters with CMake, runs CTest and report tests, checks the corner times used by the short edit and verifies eight captures from each app. On the same reference machine add `--exact` to compare all sixteen images with the checked-in PNGs. The rebuilt Metal tests then render six more references with the packaged assets. They cover the garage, circuit selection, race setup, weather and aids, rewards and impact inspection. The test driver's receipt times are fixed in local time for these screenshots. The verifier also compares generated assets, license files and the repacked source ZIP byte for byte. Signed executables and app ZIP metadata can differ between builds.
+The verification script checks the three ZIPs, installs into a temporary path with spaces, rebuilds the app and both optional video exporters with CMake, runs CTest and report tests, checks the corner times used by the short edit and verifies eight captures from each app. On the same reference machine add `--exact` to compare all sixteen images with the checked-in PNGs. The rebuilt Metal tests then render six more references with the packaged assets. They cover the garage, circuit selection, race setup, weather and aids, rewards and impact inspection. The test driver's receipt times are fixed in local time for these screenshots. The verifier also compares generated assets, license files and the repacked source ZIP byte for byte. Signed executables and app ZIP metadata can differ between builds.
 
 ## Historical evidence
 

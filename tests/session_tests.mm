@@ -50,7 +50,7 @@ void garage(MTL::Device* gpu,Options config) {
     {
         Drive game(gpu,config);
         submit(game);
-        CHECK(game.panel()==Panel::garage && game.idle());
+        CHECK(game.panel()==Panel::garage && game.idle() && !game.steeringLive());
         game.press(.58f,.41f);
         CHECK(game.rotating());
         game.rotate(.18f);
@@ -68,14 +68,22 @@ void garage(MTL::Device* gpu,Options config) {
         CHECK(!game.garage() && !game.paused() && !game.change() && game.view().car==Car::cala);
         submit(game,{.throttle=1});
         CHECK(game.view().trial.phase==TrialPhase::approach && game.view().trial.best==0);
+        game.key(Key::add,true);
+        game.key(Key::add,false);
+        submit(game);
+        CHECK(game.view().showRadio && !game.view().teamRadio && game.view().radio.call==Call::none);
         game.key(Key::garage,true);
         game.key(Key::garage,false);
-        CHECK(game.garage() && game.garage()->canResume);
+        CHECK(game.garage() && game.garage()->canResume && !game.garage()->teamRadio);
+        click(game,A::settings);
+        click(game,A::aid,4);
+        click(game,A::done);
+        CHECK(game.garage()->teamRadio);
         submit(game);
         auto when=game.view().time;
         click(game,A::resume);
         submit(game);
-        CHECK(!game.paused() && game.view().time>=when);
+        CHECK(!game.paused() && game.view().time>=when && game.view().teamRadio);
         pad(game,Button::menu);
         pad(game,Button::up);
         CHECK(game.garage());
@@ -210,7 +218,7 @@ void classified(MTL::Device* gpu,Options config,bool returnHome) {
     config.profiles=true;
     config.driverName="Invitado";
     config.circuit=Circuit::spa;
-    config.session={Discipline::race,1,2};
+    config.session={Discipline::race,1,returnHome?0u:2u};
     config.view.width=1266;
     config.view.height=585;
     Drive game(gpu,config);
@@ -219,9 +227,68 @@ void classified(MTL::Device* gpu,Options config,bool returnHome) {
     game.touchState(mobile);
     submit(game);
     const auto& view=game.view();
-    CHECK(game.idle() && view.race.complete() && view.race.entries[0].finish>0);
+    CHECK(view.race.complete() && view.race.entries[0].finish>0);
+    if(returnHome) CHECK(view.onPodium());
+    if(view.onPodium()) {
+        CHECK(view.podium() && !game.idle());
+        double seconds=view.race.seconds;
+        bool muted=view.muted, graphics=view.hud;
+        for(int i=0;i<2;++i) {
+            for(auto key:{Key::mute,Key::hud}) {game.key(key,true);game.key(key,false);}
+            CHECK(view.podium() && view.muted==(i?muted:!muted) && view.hud==(i?graphics:!graphics));
+        }
+        game.press(.4f,.5f);
+        game.release();
+        submit(game);
+        CHECK(!view.podium() && game.idle());
+        ResultsLayout layout(view.width,view.height,view.touch.screen);
+        auto b=layout.podium;
+        game.press((b.x+.5f*b.w)*layout.scale/view.width,(b.y+.5f*b.h)*layout.scale/view.height);
+        game.release();
+        submit(game);
+        CHECK(view.podium() && !game.idle());
+        for(auto key:{Key::confirm,Key::camera,Key::pause}) {
+            game.key(key,true);
+            game.key(key,false);
+            submit(game);
+            CHECK(view.podium()==(key==Key::camera));
+        }
+        game.button(Button::rightShoulder,true);
+        game.button(Button::rightShoulder,false);
+        submit(game);
+        CHECK(view.podium() && view.race.seconds==seconds);
+        game.suspend();
+        CHECK(!view.podium() && view.paused && game.idle());
+    }
+    CHECK(game.idle());
     CHECK(!view.trial.best && !view.trial.hasGhost && !game.garage());
     auto finishTime=view.race.seconds;
+    auto tap=[&](Key key) {game.key(key,true);game.key(key,false);submit(game);};
+    ResultsLayout buttons(view.width,view.height,view.touch.screen);
+    auto tv=buttons.inspect;
+    game.press((tv.x+tv.w*.5f)*buttons.scale/view.width,(tv.y+tv.h*.5f)*buttons.scale/view.height);
+    game.release();
+    submit(game);
+    CHECK(game.broadcasting() && game.panel()==Panel::replay && !game.idle() && !game.steeringLive());
+    game.scrub(.46f);
+    submit(game);
+    tap(Key::handbrake);
+    CHECK(game.idle());
+    tap(Key::ghost);
+    CHECK(!game.idle());
+    game.button(Button::leftShoulder,true);
+    game.button(Button::leftShoulder,false);
+    submit(game);
+    CHECK(game.panel()==Panel::replay && !game.idle());
+    tap(Key::down);
+    tap(Key::camera);
+    tap(Key::details);
+    game.key(Key::left,true);
+    submit(game);
+    CHECK(!game.idle());
+    game.key(Key::left,false);
+    tap(Key::replay);
+    CHECK(game.panel()==Panel::pause && view.race.seconds==finishTime);
     game.press(.5f,.4f);
     submit(game);
     CHECK(game.paused() && view.race.seconds==finishTime);
@@ -250,11 +317,48 @@ void classified(MTL::Device* gpu,Options config,bool returnHome) {
     game.button(Button::x,false);
     game.button(Button::y,true);
     game.button(Button::y,false);
-    CHECK(view.session.laps==3 && view.session.level==0);
+    CHECK(view.session.laps==3 && view.session.level==(config.session.level+1)%3);
     game.button(Button::b,true);
     game.button(Button::b,false);
     submit(game);
-    CHECK(!view.paused && view.session==config.session && view.race.countdown());
+    CHECK(!view.paused && view.session==config.session && view.race.countdown() && !game.steeringLive());
+    finish(game);
+}
+void paddles(MTL::Device* gpu,Options config) {
+    config.session={Discipline::race,3,1};
+    config.session.weekend.strategy=true;
+    config.session.setup.transmission=Transmission::clutch;
+    Drive game(gpu,config);
+    auto& view=game.view();
+    auto waitFor=[&](auto condition,double limit,Controls controls={}) {
+        auto until=Clock::now()+std::chrono::duration<double>(limit);
+        do {
+            submit(game,controls);
+            if(condition()) return;
+            std::this_thread::sleep_for(15ms);
+        } while(Clock::now()<until);
+        CHECK(condition());
+    };
+    waitFor([&]{return view.race.phase==RacePhase::racing;},7);
+    CHECK(!view.race.entries[0].callPit);
+    game.button(Button::down,true);
+    game.button(Button::down,false);
+    waitFor([&]{return view.race.entries[0].choice==Compound::road;},2);
+    CHECK(!view.details);
+    game.button(Button::right,true);
+    waitFor([&]{return view.race.entries[0].callPit;},2);
+    game.button(Button::right,false);
+    auto phase=view.race.seconds;
+    waitFor([&]{return view.race.seconds>phase+.05;},2);
+    waitFor([&]{return !view.race.entries[0].callPit;},2,{.pit=true});
+    game.button(Button::x,true);
+    game.button(Button::rightShoulder,true);
+    waitFor([&]{return view.pose.gear==2;},2);
+    game.button(Button::rightShoulder,false);
+    game.button(Button::x,false);
+    phase=view.race.seconds;
+    waitFor([&]{return view.race.seconds>phase+.38;},2);
+    waitFor([&]{return view.pose.gear==1;},2,{.shift=-1,.clutch=1});
     finish(game);
 }
 void keyboard(MTL::Device* gpu,Options config) {
@@ -262,7 +366,7 @@ void keyboard(MTL::Device* gpu,Options config) {
     Drive game(gpu,config);
     submit(game);
     auto& v=game.view();
-    CHECK(game.panel()==Panel::driving && v.selected==Circuit::panorama);
+    CHECK(game.panel()==Panel::driving && v.selected==Circuit::panorama && game.steeringLive());
     CHECK(v.trial.phase==TrialPhase::approach && v.session.timed() && v.autoReplay);
     CHECK(v.ghostMode==GhostMode::best && !v.trial.hasGhost);
     game.key(Key::replay,true);
@@ -326,7 +430,7 @@ void keyboard(MTL::Device* gpu,Options config) {
     game.suspend();
     submit(game);
     auto pausedTime=v.time;
-    CHECK(game.idle() && game.panel()==Panel::pause);
+    CHECK(game.idle() && game.panel()==Panel::pause && !game.steeringLive());
     game.key(Key::inspect,true);
     game.key(Key::inspect,false);
     CHECK(v.inspecting && game.idle());
@@ -453,6 +557,21 @@ void review(MTL::Device* gpu,Options config) {
     CHECK(v.trial.mode==GhostMode::best && v.trial.hasGhost);
     press(Key::times);
     CHECK(game.panel()==Panel::times && v.trial.elapsed==time);
+    auto pc=v.pose;
+    press(Key::confirm);
+    CHECK(game.panel()==Panel::driving && v.lesson.turn==14 && v.lesson.frozen());
+    auto launch=v.pose.position;
+    press(Key::reset);
+    CHECK(v.lesson.attempt==2 && simd_distance(v.pose.position,launch)<.001f);
+    press(Key::pause);
+    CHECK(game.panel()==Panel::times && v.trial.elapsed==time && !v.lesson.turn);
+    CHECK(simd_distance(pc.position,v.pose.position)<.001f && pc.fuelL==v.pose.fuelL);
+    game.button(Button::rightShoulder,true);
+    game.button(Button::rightShoulder,false);
+    submit(game);
+    CHECK(game.panel()==Panel::driving && v.lesson.turn==14 && v.lesson.attempt==1);
+    press(Key::times);
+    CHECK(game.panel()==Panel::times && v.trial.elapsed==time && v.selectedTurn==14);
     press(Key::left);
     CHECK(v.selectedTurn==11 && v.trial.elapsed==time);
     press(Key::right);
@@ -496,6 +615,7 @@ int main(int argc,char** argv) {
         @autoreleasepool {garageReference(gpu.get(),config);}
         @autoreleasepool {classified(gpu.get(),config,true);}
         @autoreleasepool {classified(gpu.get(),config,false);}
+        @autoreleasepool {paddles(gpu.get(),config);}
         @autoreleasepool {keyboard(gpu.get(),config);}
         @autoreleasepool {review(gpu.get(),config);}
         @autoreleasepool {gamepad(gpu.get(),config);}

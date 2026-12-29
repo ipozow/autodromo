@@ -373,3 +373,29 @@ The [sound](sound.md) follows a 75 ms average. Each side keeps four integrals co
 The probe draws geometry within 68 m of each bounding sphere. The near sun pass uses 94 m. Both formerly scanned all non-wire ranges at every submission. [LocalLightRanges](../src/render/Coverage.hpp) reserves room once and retains the original order. It rebuilds when the query point moves more than 48 m from the cached centre. The broad phase includes that extra distance and a rounding margin. Each pass still uses its own exact distance and LOD rule. The static sun map scans the original scene once.
 
 The CPU also regenerates the phase of spray particles at each draw, including during replay. [TireTrail](../src/sim/TireTrail.hpp) now divides the float inputs in double precision before subtracting the nearest multiple of the period with one fused operation. A float reciprocal changed the direction of some particles at the half-period boundary. The [replay test](../tests/trial_tests.cpp) checks both sides of these boundaries, ties and signed zero against the previous remainder function.
+
+## 067 · Keep the tyre solver in charge
+
+[ContactDynamics](../src/sim/ContactDynamics.hpp) resolves impulse and moment at a point on the overlapping bodies. A supported vehicle uses its longitudinal, lateral and vertical motion, yaw and the suspension's pitch and roll. A tumbling car uses its own world velocity and inertia tensor. The hull test includes height and attitude so that cars passing above one another can miss. The same response works for the local driver and rivals. The solver still has a fixed 240 Hz step.
+
+[Setup](../src/sim/Setup.hpp) describes the cold car. [Stint](../src/sim/Stint.hpp) tracks energy and tyre condition over time. The [workshop](../src/sim/Workshop.cpp) and a live race use the same vehicle definitions. A held-out [steering comparison](telemetry-reference.md) bounds one part of the tyre model. Its error does not measure rollover, damage, wet traction or wheel feedback.
+
+## 068 · Separate the season from a visit to the track
+
+[Campaign](../src/sim/Campaign.hpp) describes the permitted car, conditions, qualifying, rewards and progression. [Weekend](../src/sim/Weekend.cpp) handles track activity such as qualifying and service. The garage can inspect results after a restart. The [season test](../tests/season_tests.cpp) closes and reopens the driver record between events and earns the next licence or entry through the normal simulation.
+
+A corner rehearsal has a different lifetime. [TurnTrace](../src/sim/Coach.hpp) stores 65 evenly spaced passages. Progress is measured from the entry, so a later starting time never counts as a braking mistake. A 16-interval window finds a part of the turn where the driver lost time. The chart, track line and text refer to that same part of the road. [DrillLayout](../src/render/DrillLayout.hpp) owns the wide and compact report positions used by both the renderer and mouse.
+
+## 069 · Film a race from recorded state
+
+[RaceTape](../src/sim/Broadcast.hpp) retains 45 seconds at 40 Hz and an older race history at 10 Hz for up to 30 minutes. Its keys contain the car poses, field, tyre marks and simulation ticks. [Highlights](../src/sim/Highlights.cpp) maintains an event index. A camera cut can change subject and lens without running physics again. The clip editor replays the chosen time range through the renderer, synthesizes sound at the new cursor and sends frames to the [movie writer](../src/app/MovieWriter.hpp). The [photo pass](../src/render/Photography.cpp) samples one paused scene across the lens. Neither export changes race results.
+
+[WaterLine](../src/sim/WaterLine.hpp) records rear tyre sweeps at circuit stations. Rain replenishes the cells against one session clock. The three-level tree copies only the written path while a replay or a render request holds an older root. A 128 by 256 byte window of this field can travel to the GPU. Practice lap records stay independent of other drivers' lines.
+
+## 070 · Scale the expensive passes separately
+
+[Coverage](../src/render/Coverage.hpp) filters local light work conservatively before submission. A solid shadow caster only writes depth. Cutout foliage still tests coverage. [Cloudscape](../shaders/Cloudscape.h) and [Projectors](../shaders/Projectors.h) take their lighting from the weather clock. [Pacing](../src/app/Pacing.hpp) handles the presentation queue independently of the 240 Hz simulation. The [measurement tool](../tools/fps.py) distinguishes work on the GPU, elapsed frame time and a presentation timestamp. Only the last can establish what the player saw.
+
+## 071 · Trust the simulation on the league host
+
+Single-player profiles and local rewards stay available offline. An operator can run the [league host](../server/autodromo.py) for shared standings, ghosts and duels. A submitted lap contains inputs. The host replays them through the [native library](../server/host.cpp) before accepting a time. A live room advances two drivers on the host. The [client timeline](../src/online/DuelTimeline.hpp) buffers the returned states and the presentation reuses the ordinary race cameras. Reconnecting or scrubbing a replay cannot submit a corrected position or finish time. See the [operator notes](league.md#operator-notes) for the deployment boundary.

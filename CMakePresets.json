@@ -12,6 +12,14 @@
       }
     },
     {
+      "name": "compat",
+      "inherits": "release",
+      "cacheVariables": {
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "AUTODROMO_METAL3": "ON"
+      }
+    },
+    {
       "name": "debug",
       "inherits": "base",
       "generator": "Unix Makefiles",
@@ -48,6 +56,11 @@
   ],
   "buildPresets": [
     {
+      "name": "compat",
+      "configurePreset": "compat",
+      "jobs": 6
+    },
+    {
       "name": "debug",
       "configurePreset": "debug",
       "jobs": 6
@@ -70,6 +83,13 @@
     }
   ],
   "testPresets": [
+    {
+      "name": "compat",
+      "configurePreset": "compat",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "debug",
       "configurePreset": "debug",

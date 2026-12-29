@@ -3,6 +3,7 @@
 import argparse
 from filecmp import cmp
 from pathlib import Path
+import plistlib
 import struct
 import subprocess
 import sys
@@ -56,7 +57,7 @@ def capture(executable, target, size, flags):
         raise RuntimeError(f"Invalid capture in {target}")
 
 
-def compare_session_views(project, work, resources):
+def compare_session_views(project, work, resources, preset):
     """Exercise garage and crash views using generated profiles and shipped assets."""
     fixtures = {
         "garage_gpu_tests": {
@@ -69,7 +70,7 @@ def compare_session_views(project, work, resources):
     for executable, images in fixtures.items():
         with TemporaryDirectory(dir=work) as directory:
             target = Path(directory)
-            run(project / "build" / "release" / executable, resources, target, cwd=work)
+            run(project / "build" / preset / executable, resources, target, cwd=work)
             for result, reference in images.items():
                 identical(target / f"{result}.png", project / "docs" / f"{reference}.png")
 
@@ -88,13 +89,26 @@ def verify(directory, work, exact):
 
     run(sys.executable, "tools/spa.py", "tools/geo/spa", work / "Spa.bht", cwd=project)
     identical(work / "Spa.bht", project / "assets" / "Spa.bht")
-    run("cmake", "--preset", "release", cwd=project)
-    run("cmake", "--build", "--preset", "release", cwd=project)
-    run("cmake", "--build", "--preset", "release", "--target", "make_preview", "make_trailer", cwd=project)
-    run("ctest", "--preset", "release", "--output-on-failure", cwd=project)
+    info = plistlib.loads((installed / "Contents" / "Info.plist").read_bytes())
+    minimum = int(info["LSMinimumSystemVersion"].split(".")[0])
+    preset = "compat" if minimum < 26 else "release"
+    print(f"Rebuilding {info['CFBundleShortVersionString']} using {preset}", flush=True)
+    run("cmake", "--preset", preset, cwd=project)
+    run("cmake", "--build", "--preset", preset, cwd=project)
+    run("cmake", "--build", "--preset", preset, "--target", "make_preview", "make_trailer", cwd=project)
+    run("ctest", "--preset", preset, "--output-on-failure", cwd=project)
     run(sys.executable, "tests/test_mediciones.py", "-v", cwd=project)
-    rebuilt = project / "build" / "release" / "Autodromo.app"
+    rebuilt = project / "build" / preset / "Autodromo.app"
     built = verify_app(rebuilt)
+    run("/usr/bin/unzip", "-q", directory / "Autodromo-Liga.zip", "-d", work, cwd=directory)
+    host = work / "Autodromo-Liga"
+    library = host / "lib" / "librace_host.dylib"
+    run("/usr/bin/codesign", "--verify", "--strict", library, cwd=host)
+    for name in ("autodromo.py", "engine.py", "duels.py", "standings.py"):
+        identical(host / "server" / name, project / "server" / name)
+    identical(host / "Iniciar.command", project / "server" / "Iniciar.command")
+    run(sys.executable, "tests/league_tests.py", library, rebuilt.parent / "exchange_tests",
+        "--client", rebuilt.parent / "network_tests", cwd=project)
     # The audio pass samples the full edit and verifies the corner timings
     # printed in the overlays, without encoding or saving a video.
     subprocess.run([rebuilt.parent / "make_trailer", rebuilt / "Contents" / "Resources", "audio"],
@@ -107,8 +121,8 @@ def verify(directory, work, exact):
             if exact:
                 identical(target, project / "docs" / f"{image}.png")
     if exact:
-        compare_session_views(project, work, installed / "Contents" / "Resources")
-        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Cala.admesh", "Bruma.admesh", "Filo.admesh", "Arco.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient", "Spa.ambient", "Spa.bht"):
+        compare_session_views(project, work, installed / "Contents" / "Resources", preset)
+        for name in ("LICENSE", "NOTICE", "NOTICE.md", "LICENSE.txt", "Cala.admesh", "Bruma.admesh", "Filo.admesh", "Arco.admesh", "Race.metallib", "Autodromo.icns", "Bathurst.ambient", "Spa.ambient", "Bahia.ambient", "Spa.bht"):
             relative = Path("Contents", "Resources", name)
             identical(installed / relative, rebuilt / relative)
         run(sys.executable, "tools/fuentes.py", work / sources.name, cwd=project)

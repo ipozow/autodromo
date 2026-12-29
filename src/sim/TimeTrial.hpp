@@ -1,10 +1,16 @@
 #pragma once
 #include "TireTrail.hpp"
 #include "Records.hpp"
+#include "Rehearsal.hpp"
 #include "Trackside.hpp"
 #include <optional>
 
 namespace autodromo {
+struct SharedLap {
+    static constexpr std::size_t limit=32u<<20;
+    std::string name;
+    std::vector<std::byte> file;
+};
 enum class TrialPhase : unsigned { practice, approach, timed, invalid };
 enum class TrialInvalid : unsigned { none, recovery, limits, discontinuity, timeout, incomplete };
 enum class RecordStatus : unsigned { memory, saving, saved, failed };
@@ -27,10 +33,17 @@ struct TrialView {
     RecordStatus storage{RecordStatus::memory};
     unsigned lap{}, sector{}, corner{}; // lap and completed turn number start at 1, sector at 0
     float distance{}, toLine{};
+    float brakeIn{-1}; // to a measured reference braking point for the upcoming turn
+    unsigned brakeTurn{};
+    bool instructor{};
+    Advice debrief{};
+    bool external() const {return instructor || rival[0];}
+    const char* source(const char* fallback) const {return instructor?"GUÍA":rival[0]?"RIVAL":fallback;}
     double elapsed{}, last{}, best{}, reference{}, delta{};
     double cornerTime{}, cornerDelta{}, cornerAge{}, splitAge{};
     std::array<double,3> sectorTimes{}, referenceTimes{}, lastTimes{},bestTimes{};
     CornerTimes corners{},lastCorners{},bestCorners{};
+    std::array<char,2*RecordBook::nameLimit+1> rival{};
     bool improved{}, wrongWay{}, hasGhost{},completed{};
     bool justFinished{}; // previous crossing completed a valid lap in this live session
     TrialInvalid invalid{}; // set only during the current invalid lap
@@ -42,22 +55,8 @@ struct TrialView {
     std::optional<std::int64_t> reputationAfter;
 };
 
-// Equal-distance samples, independent of each lap's passage time. Only filled
-// when the driver asks for a telemetry plot during a replay.
-struct TurnTrace {
-    static constexpr unsigned count=65;
-    struct Point {
-        float kmh{}, throttle{}, brake{}, lateral{};
-    };
-    std::array<Point,count> lap{},reference{};
-    // Local delta from the first passage of the entry, in seconds. The
-    // endpoint uses the interpolated 240 Hz crossing rather than a 120 Hz key.
-    std::array<float,count> gap{};
-    double apexGap{};
-    float apexKmh{},referenceApexKmh{};
-    float start{},length{},apex{};
-};
 struct Clip {
+    Advice advice{};
     unsigned turn{};
     double position{},duration{},leadIn{},turnTime{},comparison{},delta{};
     float referenceKmh{};
@@ -78,16 +77,22 @@ class TimeTrial {
 public:
     explicit TimeTrial(const Track&,bool enabled=true,std::filesystem::path records={},
                        DriverID driver=0,Car model=Car::bruma,
-                       Weather weather=Weather::dry,DrivingAids aids={});
+                       Weather weather=Weather::dry,DrivingAids aids={},Event event={});
+    static std::vector<std::byte> share(const Track&,RecordBook&,RecordKey);
+    static std::vector<std::byte> verify(const Track&,RecordKey,std::span<const std::byte> inputs);
+    static double inspect(std::span<const std::byte>,const Track&,RecordKey);
+    bool challenge(const SharedLap&);
     static void importLegacy(const Track&,const std::filesystem::path&,RecordBook&);
     void flush();
     ~TimeTrial();
     TimeTrial(const TimeTrial&)=delete;
     TimeTrial& operator=(const TimeTrial&)=delete;
     void start(float distance);
+    void start(const Vehicle& car,float grid);
     void recover(float distance);
     void advance(float distance,const Pose& before,const Pose& after);
-    void advance(const Vehicle& car) { advance(car.contact().road.distance,car.previous(),car.state()); }
+    void advance(const Vehicle& car,Controls input={});
+    std::optional<DrillPlan> rehearse(GhostMode mode,bool completed,unsigned turn) const;
     unsigned lap() const;
     TrialView read(GhostMode mode=defaultGhost,bool completed=false) const;
     // A read-only comparison with both recordings aligned at corner entry.

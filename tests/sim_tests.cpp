@@ -66,10 +66,15 @@ int main() {
     std::printf("Drive %.1f m | peak offset %.2f m | max %.1f km/h\n",total,peak,high);
     CHECK(total>=track.length()*2 && peak<Track::halfWidth-1);
     for(float side:{-1.f,1.f}) for(float amount:{1.f,.35f}) {
-        car.reset();
+        // Begin the full-lock run close enough to meet the wall
+        // head-on on both the paved pit side and the gravel side.
+        car.reset(-43,amount==1?1.5f*side:0);
         for(int i=0;i<1000 && car.state().impact==0;++i) car.step({1,0,side*amount});
         CHECK(car.state().impact>0 && car.state().impact<=1 && car.contact().offset*side>0);
-        if(amount==1) CHECK(std::abs(car.state().impactPan)<.16f);
+        if(amount==1) {
+            CHECK(std::abs(simd_dot(direction(car.state().heading),car.contact().road.forward))<.10f);
+            CHECK(std::abs(car.state().impactPan)<.10f);
+        }
         else CHECK(car.state().impactPan*side>.55f);
         for(int i=0;i<780;++i) car.step({0,1});
         CHECK(std::abs(car.state().impact)<.001f);

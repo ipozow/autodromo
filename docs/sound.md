@@ -2,6 +2,12 @@
 
 The game synthesizes vehicle, road, rain, wind, impact and start signals at 48 kHz. The same C++ signal path runs in the Core Audio output callback and in offline tests. It uses no recorded engines, music or third-party audio assets.
 
+## Pit radio and broadcast
+
+[The spotter](../src/app/PitRadio.hpp) uses measured positions and vertical separation, the flag sector, stint estimate and a 35-second weather forecast. A nearby car must occupy a flank before the directional warning sounds. A serial number lets the synthesis callback trigger each new cue once. The left and right warnings use different channel gains and a short filtered noise envelope. Braking reminders can precede a reference point in a coached time trial. Press **N** or disable **Radio de boxes** in settings to mute these alerts independently of sound. The launch option is `--no-radio`.
+
+The podium has a separate stereo crowd and applause envelope. TV playback follows the selected driver and trackside listener. The Mac video editor can include the engine, environment and other cars in the exported AAC track or render a silent clip. Photo capture and seeking do not start a second live engine.
+
 ## From the car to the speakers
 
 [DriveSound](../src/app/DriveSound.hpp) converts the displayed vehicle state into audio controls. This step handles tire load and surface, relative velocity, distance, listener orientation, camera view, collision direction and weather. Replays use the stored pose, including wheel speed, motor power, damage and the [format 5 recording](career.md) of tire deflation. Ghosts stay silent.

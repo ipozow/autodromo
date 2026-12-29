@@ -6,5 +6,5 @@ namespace autodromo {
 // Called only by the content compilers.
 void bakeOcclusion(Mesh& mesh);
 struct Scenery;
-std::vector<std::uint8_t> bakeTrack(const Scenery& scene);
+std::vector<simd_uchar4> bakeTrack(const Scenery& scene);
 }

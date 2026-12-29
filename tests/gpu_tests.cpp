@@ -169,9 +169,13 @@ int main(int argc,char** argv) {
         frame_checks::verify();
         lights(renderer,circuit);
         if(!validating && caps.spatial) {
+#ifdef AUTODROMO_METAL3
+            auto compiler=device;
+#else
             NS::Error* err=nullptr;
             auto desc=NS::TransferPtr(MTL4::CompilerDescriptor::alloc()->init());
             auto compiler=adopt(device->newCompiler(desc.get(),&err),"Test compiler",err);
+#endif
             SpatialCache<3> cache;
             auto get=[&](unsigned slot,unsigned side) {
                 return cache.acquire(device.get(),compiler.get(),{side,800,1818,1122},slot,false);

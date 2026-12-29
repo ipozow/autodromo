@@ -1,5 +1,6 @@
 #pragma once
 #include "core/Math.hpp"
+#include "Setup.hpp"
 
 namespace autodromo {
 // The normal load defines an upper bound. Increased contact pressure gives
@@ -29,14 +30,17 @@ inline float collectPickup(float pickup,float metres,bool grass,float wet) {
 
 // Initial slope per radian, normalised by the peak force. The driving
 // controller uses the same slopes to estimate the required tyre angles.
-constexpr float corneringStiffness(bool front) {return front?14.4f:16.3f;}
+constexpr float corneringStiffness(bool front,Compound compound=Compound::road) {
+    if(compound==Compound::touring) return front?17.f:24.f;
+    return front?14.4f:16.3f;
+}
 
 struct Cornering {
     float grip;        // peak to sliding friction multiplier
     float lateral;     // signed fraction of the remaining force budget
     float scrub;       // normalised scrub for feedback and contact history
 };
-inline Cornering cornering(float angle,float ratio,bool front,bool paved) {
+inline Cornering cornering(float angle,float ratio,bool front,bool paved,Compound compound=Compound::road) {
     // The free-rolling lateral curve keeps its small-angle slope. Beyond
     // peak slip the patch slides and regains grip as the tyre straightens.
     float alpha=std::abs(angle);
@@ -49,7 +53,7 @@ inline Cornering cornering(float angle,float ratio,bool front,bool paved) {
     // Use the previous 240 Hz contact to project combined slip onto the
     // friction circle. A spinning driven wheel must give up cornering force.
     float cross=std::max(0.f,spin-.023f)*(front?6.2f:7.3f);
-    float lateral=-std::tanh(corneringStiffness(front)*angle)/std::sqrt(1.f+cross*cross);
+    float lateral=-std::tanh(corneringStiffness(front,compound)*angle)/std::sqrt(1.f+cross*cross);
     float scrub=alpha*3.2f+2.2f*std::max(0.f,alpha-.068f)+1.65f*slide;
     return {grip,lateral,saturate(scrub)};
 }
@@ -109,7 +113,7 @@ struct WheelHeat {
     // Three lumped masses exchange energy in watts. Effective heat capacities
     // in J/K scale with the car's mass, with larger rotors at the front.
     void integrate(float& tread,float& carcass,float& rotor,float mass,bool front,
-                   float omega,float regenNm,float speed,float wet,bool loaded,float dt) const {
+                   float omega,float regenNm,float speed,float wet,bool loaded,float dt,bool ventilated=false) const {
         const float air=22.f-5.f*wet,road=30.f-12.f*wet;
         const float padW=std::max(0.f,brakeNm-regenNm)*std::abs(omega);
         const float hubW=.74f*(rotor-carcass);
@@ -117,11 +121,16 @@ struct WheelHeat {
         const float treadToAir=(tread-air)*(8.f+.53f*speed+wet*(11.f+.84f*speed));
         const float treadToRoad=loaded?(tread-road)*(10.f+.38f*speed)*(1+wet):0.f;
         const float tireToAir=(carcass-air)*(5.f+.24f*speed);
-        const float rotorToAir=(rotor-air)*(11.f+1.32f*speed+wet*(7.f+.62f*speed));
+        // Larger air channels increase forced convection. The track
+        // rotor's thicker ring also absorbs more heat per degree.
+        float airSpeed=ventilated?1.65f:1.32f;
+        const float rotorToAir=(rotor-air)*(11.f+airSpeed*speed+wet*(7.f+.62f*speed));
         const float radiated=6.7e-9f*(square(square(rotor+273.15f))-square(square(air+273.15f)));
         tread+=(.36f*slidingW-rubberW-treadToAir-treadToRoad)*dt/(mass*1.72f);
         carcass+=(.65f*rollingW+rubberW+hubW-tireToAir)*dt/(mass*8.8f);
-        rotor+=(.90f*padW-hubW-rotorToAir-radiated)*dt/(mass*(front?3.27f:2.49f));
+        float capacity=mass*(front?3.27f:2.49f);
+        if(ventilated) capacity*=1.20f;
+        rotor+=(.90f*padW-hubW-rotorToAir-radiated)*dt/capacity;
         // Limit the model to its telemetry envelope. Material decomposition
         // and rotor failure beyond these extremes are outside the model.
         tread=std::min(tread,300.f);

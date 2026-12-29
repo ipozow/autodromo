@@ -69,7 +69,7 @@ void lateralResponse() {
 void maneuvers() {
     Track track;
     Vehicle car(track),loose(track);
-    loose.reset(-43,9.8f);
+    loose.reset(-43,-9.8f);
     for(int i=0;i<480;++i) {
         car.step({1});
         loose.step({1});

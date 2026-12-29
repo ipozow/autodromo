@@ -166,6 +166,8 @@ Racecraft::Decision Racecraft::decide(const Approach& a,std::span<const Rival> f
     } else if(action_==Action::defend) {
         aim=side_*std::max(1.16f,side_*ideal);
     }
+    if(a.pitSide && action_!=Action::avoid)
+        aim=a.pitSide*std::min(-2.2f,aim*a.pitSide);
     if(left>right) {left=-a.room;right=a.room;}
     aim=reserveSpace(a,field,aim,horizon,left,right);
     bool blockedEdge=left>-a.room || right<a.room;
